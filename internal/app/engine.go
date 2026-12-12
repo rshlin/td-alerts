@@ -80,6 +80,7 @@ func NewEngine(s Settings, d Deps) *Engine {
 		rules:      map[string]ruleKey{},
 		dispatched: make(chan struct{}),
 	}
+	e.feed.init(&s)
 	close(e.dispatched)
 	e.stopped, e.stop = context.WithCancel(context.Background())
 	for i := range s.Shards {

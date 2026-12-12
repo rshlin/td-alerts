@@ -12,21 +12,24 @@ const cacheLine = 128
 // Stats is a snapshot. Its parts are read one after another, so they may be a few
 // batches apart.
 type Stats struct {
-	Ticks            uint64    `json:"ticks"` // evaluated, without foreign ones
-	ForeignTicks     uint64    `json:"foreign_ticks"`
-	Malformed        uint64    `json:"malformed"` // messages skipped because they did not decode
-	Firings          uint64    `json:"firings"`
-	Symbols          int       `json:"symbols"`
-	Slots            int       `json:"slots"`
-	WildcardOverflow uint64    `json:"wildcard_overflow"`
-	HistoryCapped    int       `json:"history_capped"`    // symbols that retain less because of HISTORY_BUDGET
-	QueueDepth       []int     `json:"queue_depth"`       // batches and commands waiting, by shard
-	IngestBlockedNS  int64     `json:"ingest_blocked_ns"` // total over all connections
-	FeedConnected    int       `json:"feed_connected"`    // open connections
-	FeedFailures     uint64    `json:"feed_failures"`     // connections that ended or did not open
-	FeedReadBuffer   int       `json:"feed_read_buffer"`  // the kernel's, in bytes, of the latest connection
-	FeedDelayNS      Quantiles `json:"feed_delay_ns"`     // receive time - tick timestamp
-	TickToFlushNS    Quantiles `json:"tick_to_flush_ns"`  // see RecordLatency
+	Ticks            uint64 `json:"ticks"` // evaluated, without foreign ones
+	ForeignTicks     uint64 `json:"foreign_ticks"`
+	Malformed        uint64 `json:"malformed"` // messages skipped because they did not decode
+	Firings          uint64 `json:"firings"`
+	Symbols          int    `json:"symbols"`
+	Slots            int    `json:"slots"`
+	WildcardOverflow uint64 `json:"wildcard_overflow"`
+	HistoryCapped    int    `json:"history_capped"`    // symbols that retain less because of HISTORY_BUDGET
+	QueueDepth       []int  `json:"queue_depth"`       // batches and commands waiting, by shard
+	IngestBlockedNS  int64  `json:"ingest_blocked_ns"` // total over all connections
+	FeedConnected    int    `json:"feed_connected"`    // open connections
+	FeedFailures     uint64 `json:"feed_failures"`     // connections that ended or did not open
+	FeedReadBuffer   int    `json:"feed_read_buffer"`  // the kernel's, in bytes, of the latest connection
+	// FeedSilentNS is, for each of the FEED_CONNECTIONS, how long ago bytes last came, in
+	// its present or an earlier connection. Until the first bytes it counts from the start.
+	FeedSilentNS  []int64   `json:"feed_silent_ns"`
+	FeedDelayNS   Quantiles `json:"feed_delay_ns"`    // receive time - tick timestamp
+	TickToFlushNS Quantiles `json:"tick_to_flush_ns"` // see RecordLatency
 }
 
 type Quantiles struct {
@@ -65,6 +68,7 @@ func (e *Engine) Stats() Stats {
 		FeedConnected:   int(e.feed.connected.Load()),
 		FeedFailures:    e.feed.failures.Load(),
 		FeedReadBuffer:  int(e.feed.readBuffer.Load()),
+		FeedSilentNS:    e.feed.silentNS(),
 	}
 	var delay, latency HDR
 	for _, sh := range e.shards {

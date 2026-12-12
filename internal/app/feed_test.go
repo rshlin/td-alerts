@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -82,7 +83,7 @@ func TestReconnectKeepsSymbolOrder(t *testing.T) {
 		settings.BatchTicks = 8
 		log := firelog.New(firelog.Config{})
 		e, shutdown := start(t, settings, log, every("r", "A", 100))
-		e.keepConnected(ctx, transport, framing.NDJSON())
+		e.keepConnected(ctx, transport, framing.NDJSON(), new(feedActivity))
 		shutdown()
 
 		want := make([]oracle.Fire, ticks-1)
@@ -118,7 +119,7 @@ func TestReconnectBacksOff(t *testing.T) {
 			return &cutConn{choppy{[]byte(feed), rng}, io.EOF, func() {}}, nil
 		})
 		e, shutdown := start(t, testSettings(), firelog.New(firelog.Config{}))
-		e.keepConnected(ctx, transport, framing.NDJSON())
+		e.keepConnected(ctx, transport, framing.NDJSON(), new(feedActivity))
 		shutdown()
 
 		total := time.Duration(0)
@@ -137,6 +138,54 @@ func TestReconnectBacksOff(t *testing.T) {
 		if distinct := slices.Compact(slices.Sorted(slices.Values(waits))); len(distinct) < failures/2 {
 			t.Errorf("only %d different waits: no jitter", len(distinct))
 		}
+	})
+}
+
+// A feed that says nothing looks the same to a monitor whether it is connected or not.
+func TestStatsShowASilentFeed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		settings := testSettings()
+		settings.Feed, settings.FeedConnections = "ws", 2
+		e, shutdown := start(t, settings, firelog.New(firelog.Config{}))
+		ctx, cancel := context.WithCancel(t.Context())
+		conns := make(chan net.Conn)
+		transport := openFunc(func(ctx context.Context) (io.ReadWriteCloser, error) {
+			select {
+			case c := <-conns:
+				return c, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			e.keepConnected(ctx, transport, framing.NDJSON(), &e.feed.activity[1])
+		}()
+		check := func(when string, first, second time.Duration) {
+			t.Helper()
+			synctest.Wait()
+			if got, want := e.Stats().FeedSilentNS, []int64{int64(first), int64(second)}; !slices.Equal(got, want) {
+				t.Errorf("%s: silent for %v, want %v", when, got, want)
+			}
+		}
+
+		time.Sleep(time.Minute)
+		check("never connected", time.Minute, time.Minute)
+		ours, theirs := net.Pipe()
+		conns <- ours
+		time.Sleep(time.Second)
+		check("connected without bytes", 61*time.Second, 61*time.Second)
+		if _, err := io.WriteString(theirs, `{"event":"heartbeat"}`); err != nil {
+			t.Fatal(err)
+		}
+		check("bytes have come", 61*time.Second, 0)
+		_ = theirs.Close()
+		time.Sleep(time.Minute)
+		check("disconnected", 121*time.Second, time.Minute)
+		cancel()
+		<-stopped
+		shutdown()
 	})
 }
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"sync"
@@ -25,6 +26,47 @@ type feedCounters struct {
 	connected  atomic.Int64
 	failures   atomic.Uint64
 	readBuffer atomic.Int64
+	activity   []feedActivity // by connection, empty without a feed
+}
+
+// feedActivity is written by the goroutine of one connection.
+type feedActivity struct {
+	lastBytes atomic.Int64 // time of the latest read that gave any, ns
+	_         [cacheLine - 8]byte
+}
+
+// init makes the silence of every connection count from now on.
+func (c *feedCounters) init(s *Settings) {
+	if s.Feed == "none" {
+		return
+	}
+	c.activity = make([]feedActivity, s.FeedConnections)
+	for i := range c.activity {
+		c.activity[i].lastBytes.Store(time.Now().UnixNano())
+	}
+}
+
+func (c *feedCounters) silentNS() []int64 {
+	now := time.Now().UnixNano()
+	silent := make([]int64, len(c.activity))
+	for i := range silent {
+		silent[i] = max(now-c.activity[i].lastBytes.Load(), 0)
+	}
+	return silent
+}
+
+// activeConn notes when bytes arrive.
+type activeConn struct {
+	io.ReadWriteCloser
+	activity *feedActivity
+}
+
+func (c activeConn) Read(p []byte) (int, error) {
+	n, err := c.ReadWriteCloser.Read(p)
+	if n > 0 {
+		c.activity.lastBytes.Store(time.Now().UnixNano())
+	}
+	return n, err
 }
 
 // RunFeed ingests the feed that the settings name until ctx is done or the engine
@@ -37,8 +79,8 @@ func (e *Engine) RunFeed(ctx context.Context) {
 
 	t, f := e.settings.feed()
 	var connections sync.WaitGroup
-	for range e.settings.FeedConnections {
-		connections.Go(func() { e.keepConnected(ctx, t, f) })
+	for i := range e.feed.activity {
+		connections.Go(func() { e.keepConnected(ctx, t, f, &e.feed.activity[i]) })
 	}
 	connections.Wait()
 }
@@ -58,13 +100,13 @@ func (s *Settings) feed() (ports.Transport, ports.Framing) {
 }
 
 // keepConnected returns when ctx is done or the engine stops before it is ready.
-func (e *Engine) keepConnected(ctx context.Context, t ports.Transport, f ports.Framing) {
+func (e *Engine) keepConnected(ctx context.Context, t ports.Transport, f ports.Framing, a *feedActivity) {
 	if e.waitReady(ctx) != nil {
 		return
 	}
 	limit := 2 * minRetry
 	for {
-		gaveTicks, err := e.connect(ctx, t, f)
+		gaveTicks, err := e.connect(ctx, t, f, a)
 		if ctx.Err() != nil {
 			return
 		}
@@ -86,7 +128,7 @@ func (e *Engine) keepConnected(ctx context.Context, t ports.Transport, f ports.F
 // connect ingests one connection. When it returns, the ticks of the connection are in
 // the queues of the shards and the connection is closed, so the ticks of the next one
 // come after them.
-func (e *Engine) connect(ctx context.Context, t ports.Transport, f ports.Framing) (gaveTicks bool, err error) {
+func (e *Engine) connect(ctx context.Context, t ports.Transport, f ports.Framing, a *feedActivity) (gaveTicks bool, err error) {
 	conn, err := t.Open(ctx)
 	if err != nil {
 		return false, err
@@ -97,5 +139,5 @@ func (e *Engine) connect(ctx context.Context, t ports.Transport, f ports.Framing
 	}
 	e.feed.connected.Add(1)
 	defer e.feed.connected.Add(-1)
-	return e.ingest(ctx, conn, f)
+	return e.ingest(ctx, activeConn{conn, a}, f)
 }
