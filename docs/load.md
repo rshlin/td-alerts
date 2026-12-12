@@ -114,9 +114,11 @@ parseComparison 6.5 MB, `(*Series).apply` 4.1 MB.
 
 ## Gaps found (no engine change made here)
 
-1. **`tdalerts_alert_latency_seconds` is never observed.** Nothing calls `Metrics.AlertLatency`.
-2. **`tdalerts_api_credits_total` and `_left` stay 0.** `wireMarketData` builds the service with
-   `marketdata.Options{}` and no metrics, and `CreditsLeft` has no caller.
+1. **`tdalerts_alert_latency_seconds` is now recorded.** `Stream.Ingest` and `Stream.OnTick` call
+   `Metrics.AlertLatency(detected_at - tick ReceivedAt)` for each alert after its commit succeeds.
+2. **`tdalerts_api_credits_total` and `_left` are now recorded.** `wireMarketData` passes the metrics to
+   `marketdata.Options`; the service adds each accounted REST answer to the total and sets the gauge
+   from `api-credits-left` when the header is present.
 3. **The daily cache keeps 500+ bars × 5 columns for each daily symbol** (≈ 36 KB). With 5000 symbols
    that is about 180 MB. It is bounded, but it is the largest memory cost. It could keep only the
    tail that the rules need.
