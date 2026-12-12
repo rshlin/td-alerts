@@ -49,7 +49,7 @@ func stubs() Controllers {
 		RulesController:  rules.New(nil),
 		AlertsController: alerts.New(noAlerts{}),
 		DailyController:  daily.New(nil),
-		StreamController: stream.New(),
+		StreamController: stream.New(nil, nil),
 	}
 }
 
@@ -199,27 +199,8 @@ func TestUserIDIsDecodedOnce(t *testing.T) {
 	}
 }
 
-func TestUnbuiltOperationsAreStubs(t *testing.T) {
+func TestHealthzIsOK(t *testing.T) {
 	h := newTestRouter(t, stubs())
-	valid := map[string]string{
-		"POST /eval/ticks": `{"ticks": [{"symbol": "EVAL:A", "price": 1, "timestamp": "2026-12-12T15:00:00.120Z"}]}`,
-	}
-	tests := []struct {
-		method, target string
-		status         int
-	}{
-		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
-	}
-	for _, tt := range tests {
-		t.Run(tt.method+" "+tt.target, func(t *testing.T) {
-			status, body := do(t, h, tt.method, tt.target, valid[tt.method+" "+tt.target])
-			if status != tt.status {
-				t.Errorf("status = %d, want %d (body %s)", status, tt.status, body)
-			}
-			errorMessage(t, body)
-		})
-	}
-
 	status, body := do(t, h, http.MethodGet, "/healthz", "")
 	if status != http.StatusOK || !strings.Contains(string(body), `"ok"`) {
 		t.Errorf("/healthz = %d %s, want 200 ok", status, body)
