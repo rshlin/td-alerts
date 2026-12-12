@@ -13,6 +13,9 @@ type Config struct {
 	MaxBodyBytes int64 `env:"MAX_BODY_BYTES" envDefault:"1048576"`
 	// ShutdownTimeout bounds the graceful shutdown (HTTP_SHUTDOWN_TIMEOUT).
 	ShutdownTimeout time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"10s"`
+	// ForwardTimeout bounds a /eval/ticks request forwarded to the owner of the EVAL shard
+	// (HTTP_FORWARD_TIMEOUT), from sending the request to reading the whole response.
+	ForwardTimeout time.Duration `env:"FORWARD_TIMEOUT" envDefault:"10s"`
 }
 
 // Validate returns every problem with the settings at once.
@@ -26,6 +29,9 @@ func (c Config) Validate() error {
 	}
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, errors.New("HTTP_SHUTDOWN_TIMEOUT: must be positive"))
+	}
+	if c.ForwardTimeout <= 0 {
+		errs = append(errs, errors.New("HTTP_FORWARD_TIMEOUT: must be positive"))
 	}
 	return errors.Join(errs...)
 }

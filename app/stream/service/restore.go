@@ -31,6 +31,9 @@ type Snapshot struct {
 // A stored rule that no longer compiles (the catalog or parser changed) is
 // skipped and returned, so the service still starts: the rule stays stored and
 // listed, it is just not evaluated. Its states are ignored.
+//
+// With WithOwnership the engine owns no shard yet: every rule is compiled, but
+// symbols are restored only by RestoreSymbol once they are gained.
 func (e *Engine) Restore(snap Snapshot) (skipped []SkippedRule) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -44,14 +47,31 @@ func (e *Engine) Restore(snap Snapshot) (skipped []SkippedRule) {
 			e.add(r)
 		}
 	}
+	e.restoreSymbols(snap, e.mine)
+	return skipped
+}
+
+// restoreSymbols loads the last ticks, bars and rule states of the symbols
+// match accepts, then sets their previous steps, in Restore's order. The rules'
+// pairs on those symbols exist already.
+func (e *Engine) restoreSymbols(snap Snapshot, match func(string) bool) {
 	for _, st := range snap.Symbols {
+		if !match(st.Symbol) {
+			continue
+		}
 		s := e.symbol(st.Symbol, false, st.LastTick)
 		s.last, s.hasLast, s.price = st.LastTick, true, st.LastPrice
 	}
-	e.restoreBars(snap.Bars)
+	var bars []domain.Candle
+	for _, c := range snap.Bars {
+		if match(c.Symbol) {
+			bars = append(bars, c)
+		}
+	}
+	e.restoreBars(bars)
 	for _, st := range snap.States {
 		r, ok := e.rules[st.RuleID]
-		if !ok {
+		if !ok || !match(st.Symbol) {
 			continue
 		}
 		if ps, ok := r.pairs[st.Symbol]; ok {
@@ -59,11 +79,10 @@ func (e *Engine) Restore(snap Snapshot) (skipped []SkippedRule) {
 		}
 	}
 	for _, s := range e.syms {
-		if s.hasLast {
+		if s.hasLast && match(s.name) {
 			s.prev = e.frame(s)
 		}
 	}
-	return skipped
 }
 
 // SkippedRule is a stored rule that Restore could not compile.

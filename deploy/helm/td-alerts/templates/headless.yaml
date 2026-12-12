@@ -1,0 +1,30 @@
+{{- if gt (int .Values.replicaCount) 1 }}
+# Governing Service of the StatefulSet: a DNS name per pod for engine-to-engine forwarding.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "td-alerts.fullname" . }}-headless
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "td-alerts.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 10000
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "td-alerts.fullname" . }}
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "td-alerts.selectorLabels" . | nindent 6 }}
+{{- end }}

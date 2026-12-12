@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/caarlos0/env/v11"
 
+	clustersvc "td-alerts/app/cluster/service"
 	"td-alerts/app/platform/secret"
 	"td-alerts/app/server"
 )
@@ -22,6 +24,12 @@ type Config struct {
 	DatabaseURL secret.Secret `env:"DATABASE_URL"`
 	// DatabaseMaxConns caps the Postgres connection pool.
 	DatabaseMaxConns int `env:"DATABASE_MAX_CONNS" envDefault:"10"`
+
+	// InstanceID names this instance in the cluster and in X-Forwarded-By; default the hostname.
+	InstanceID string `env:"INSTANCE_ID"`
+	// Cluster holds the CLUSTER_* settings (HEARTBEAT, LEASE_TTL, ADVERTISE_URL, REPLICAS, RESYNC);
+	// they apply with Postgres only.
+	Cluster clustersvc.Config `envPrefix:"CLUSTER_"`
 
 	HTTP       server.Config    `envPrefix:"HTTP_"`
 	Stream     streamConfig     `envPrefix:"STREAM_"`
@@ -39,6 +47,9 @@ func loadConfig(environ map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}
+	if cfg.InstanceID == "" {
+		cfg.InstanceID, _ = os.Hostname()
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("config: %w", err)
 	}
@@ -52,6 +63,7 @@ func (c Config) Validate() error {
 	if c.DatabaseMaxConns < 1 {
 		errs = append(errs, errors.New("DATABASE_MAX_CONNS must be at least 1"))
 	}
+	errs = append(errs, c.validateCluster())
 	for _, part := range []any{c.HTTP, c.Stream, c.Feed, c.MarketData, c.Daily, c.News} {
 		if v, ok := part.(validator); ok {
 			errs = append(errs, v.Validate())

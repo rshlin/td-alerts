@@ -6,10 +6,10 @@ metadata:
   labels:
     {{- include "td-alerts.labels" . | nindent 4 }}
 spec:
-  # Fixed at 1, not a value: one process owns one SQLite file. More replicas would need the
-  # path in README "Running several instances" (Postgres, symbol leases), which is not built.
-  replicas: 1
-  serviceName: {{ $fullname }}
+  {{- /* More than one replica needs the Postgres store (checked in _helpers: td-alerts.replicas). */}}
+  replicas: {{ include "td-alerts.replicas" . }}
+  {{- /* Pod DNS names (CLUSTER_ADVERTISE_URL) need a headless governing Service. serviceName is immutable on a live StatefulSet, so it only switches with replicaCount > 1. */}}
+  serviceName: {{ if gt (int .Values.replicaCount) 1 }}{{ $fullname }}-headless{{ else }}{{ $fullname }}{{ end }}
   selector:
     matchLabels:
       {{- include "td-alerts.selectorLabels" . | nindent 6 }}
@@ -81,6 +81,18 @@ spec:
                   name: {{ . | quote }}
                   key: DATABASE_URL
             {{- end }}
+            {{- if gt (int .Values.replicaCount) 1 }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: INSTANCE_ID
+              value: "$(POD_NAME)"
+            - name: CLUSTER_ADVERTISE_URL
+              value: "http://$(POD_NAME).{{ $fullname }}-headless.{{ .Release.Namespace }}.svc:10000"
+            - name: CLUSTER_REPLICAS
+              value: {{ include "td-alerts.replicas" . | quote }}
+            {{- end }}
             {{- with .Values.database.maxConns }}
             - name: DATABASE_MAX_CONNS
               value: {{ . | quote }}
@@ -127,9 +139,19 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- if .Values.affinity }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else if gt (int .Values.replicaCount) 1 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "td-alerts.selectorLabels" . | nindent 20 }}
       {{- end }}
   volumeClaimTemplates:
     - metadata:
