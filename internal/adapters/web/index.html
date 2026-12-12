@@ -141,7 +141,11 @@ function element(tag, className = "", text = "") {
 const integer = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 4 });
 
+// These give undefined for a number that the server does not send.
+const number = (n, format = integer) => Number.isFinite(n) ? format.format(n) : undefined;
+
 function duration(ns) {
+  if (!Number.isFinite(ns)) return undefined;
   for (const [unit, size] of [["s", 1e9], ["ms", 1e6], ["µs", 1e3]]) {
     if (ns >= size) return `${Number((ns / size).toPrecision(3))} ${unit}`;
   }
@@ -154,16 +158,18 @@ const mustBeZero = (n) => n === 0 ? "good" : "bad";
 // Each value gets the statistics and the growth per second of a counter. A tile
 // without a value is hidden.
 const tiles = [
-  { label: "Ticks / s", value: (s, rate) => compact.format(rate((s) => s.ticks)), note: (s) => `${integer.format(s.ticks)} in total` },
-  { label: "Alerts / s", value: (s, rate) => compact.format(rate((s) => s.firings)), note: (s) => `${integer.format(s.firings)} in total` },
+  { label: "Ticks / s", value: (s, rate) => number(rate((s) => s.ticks), compact), note: (s) => `${integer.format(s.ticks)} in total` },
+  { label: "Alerts / s", value: (s, rate) => number(rate((s) => s.firings), compact), note: (s) => `${integer.format(s.firings)} in total` },
   { label: "Tick to flush, p50", value: latency("p50"), note: () => "since the start" },
   { label: "Tick to flush, p99", value: latency("p99"), note: () => "since the start" },
   { label: "Tick to flush, p99.9", value: latency("p999"), note: () => "since the start" },
-  { label: "Symbols", value: (s) => s.symbols && integer.format(s.symbols) },
-  { label: "Rule slots", value: (s) => s.slots && integer.format(s.slots), note: () => "rule × symbol" },
-  { label: "Queue depth", value: (s) => s.queue_depth && integer.format(Math.max(0, ...s.queue_depth)), note: (s) => `by shard: ${s.queue_depth.join(" ")}` },
+  { label: "Symbols", value: (s) => number(s.symbols) },
+  { label: "Rules", value: (s) => number(s.rules) },
+  { label: "Rule slots", value: (s) => number(s.slots), note: () => "rule × symbol" },
+  { label: "Queue depth", value: (s) => s.queue_depth && number(Math.max(0, ...s.queue_depth)), note: (s) => `by shard: ${s.queue_depth.join(" ")}` },
   { label: "Feed held back", value: (s) => duration(s.ingest_blocked_ns), note: (s, rate) => `${duration(Math.round(rate((s) => s.ingest_blocked_ns)))} per second` },
-  { label: "Journal", value: (s) => s.journal?.log_bytes === undefined ? undefined : `${compact.format(s.journal.log_bytes / 2 ** 20)} MiB` },
+  { label: "Connected clients", value: (s) => number(s.clients), note: () => "this page counts as two" },
+  { label: "Journal, MiB", value: (s) => number(s.journal?.log_bytes / 2 ** 20, compact) },
   { label: "fire_no errors", value: (s) => s.journal?.fire_no_errors, look: (s) => mustBeZero(s.journal.fire_no_errors), note: () => "lost or repeated" },
   { label: "Resyncs", value: (s) => s.journal?.resyncs, look: (s) => mustBeZero(s.journal.resyncs), note: () => "clients that lost alerts" },
 ];
@@ -182,6 +188,7 @@ function showStats(stats) {
   const at = performance.now();
   // A counter that fell belongs to a restarted engine.
   const rate = (counter) => {
+    if (!Number.isFinite(counter(stats))) return undefined;
     const grown = previous ? counter(stats) - counter(previous.stats) : 0;
     return grown > 0 ? grown * 1000 / (at - previous.at) : 0;
   };
@@ -232,8 +239,7 @@ class Sample {
       this.waiting[this.next] = event;
       this.next = (this.next + 1) % MAX_ROWS;
     };
-    // EventSource would reconnect by itself, but with Last-Event-ID, which asks for
-    // everything missed.
+    // EventSource does not try again after an answer such as 503; connect does.
     source.onerror = () => { if (this.source === source) this.close(); };
   }
 
@@ -242,7 +248,6 @@ class Sample {
     this.source = null;
     this.waiting = [];
     this.next = 0;
-    this.newest = null; // sequence number, null until this connection has sent an alert
   }
 
   // take returns the alerts that came since the last call, the oldest first.
@@ -250,7 +255,6 @@ class Sample {
     const events = [...this.waiting.slice(this.next), ...this.waiting.slice(0, this.next)];
     this.waiting = [];
     this.next = 0;
-    if (events.length > 0) this.newest = Number(events.at(-1).lastEventId);
     return events.map((event) => ({ ...JSON.parse(event.data), seq: event.lastEventId }));
   }
 }
@@ -259,15 +263,10 @@ const everything = new Sample();
 // In a flood the sample above hardly ever holds an alert of a rule created here.
 const own = new Sample();
 
-// A stream of an owner starts where the owner's last one ended. After a pause that would
-// replay old alerts and count them as slow ones in the latency of the engine. So this one
-// starts at an alert that has just come.
 function connect() {
   if (document.hidden) return;
   everything.open("/alerts/stream?lossy=1");
-  if (everything.newest !== null) {
-    own.open(`/alerts/stream?owner=${OWNER}&lossy=1&last_event_id=${everything.newest - 1}`);
-  }
+  own.open(`/alerts/stream?owner=${OWNER}&lossy=1`);
 }
 
 function seriesText(series) {

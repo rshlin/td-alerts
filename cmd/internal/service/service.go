@@ -31,6 +31,7 @@ type Service struct {
 	Engine *app.Engine
 
 	store    *rulestore.Store
+	journal  *firelog.Log
 	listener net.Listener
 	server   *http.Server
 	complete context.CancelFunc // see httpapi.Deps.Complete
@@ -46,7 +47,7 @@ func New(s app.Settings) (*Service, error) {
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
 	}
-	journal := firelog.New(firelog.Config{})
+	journal := firelog.New(firelog.Config{LogBytes: int64(s.LogBytes), Grace: s.Grace, WriteDeadline: s.WriteDeadline})
 	engine := app.NewEngine(s, app.Deps{
 		Journal: journal, Store: store, NewDecoder: newDecoder(s), Renderer: render.New(),
 	})
@@ -55,14 +56,20 @@ func New(s app.Settings) (*Service, error) {
 	mux.HandleFunc("GET /{$}", web.Page)
 	mux.Handle("/", httpapi.New(httpapi.Deps{
 		Rules: engine, Store: store, Journal: journal,
-		Stats:         func() any { return engine.Stats() },
+		Stats: func(clients int) any {
+			stats := engine.Stats()
+			stats.Clients = clients
+			return stats
+		},
 		RecordLatency: engine.RecordLatency,
 		TSResolution:  int64(s.TSResolution),
+		WriteDeadline: s.WriteDeadline,
 		Complete:      complete,
 	}))
 	return &Service{
 		Engine:   engine,
 		store:    store,
+		journal:  journal,
 		listener: listener,
 		server:   httpapi.NewServer(s.HTTPAddr, mux),
 		complete: finish,
@@ -94,7 +101,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if serveErr := <-serving; !errors.Is(serveErr, http.ErrServerClosed) {
 		err = errors.Join(err, serveErr)
 	}
-	return errors.Join(err, s.store.Close())
+	return errors.Join(err, s.journal.Close(), s.store.Close())
 }
 
 func newDecoder(s app.Settings) func() ports.Decoder {

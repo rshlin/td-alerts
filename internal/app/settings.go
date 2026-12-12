@@ -33,6 +33,11 @@ type Settings struct {
 	// evenly between the shards.
 	HistoryBudget int
 
+	LogBytes int // LOG_BYTES=4294967296: memory for the firings that clients can still get
+	// GRACE=30s: how long a disconnected owner is reported in /stats as a holder of the log
+	Grace         time.Duration
+	WriteDeadline time.Duration // WRITE_DEADLINE=5s: after it a client that does not read counts as disconnected
+
 	// The policies of rule 2 in docs/semantics.md. /stats counts such ticks either way.
 	DropStale      bool // DROP_STALE=false: skip ticks older than the symbol's latest time
 	DropDuplicates bool // DROP_DUPLICATES=false: skip ticks that repeat the symbol's previous one
@@ -58,6 +63,10 @@ func LoadSettings() (Settings, error) {
 
 		HistoryTicks:  env.positive("HISTORY_TICKS", 4096),
 		HistoryBudget: env.positive("HISTORY_BUDGET", 64_000_000),
+
+		LogBytes:      env.positive("LOG_BYTES", 4<<30),
+		Grace:         env.duration("GRACE", 30*time.Second),
+		WriteDeadline: env.duration("WRITE_DEADLINE", 5*time.Second),
 
 		DropStale:      env.boolean("DROP_STALE"),
 		DropDuplicates: env.boolean("DROP_DUPLICATES"),
