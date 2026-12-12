@@ -1,0 +1,78 @@
+package app
+
+import (
+	"sync/atomic"
+
+	"td-alerts/internal/domain"
+)
+
+// cacheLine is the line size of Apple's M cores; on other CPUs it is two lines.
+const cacheLine = 128
+
+// Stats is a snapshot. Its parts are read one after another, so they may be a few
+// batches apart.
+type Stats struct {
+	Ticks            uint64    `json:"ticks"` // evaluated, without foreign ones
+	ForeignTicks     uint64    `json:"foreign_ticks"`
+	Malformed        uint64    `json:"malformed"` // messages skipped because they did not decode
+	Firings          uint64    `json:"firings"`
+	Symbols          int       `json:"symbols"`
+	Slots            int       `json:"slots"`
+	WildcardOverflow uint64    `json:"wildcard_overflow"`
+	QueueDepth       []int     `json:"queue_depth"`       // batches and commands waiting, by shard
+	IngestBlockedNS  int64     `json:"ingest_blocked_ns"` // total over all connections
+	FeedDelayNS      Quantiles `json:"feed_delay_ns"`     // receive time - tick timestamp
+	TickToFlushNS    Quantiles `json:"tick_to_flush_ns"`  // see RecordLatency
+}
+
+type Quantiles struct {
+	P50  int64 `json:"p50"`
+	P99  int64 `json:"p99"`
+	P999 int64 `json:"p999"`
+}
+
+func quantiles(h *HDR) Quantiles {
+	return Quantiles{P50: h.Quantile(0.5), P99: h.Quantile(0.99), P999: h.Quantile(0.999)}
+}
+
+// shardCounters is a copy of domain.ShardStats that other goroutines may read.
+type shardCounters struct {
+	ticks, foreign, firings, overflow atomic.Uint64
+	symbols, slots                    atomic.Int64
+}
+
+func (c *shardCounters) publish(s domain.ShardStats) {
+	c.ticks.Store(s.Ticks)
+	c.foreign.Store(s.Foreign)
+	c.firings.Store(s.Firings)
+	c.overflow.Store(s.WildcardOverflow)
+	c.symbols.Store(int64(s.Symbols))
+	c.slots.Store(int64(s.Slots))
+}
+
+// Stats may be called by any goroutine at any time.
+func (e *Engine) Stats() Stats {
+	s := Stats{
+		Malformed:       e.malformed.Load(),
+		IngestBlockedNS: e.blockedNS.Load(),
+	}
+	var delay, latency HDR
+	for _, sh := range e.shards {
+		s.Ticks += sh.counters.ticks.Load()
+		s.ForeignTicks += sh.counters.foreign.Load()
+		s.Firings += sh.counters.firings.Load()
+		s.WildcardOverflow += sh.counters.overflow.Load()
+		s.Symbols += int(sh.counters.symbols.Load())
+		s.Slots += int(sh.counters.slots.Load())
+		s.QueueDepth = append(s.QueueDepth, len(sh.in))
+		delay.Merge(&sh.feedDelay)
+	}
+	e.latency.mergeInto(&latency)
+	s.FeedDelayNS, s.TickToFlushNS = quantiles(&delay), quantiles(&latency)
+	return s
+}
+
+// RecordLatency counts the time from the receipt of a tick to the flush of its firing
+// to a subscriber. Leave out insertion firings, whose FiringMeta.Recv is 0. It may be
+// called by any goroutine.
+func (e *Engine) RecordLatency(ns int64) { e.latency.record(ns) }
