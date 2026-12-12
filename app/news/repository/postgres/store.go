@@ -100,7 +100,7 @@ func (s *Store) Progress(ctx context.Context, symbol string, ruleIDs []string) (
 // meanwhile are skipped. A decided id that was in the baseline loses its baseline flag.
 func (s *Store) Commit(ctx context.Context, c domain.Commit) error {
 	ctx = context.WithoutCancel(ctx)
-	tx, err := s.write.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("commit news step: %w", err)
 	}

@@ -17,8 +17,8 @@ type Store struct{ db *sql.DB }
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
 // List returns the user's alerts with DetectedAt at or after since, ordered by
-// DetectedAt and then by ID, so a page boundary is stable; IDs compare bytewise as
-// on SQLite, whatever the database's collation. A zero since means no
+// DetectedAt and then by ID, so a page boundary is stable; alert_id is COLLATE "C",
+// so IDs compare bytewise as on SQLite. A zero since means no
 // lower bound. The comparison is exact in nanoseconds, against values stored
 // truncated to microseconds.
 func (s *Store) List(ctx context.Context, userID string, since time.Time) ([]domain.Alert, error) {
@@ -29,7 +29,7 @@ func (s *Store) List(ctx context.Context, userID string, since time.Time) ([]dom
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT alert_id, rule_id, symbol, triggered_at, detected_at, "values"
 		FROM alerts WHERE user_id = $1 AND detected_at >= $2
-		ORDER BY detected_at, alert_id COLLATE "C"`, userID, from)
+		ORDER BY detected_at, alert_id`, userID, from)
 	if err != nil {
 		return nil, fmt.Errorf("query alerts: %w", err)
 	}

@@ -15,7 +15,9 @@ const insertLock = 7134001
 
 // Insert adds alerts inside the caller's transaction, so that they commit together
 // with the state that produced them. An alert whose rule no longer exists is
-// skipped: a worker may finish a step after the rule was deleted. DetectedAt is
+// skipped: a worker may finish a step after the rule was deleted. The check locks
+// the rule row (FOR KEY SHARE), so a delete in flight is waited for and then the
+// alert is skipped, as on SQLite, whose writers are serialised. DetectedAt is
 // stored truncated to microseconds, the precision the API prints, so a `since`
 // taken from a response matches the stored value. A stored DetectedAt is never lower
 // than one already stored: workers stamp before their transaction commits, so a
@@ -48,7 +50,7 @@ func Insert(ctx context.Context, tx *sql.Tx, alerts ...domain.Alert) error {
 		res, err := tx.ExecContext(ctx, `
 			INSERT INTO alerts (alert_id, user_id, rule_id, symbol, triggered_at, detected_at, "values")
 			SELECT $1::TEXT, $2::TEXT, $3::TEXT, $4::TEXT, $5::BIGINT, $6::BIGINT, $7::TEXT
-			WHERE EXISTS (SELECT 1 FROM rules WHERE id = $3)`,
+			WHERE EXISTS (SELECT 1 FROM rules WHERE id = $3 FOR KEY SHARE)`,
 			a.ID, a.UserID, a.RuleID, a.Symbol, a.TriggeredAt.UnixNano(), detected, string(values),
 		)
 		if err != nil {

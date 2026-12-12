@@ -25,7 +25,7 @@ func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 // depend on a client.
 func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 	ctx = context.WithoutCancel(ctx)
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("commit step: %w", err)
 	}
