@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,7 +43,7 @@ func (s storedRules) List(context.Context, string) ([]*domain.Rule, error) { ret
 
 // start runs an engine that finds rules in its store. shutdown cancels Run and
 // waits for it.
-func start(tb testing.TB, s Settings, journal Journal, rules ...*domain.Rule) (e *Engine, shutdown func()) {
+func start(tb testing.TB, s Settings, journal ports.Journal, rules ...*domain.Rule) (e *Engine, shutdown func()) {
 	tb.Helper()
 	e = NewEngine(s, Deps{
 		Journal:    journal,
@@ -272,6 +273,50 @@ func TestOnlyTheOwnerDeletesARule(t *testing.T) {
 	}
 }
 
+// kindRefused is a series that cannot be created on call 3 of refusedCalls.
+const kindRefused domain.SeriesKind = 200
+
+var refusedCalls atomic.Int32
+
+func init() {
+	domain.RegisterSeries(kindRefused, func(domain.SeriesSpec) (domain.Series, error) {
+		if refusedCalls.Add(1) == 3 {
+			return nil, errors.New("refused")
+		}
+		return domain.NewSeries(domain.SeriesSpec{})
+	})
+}
+
+func TestRejectedRulesLeaveNoTrace(t *testing.T) {
+	log := firelog.New(firelog.Config{})
+	e, shutdown := start(t, testSettings(), log, every("r", "AAPL", 100))
+	for _, symbol := range []string{"MSFT", "*"} {
+		if _, err := e.CreateRules(t.Context(), []*domain.Rule{every("new", "AAPL", 100), every("r", symbol, 100)}); err == nil {
+			t.Errorf("an update changed the symbol to %s", symbol)
+		}
+	}
+	// The engine makes call 1. One shard refuses this command, the other three apply it.
+	refusedCalls.Store(0)
+	refused := every("w", "*", 100)
+	refused.Series.Kind = kindRefused
+	if _, err := e.CreateRules(t.Context(), []*domain.Rule{refused}); err == nil {
+		t.Error("no error although a shard refused the rule")
+	}
+	if err := e.DeleteRule(t.Context(), "u1", "w"); !errors.Is(err, ports.ErrRuleNotFound) {
+		t.Errorf("delete of a refused rule: %v", err)
+	}
+	var feed strings.Builder
+	want := []oracle.Fire{{RuleID: "r", Symbol: "AAPL", FireNo: 1, N: 2, Up: true}}
+	for _, symbol := range []string{"AAPL", "MSFT", "A", "B", "C", "D", "E", "F", "G", "H"} {
+		feed.WriteString(price(symbol, 1, 99) + "\n" + price(symbol, 2, 101) + "\n")
+	}
+	ingest(t, e, strings.NewReader(feed.String()))
+	shutdown()
+	if got := fires(t, log); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
 // TestFloodMatchesOracle changes rules while a flood runs at full speed.
 func TestFloodMatchesOracle(t *testing.T) {
 	const ticks = 250_000
@@ -379,7 +424,7 @@ func TestFloodMatchesOracle(t *testing.T) {
 		t.Errorf("%+v", report)
 	}
 	stats := e.Stats()
-	if stats.Ticks != ticks || stats.Malformed != 0 || stats.Journal.Violations != 0 || stats.WildcardOverflow != 0 {
+	if stats.Ticks != ticks || stats.Malformed != 0 || log.Violations() != 0 || stats.WildcardOverflow != 0 {
 		t.Errorf("%+v", stats)
 	}
 	t.Logf("%d firings, stats %+v", report.Got, stats)

@@ -12,23 +12,17 @@ const cacheLine = 128
 // Stats is a snapshot. Its parts are read one after another, so they may be a few
 // batches apart.
 type Stats struct {
-	Ticks            uint64       `json:"ticks"` // evaluated, without foreign ones
-	ForeignTicks     uint64       `json:"foreign_ticks"`
-	Malformed        uint64       `json:"malformed"` // messages skipped because they did not decode
-	Firings          uint64       `json:"firings"`
-	Symbols          int          `json:"symbols"`
-	Slots            int          `json:"slots"`
-	WildcardOverflow uint64       `json:"wildcard_overflow"`
-	QueueDepth       []int        `json:"queue_depth"`       // batches and commands waiting, by shard
-	IngestBlockedNS  int64        `json:"ingest_blocked_ns"` // total over all connections
-	Journal          JournalStats `json:"journal"`
-	FeedDelayNS      Quantiles    `json:"feed_delay_ns"`    // receive time - tick timestamp
-	TickToFlushNS    Quantiles    `json:"tick_to_flush_ns"` // see RecordLatency
-}
-
-type JournalStats struct {
-	Head       uint64 `json:"head"`
-	Violations uint64 `json:"violations"`
+	Ticks            uint64    `json:"ticks"` // evaluated, without foreign ones
+	ForeignTicks     uint64    `json:"foreign_ticks"`
+	Malformed        uint64    `json:"malformed"` // messages skipped because they did not decode
+	Firings          uint64    `json:"firings"`
+	Symbols          int       `json:"symbols"`
+	Slots            int       `json:"slots"`
+	WildcardOverflow uint64    `json:"wildcard_overflow"`
+	QueueDepth       []int     `json:"queue_depth"`       // batches and commands waiting, by shard
+	IngestBlockedNS  int64     `json:"ingest_blocked_ns"` // total over all connections
+	FeedDelayNS      Quantiles `json:"feed_delay_ns"`     // receive time - tick timestamp
+	TickToFlushNS    Quantiles `json:"tick_to_flush_ns"`  // see RecordLatency
 }
 
 type Quantiles struct {
@@ -61,7 +55,6 @@ func (e *Engine) Stats() Stats {
 	s := Stats{
 		Malformed:       e.malformed.Load(),
 		IngestBlockedNS: e.blockedNS.Load(),
-		Journal:         JournalStats{Head: e.journal.Head(), Violations: e.journal.Violations()},
 	}
 	var delay, latency HDR
 	for _, sh := range e.shards {
