@@ -212,7 +212,6 @@ func TestEveryOperationIsAStubOrServed(t *testing.T) {
 		{http.MethodGet, "/users/u1/rules", http.StatusNotImplemented},
 		{http.MethodDelete, "/users/u1/rules/r1", http.StatusNotImplemented},
 		{http.MethodGet, "/users/u1/rules/r1/backtest?days=30", http.StatusNotImplemented},
-		{http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", http.StatusOK},
 		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
 		{http.MethodGet, "/readyz", http.StatusNotImplemented},
 	}
@@ -263,5 +262,13 @@ func TestServeShutsDownGracefully(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after cancel")
+	}
+}
+
+func TestAlertsAreServed(t *testing.T) {
+	h := newTestRouter(t, stubs())
+	status, body := do(t, h, http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", "")
+	if status != http.StatusOK || string(body) != `{"alerts":[]}` {
+		t.Errorf("= %d %s, want 200 with an empty list", status, body)
 	}
 }
