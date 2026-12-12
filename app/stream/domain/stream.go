@@ -1,0 +1,43 @@
+// Package domain holds the ticks and candles of the stream and the step the
+// stream engine commits after processing ticks.
+package domain
+
+import (
+	"time"
+
+	alerts "td-alerts/app/alerts/domain"
+	"td-alerts/app/indicator"
+	rules "td-alerts/app/rules/domain"
+)
+
+// Tick is one price update of a symbol.
+type Tick struct {
+	Symbol string
+	Price  float64
+	// TS is the time of the tick as the source gives it.
+	TS time.Time
+	// ReceivedAt is when the engine got it.
+	ReceivedAt time.Time
+}
+
+// SymbolState is the last tick of a symbol, the previous step of its rules.
+type SymbolState struct {
+	Symbol    string
+	LastTick  time.Time
+	LastPrice float64
+}
+
+// Candle is a closed bar of one symbol and interval.
+type Candle struct {
+	Symbol   string
+	Interval string
+	Bar      indicator.Bar
+}
+
+// Step is everything one batch of ticks changed. It is written in one transaction.
+type Step struct {
+	Alerts     []alerts.Alert
+	RuleStates []rules.RuleState
+	Symbols    []SymbolState
+	Bars       []Candle
+}
