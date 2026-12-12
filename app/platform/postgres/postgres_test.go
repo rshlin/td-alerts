@@ -47,3 +47,21 @@ func TestOpenBadURLHidesPassword(t *testing.T) {
 		}
 	}
 }
+
+func TestPgtestReopenKeepsSchema(t *testing.T) {
+	write, _, reopen := pgtest.Open(t)
+	if _, err := write.Exec(`INSERT INTO symbol_state VALUES ('EVAL:A', 1, 1.5)`); err != nil {
+		t.Fatal(err)
+	}
+	_, read := reopen()
+	var n int
+	if err := read.QueryRow(`SELECT count(*) FROM symbol_state`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("rows after reopen = %d, %v; want 1 kept", n, err)
+	}
+
+	// Another test's schema starts empty.
+	other, _, _ := pgtest.Open(t)
+	if err := other.QueryRow(`SELECT count(*) FROM symbol_state`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("rows in a fresh schema = %d, %v; want 0", n, err)
+	}
+}
