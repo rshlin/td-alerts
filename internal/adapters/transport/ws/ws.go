@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -129,15 +130,23 @@ func (c *client) handshake(raw net.Conn, u *url.URL) ([]byte, error) {
 	br := bufio.NewReader(raw)
 	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		return nil, err
+		return nil, transport.RequestError(err)
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		// The body stays open: closing it would first read it to its end.
-		return nil, fmt.Errorf("unexpected status %s", resp.Status)
+		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}
 	_ = resp.Body.Close()
-	if resp.Header.Get("Sec-WebSocket-Accept") != acceptKey(key) {
+	switch got := resp.Header; {
+	case !strings.EqualFold(got.Get("Upgrade"), "websocket"),
+		!strings.Contains(strings.ToLower(got.Get("Connection")), "upgrade"):
+		return nil, errors.New("the server did not upgrade to websocket")
+	case got.Get("Sec-WebSocket-Accept") != acceptKey(key):
 		return nil, errors.New("wrong Sec-WebSocket-Accept")
+	case got.Get("Sec-WebSocket-Extensions") != "":
+		return nil, errors.New("the server chose an extension that was not offered")
+	case got.Get("Sec-WebSocket-Protocol") != "" && header.Get("Sec-WebSocket-Protocol") == "":
+		return nil, errors.New("the server chose a subprotocol that was not offered")
 	}
 	if c.cfg.Subscribe != "" {
 		if _, err := raw.Write(framing.AppendFrame(nil, framing.OpText, []byte(c.cfg.Subscribe), true)); err != nil {

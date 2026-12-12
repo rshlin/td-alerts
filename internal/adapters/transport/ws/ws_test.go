@@ -170,13 +170,14 @@ func TestWSClientFrames(t *testing.T) {
 
 func TestOpenFailsWithoutLeakingTheQuery(t *testing.T) {
 	respond := func(head string) string {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			conn, _, err := http.NewResponseController(w).Hijack()
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			_, _ = io.WriteString(conn, head)
+			accept := acceptKey(r.Header.Get("Sec-WebSocket-Key"))
+			_, _ = io.WriteString(conn, strings.ReplaceAll(head, "$accept", accept))
 			_ = conn.Close()
 		}))
 		t.Cleanup(srv.Close)
@@ -185,13 +186,19 @@ func TestOpenFailsWithoutLeakingTheQuery(t *testing.T) {
 	closed := httptest.NewServer(nil)
 	closed.Close()
 
+	const switching = "HTTP/1.1 101 Switching Protocols\r\n"
+	const upgraded = switching + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
 	for name, url := range map[string]string{
-		"unauthorized":     respond("HTTP/1.1 401 Unauthorized\r\n\r\n"),
-		"wrong accept key": respond("HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: x\r\n\r\n"),
-		"no response":      respond(""),
-		"refused":          wsURL(closed),
-		"invalid URL":      "ws://host:port/" + query,
-		"wrong scheme":     "ftp://host/" + query,
+		"echo in the status":      respond("HTTP/1.1 401 " + query + "\r\n\r\n"),
+		"echo in a bad header":    respond(upgraded + query + "\r\n\r\n"),
+		"wrong accept key":        respond(upgraded + "Sec-WebSocket-Accept: x\r\n\r\n"),
+		"no upgrade":              respond(switching + "Sec-WebSocket-Accept: $accept\r\n\r\n"),
+		"unrequested extension":   respond(upgraded + "Sec-WebSocket-Accept: $accept\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n"),
+		"unrequested subprotocol": respond(upgraded + "Sec-WebSocket-Accept: $accept\r\nSec-WebSocket-Protocol: chat\r\n\r\n"),
+		"no response":             respond(""),
+		"refused":                 wsURL(closed),
+		"invalid URL":             "ws://host:port/" + query,
+		"wrong scheme":            "ftp://host/" + query,
 	} {
 		t.Run(name, func(t *testing.T) {
 			conn, err := New(Config{URL: url}).Open(t.Context())

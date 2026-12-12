@@ -3,6 +3,9 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"syscall"
@@ -14,6 +17,17 @@ const OpenTimeout = 10 * time.Second
 
 // readBufferSize lets the kernel hold a burst while the reader is busy.
 const readBufferSize = 6 << 20
+
+// RequestError returns err if its text is safe to log. Other errors may quote what the
+// server sent, and a server may repeat the request's URL with the API key in it.
+func RequestError(err error) error {
+	_, network := errors.AsType[net.Error](err)
+	_, certificate := errors.AsType[*tls.CertificateVerificationError](err)
+	if network || certificate || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	}
+	return errors.New("request failed, details withheld as they may repeat the URL")
+}
 
 // Dial connects over TCP and asks for a large receive buffer. It also returns the size
 // the kernel reports, which may be smaller than the request; Linux reports double the

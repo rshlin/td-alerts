@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"td-alerts/internal/adapters/framing"
@@ -70,10 +71,12 @@ func encodeNDJSON(rng *rand.Rand, msgs [][]byte) []byte {
 }
 
 func encodeSSE(rng *rand.Rand, msgs [][]byte) []byte {
-	out := []byte(": hello\n\n")
+	out := []byte([]string{"", "\ufeff", "\ufeff: hello\n\n"}[rng.IntN(3)])
 	for _, m := range msgs {
 		eol := []string{"\n", "\r\n"}[rng.IntN(2)]
-		out = append(out, "id: 7"+eol+"event: trade"+eol...)
+		if rng.IntN(2) == 0 {
+			out = append(out, "id: 7"+eol+"event: trade"+eol...)
+		}
 		for line := range bytes.SplitSeq(m, []byte("\n")) {
 			// The space after the colon is optional unless the value starts with one.
 			field := "data:"
@@ -163,7 +166,7 @@ func TestFramersAgreeAtAnySplit(t *testing.T) {
 	}
 }
 
-// The examples of RFC 6455, section 5.7, and the close handshake of section 5.5.1.
+// The examples of RFC 6455, section 5.7.
 func TestWebSocketConversation(t *testing.T) {
 	stream := slices.Concat(
 		[]byte{0x81, 0x05, 'H', 'e', 'l', 'l', 'o'},
@@ -179,12 +182,32 @@ func TestWebSocketConversation(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	expectMasked(t, &replies, 0x8a, hello)
+}
 
-	closing := append([]byte{0x88, 0x05, 0x03, 0xe8}, "bye"...)
-	if err := r.feed(closing, func([]byte) { t.Error("a close frame is not a message") }); err != io.EOF {
-		t.Fatalf("after a close frame: %v, want io.EOF", err)
+func TestWebSocketClose(t *testing.T) {
+	for name, c := range map[string]struct {
+		payload string
+		want    framing.CloseError
+		reply   string
+	}{
+		"code and reason": {"\x03\xf0invalid key s3cret", framing.CloseError{Code: 1008, Reason: "invalid key s3cret"}, "\x03\xf0"},
+		"no code":         {"", framing.CloseError{Code: 1005}, ""},
+		"half a code":     {"\x03", framing.CloseError{Code: 1005}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var replies bytes.Buffer
+			frame := framing.AppendFrame(nil, framing.OpClose, []byte(c.payload), false)
+			_, _, err := framing.WebSocket().NewFramer(&replies).Next(frame)
+			var got framing.CloseError
+			if !errors.Is(err, io.EOF) || !errors.As(err, &got) || got != c.want {
+				t.Fatalf("got %#v, want %#v", err, c.want)
+			}
+			if strings.Contains(err.Error(), "s3cret") {
+				t.Fatalf("the error text repeats the server's reason: %v", err)
+			}
+			expectMasked(t, &replies, 0x88, []byte(c.reply))
+		})
 	}
-	expectMasked(t, &replies, 0x88, []byte{0x03, 0xe8})
 }
 
 func expectMasked(t *testing.T, sent *bytes.Buffer, first byte, payload []byte) {

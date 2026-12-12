@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 
 	"td-alerts/internal/adapters/transport"
 	"td-alerts/internal/ports"
@@ -26,7 +25,8 @@ type client struct {
 }
 
 // New returns a transport for http:// and https:// URLs. The context of Open bounds only
-// the opening; Close ends the stream.
+// the opening; Close ends the stream. Redirects are not followed: they would send an API
+// key to another address.
 func New(cfg Config) ports.Transport { return &client{cfg: cfg} }
 
 func (c *client) Open(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -37,47 +37,48 @@ func (c *client) Open(ctx context.Context) (io.ReadWriteCloser, error) {
 		cancel()
 		return nil, errors.New("http stream: invalid URL")
 	}
+	if scheme := req.URL.Scheme; scheme != "http" && scheme != "https" {
+		cancel()
+		return nil, fmt.Errorf("http stream: unsupported URL scheme %q", scheme)
+	}
 	if c.cfg.Header != nil {
 		req.Header = c.cfg.Header.Clone()
 	}
 
 	s := &stream{cancel: cancel}
-	hc := &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-				conn, size, err := transport.Dial(ctx, addr)
-				s.readBuffer = size
-				return conn, err
-			},
-			DisableCompression: true,
-			DisableKeepAlives:  true,
-			ReadBufferSize:     256 << 10,
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			conn, size, err := transport.Dial(ctx, addr)
+			s.readBuffer = size
+			return conn, err
 		},
-		// A redirect would send the API key to another address.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		DisableCompression: true,
+		DisableKeepAlives:  true,
+		ReadBufferSize:     256 << 10,
 	}
 
 	openCtx, opened := context.WithTimeout(ctx, transport.OpenTimeout)
 	defer opened()
 	stop := context.AfterFunc(openCtx, cancel)
-	resp, err := hc.Do(req)
+	resp, err := tr.RoundTrip(req)
 	if !stop() {
 		if err == nil {
 			_ = resp.Body.Close()
 		}
 		err = openCtx.Err()
+	} else if err != nil {
+		err = transport.RequestError(err)
 	}
 	if err != nil {
 		cancel()
-		if withURL, ok := errors.AsType[*url.Error](err); ok {
-			err = withURL.Err
-		}
+		// Cancelling the request does not stop its dial or TLS handshake; this does.
+		tr.CloseIdleConnections()
 		return nil, fmt.Errorf("http stream: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		cancel()
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("http stream: unexpected status %s", resp.Status)
+		return nil, fmt.Errorf("http stream: unexpected status %d", resp.StatusCode)
 	}
 	s.ReadCloser = resp.Body
 	return s, nil

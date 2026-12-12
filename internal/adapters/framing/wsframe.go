@@ -27,18 +27,31 @@ const (
 
 	maxMessage        = 64 << 20
 	maxControlPayload = 125
+
+	noStatus = 1005
 )
 
 // WebSocket frames RFC 6455 messages. It answers ping and close frames through the
-// connection, one Write per frame, and returns io.EOF after a close frame.
+// connection, one Write per frame, and returns a CloseError after a close frame.
 func WebSocket() ports.Framing {
 	return framingFunc(func(w io.Writer) ports.Framer { return &wsFramer{w: w} })
 }
 
+// CloseError reports that the peer closed the connection. errors.Is(err, io.EOF) holds.
+type CloseError struct {
+	Code uint16 // RFC 6455, section 7.4; 1005 if the peer gave none
+	// Reason is the peer's text. It may repeat the API key, so Error leaves it out.
+	Reason string
+}
+
+func (e CloseError) Error() string { return fmt.Sprintf("websocket: closed with code %d", e.Code) }
+
+func (e CloseError) Unwrap() error { return io.EOF }
+
 type wsFramer struct {
 	w       io.Writer
 	joining bool
-	joined  []byte // fragments of the current message
+	joined  []byte // fragments of the current message; keeps its largest capacity
 	reply   []byte
 }
 
@@ -93,9 +106,15 @@ func (f *wsFramer) Next(buf []byte) (msg []byte, advance int, err error) {
 	case OpPong:
 		return nil, advance, nil
 	case OpClose:
-		// The peer may be gone already, so a failed reply is still a normal end.
-		_ = f.send(OpClose, payload[:min(len(payload), 2)])
-		return nil, advance, io.EOF
+		closed := CloseError{Code: noStatus}
+		var code []byte
+		if len(payload) >= 2 {
+			code = payload[:2]
+			closed = CloseError{Code: binary.BigEndian.Uint16(code), Reason: string(payload[2:])}
+		}
+		// The peer may be gone already; its close matters more than a failed reply.
+		_ = f.send(OpClose, code)
+		return nil, advance, closed
 	case OpText, OpBinary:
 		if fin {
 			return nonEmpty(payload), advance, nil
