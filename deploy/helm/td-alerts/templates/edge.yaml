@@ -29,14 +29,36 @@ data:
     }
 
     http://{{ $host }} {
+    	{{- if .Values.edge.web }}
+    	@web path / /index.html /assets/*
+    	handle @web {
+    		root * /srv/web
+    		file_server
+    	}
+    	handle {
+    		reverse_proxy {{ $upstream }}
+    	}
+    	{{- else }}
     	reverse_proxy {{ $upstream }}
+    	{{- end }}
     }
 
     https://{{ $host }} {
     	{{- if eq .Values.edge.tls "internal" }}
     	tls internal
     	{{- end }}
+    	{{- if .Values.edge.web }}
+    	@web path / /index.html /assets/*
+    	handle @web {
+    		root * /srv/web
+    		file_server
+    	}
+    	handle {
+    		reverse_proxy {{ $upstream }}
+    	}
+    	{{- else }}
     	reverse_proxy {{ $upstream }}
+    	{{- end }}
     }
 ---
 apiVersion: v1
@@ -76,7 +98,7 @@ spec:
       labels:
         {{- include "td-alerts.edgeSelectorLabels" . | nindent 8 }}
       annotations:
-        checksum/caddyfile: {{ printf "%s|%s|%s|%s" $host .Values.edge.tls .Values.edge.email $upstream | sha256sum }}
+        checksum/caddyfile: {{ printf "%s|%s|%s|%s%s" $host .Values.edge.tls .Values.edge.email $upstream (ternary "|web" "" .Values.edge.web) | sha256sum }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}

@@ -215,6 +215,15 @@ helm upgrade td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-dig
 scripts/k8s-netcheck.sh --kubeconfig <file> --context <ctx> --edge-url https://a-b-c-d.sslip.io
 ```
 
+The edge can also serve the desk (`web/`) on `/` and `/assets/`; every other path still goes to the engine.
+Build the edge image with the desk in it and turn it on:
+
+```sh
+docker buildx build --platform linux/amd64 -f web/Dockerfile -t registry.digitalocean.com/<registry>/td-alerts-edge:0.1.0 --push .
+helm upgrade td-alerts deploy/helm/td-alerts ... --set edge.web=true \
+  --set edge.image.repository=registry.digitalocean.com/<registry>/td-alerts-edge --set edge.image.tag=0.1.0
+```
+
 `edge.tls=internal` uses Caddy's own CA instead (local tests; `--insecure` in the netcheck).
 
 Local test on kind: `make k8s-local` (`scripts/k8s-local.sh`) builds both images, creates or reuses

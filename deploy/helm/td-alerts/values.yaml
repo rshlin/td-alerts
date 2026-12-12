@@ -116,6 +116,9 @@ edge:
     repository: caddy
     tag: "2"
     pullPolicy: IfNotPresent
+  # Serve the desk (web/) on / and /assets/; every other path goes to the engine. Needs an image built
+  # from web/Dockerfile above.
+  web: false
   service:
     type: LoadBalancer
     annotations: {}
