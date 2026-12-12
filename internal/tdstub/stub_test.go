@@ -16,6 +16,12 @@ import (
 // newStub joins both halves over the recorded samples with one shift, as Run does.
 func newStub(t *testing.T, now func() time.Time) (*httptest.Server, time.Duration) {
 	t.Helper()
+	return newStubClocks(t, now, now)
+}
+
+// newStubClocks gives the WebSocket half its own clock (the shift is computed from the REST clock).
+func newStubClocks(t *testing.T, now, wsNow func() time.Time) (*httptest.Server, time.Duration) {
+	t.Helper()
 	sm := loadTestSamples(t)
 	wsSrc, err := LoadWSSource(samplesDir)
 	if err != nil {
@@ -26,7 +32,7 @@ func newStub(t *testing.T, now func() time.Time) (*httptest.Server, time.Duratio
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws, err := NewWSServer(WSConfig{Source: wsSrc, Shift: shift, Now: now, TickMin: 50 * time.Millisecond, TickMax: 50 * time.Millisecond})
+	ws, err := NewWSServer(WSConfig{Source: wsSrc, Shift: shift, Now: wsNow, TickMin: 50 * time.Millisecond, TickMax: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,6 +150,71 @@ func TestTickPriceMatchesRESTClose(t *testing.T) {
 		got, _ := strconv.ParseFloat(want, 64)
 		if price != got {
 			t.Errorf("%s minute %s: tick price %v, REST close %s", symbol, m.Format(dateTimeLayout), price, want)
+		}
+	}
+}
+
+// TestLastTickOfMinuteIsRESTClose subscribes over the WebSocket on a clock that runs 5x fast across a
+// minute boundary; the last tick that carries minute M must equal the close of REST bar M, exactly.
+func TestLastTickOfMinuteIsRESTClose(t *testing.T) {
+	sm := loadTestSamples(t)
+	base := sm.RecordingEnd().Add(3 * time.Hour).Truncate(time.Minute)
+	boundary := base.Add(time.Minute)
+	started := time.Now()
+	wsNow := func() time.Time { return boundary.Add(-3 * time.Second).Add(5 * time.Since(started)) }
+	ts, _ := newStubClocks(t, func() time.Time { return boundary.Add(10 * time.Minute) }, wsNow)
+	for _, symbol := range []string{"BTC/USD", "EUR/USD"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(ts.URL, "http")+WSPath+"?apikey=test", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := `{"action":"subscribe","params":{"symbols":"` + symbol + `"}}`
+		if err := c.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+		minute := boundary.Add(-time.Minute).Unix()
+		var last float64
+		seen := false
+		for {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				t.Fatalf("%s: no tick of the next minute: %v", symbol, err)
+			}
+			var m struct {
+				Event     string
+				Timestamp int64
+				Price     float64
+			}
+			if err := json.Unmarshal(data, &m); err != nil {
+				t.Fatal(err)
+			}
+			if m.Event != "price" {
+				continue
+			}
+			if m.Timestamp == minute {
+				last, seen = m.Price, true
+			} else if m.Timestamp > minute {
+				break
+			}
+		}
+		_ = c.CloseNow()
+		cancel()
+		if !seen {
+			t.Fatalf("%s: no tick carried the minute before the boundary", symbol)
+		}
+		doc := httpGetJSON(t, ts.URL+"/time_series?symbol="+symbol+"&interval=1min&outputsize=30&timezone=UTC")
+		want := ""
+		for _, r := range doc["values"].([]any) {
+			if row := r.(map[string]any); row["datetime"] == time.Unix(minute, 0).UTC().Format(dateTimeLayout) {
+				want, _ = row["close"].(string)
+			}
+		}
+		if want == "" {
+			t.Fatalf("%s: REST has no bar for the minute", symbol)
+		}
+		if got, _ := strconv.ParseFloat(want, 64); last != got {
+			t.Errorf("%s: last tick of the minute %v, REST close %s", symbol, last, want)
 		}
 	}
 }

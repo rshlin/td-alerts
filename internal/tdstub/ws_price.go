@@ -105,3 +105,11 @@ func tickAt(in *wsInstrument, at time.Time, shift, maxLate time.Duration) (int64
 	scale := math.Pow10(in.series.Decimals)
 	return m.Unix(), math.Round(p*scale) / scale
 }
+
+// closeTick is the closing tick of the minute starting at m: the close of that minute's bar, exactly as
+// the REST half serves it.
+func closeTick(in *wsInstrument, m time.Time, shift time.Duration) (int64, float64) {
+	b := in.series.bar(m.Add(-shift))
+	scale := math.Pow10(in.series.Decimals)
+	return m.Unix(), math.Round(b.Close*in.factor*scale) / scale
+}

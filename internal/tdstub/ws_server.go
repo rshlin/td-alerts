@@ -184,6 +184,8 @@ type wsSub struct {
 	inst *wsInstrument
 	next time.Time
 	n    int64
+	// closeAt, when set, is the minute boundary at which the closing tick of the minute before it is due.
+	closeAt time.Time
 }
 
 type wsConn struct {
@@ -448,8 +450,21 @@ func (c *wsConn) due() []wsPrice {
 			continue
 		}
 		sub.n++
-		sub.next = now.Add(c.gap(sym, sub.n))
-		ts, price := tickAt(sub.inst, now, c.s.shift, c.s.cfg.MaxLate)
+		var ts int64
+		var price float64
+		if !sub.closeAt.IsZero() {
+			// The closing tick of the minute that just ended carries its close exactly.
+			ts, price = closeTick(sub.inst, sub.closeAt.Add(-time.Minute), c.s.shift)
+			sub.closeAt = time.Time{}
+			sub.next = now.Add(c.gap(sym, sub.n))
+		} else {
+			ts, price = tickAt(sub.inst, now, c.s.shift, c.s.cfg.MaxLate)
+			sub.next = now.Add(c.gap(sym, sub.n))
+			// A tick due after the minute turns is replaced by a closing tick at the turn.
+			if b := now.Truncate(time.Minute).Add(time.Minute); sub.next.After(b) {
+				sub.next, sub.closeAt = b, b
+			}
+		}
 		p := wsPrice{
 			Event: "price", Symbol: sym, CurrencyBase: sub.inst.CurrencyBase, CurrencyQuote: sub.inst.CurrencyQuote,
 			Type: typeDisplay(sub.inst.Type), Timestamp: ts, Price: price,
