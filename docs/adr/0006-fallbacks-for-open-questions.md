@@ -2,8 +2,9 @@
 
 Status: accepted
 
-Six questions went to the organisers on 12 Dec 2026; none is answered yet, and C1 is a README-vs-API
-conflict we closed ourselves. The engine must not wait for answers. For each item we pick one behaviour
+Six questions went to the organisers on 12 Dec 2026; they answered on the same day (see ADRs
+[0007](0007-organisers-answer-default-indicator-line.md) to [0009](0009-organisers-answers-stream-semantics.md)),
+and C1 is a README-vs-API conflict we closed ourselves. The engine did not wait for answers. For each item we pick one behaviour
 and say why. A setting would be added only where an operator of a production deployment would
 reasonably want the other behaviour; none of the seven has such a reason, so all are decided in code.
 If an organiser answers differently, the change point is the one place to edit, plus its test.

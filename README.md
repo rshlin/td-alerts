@@ -12,7 +12,7 @@ The machine-readable contract is `api/openapi.yaml`, served at `/openapi.json`.
 Needs Go (see `go.mod`) and Python 3 for the scripts.
 
 ```sh
-scripts/run.sh --stub                     # local stub of Twelve Data (cmd/tdstub), serves on 127.0.0.1:10000
+scripts/run.sh --stub                     # td-alerts on 127.0.0.1:10000 against a local Twelve Data stub (cmd/tdstub) on a free port
 export TWELVEDATA_API_KEY=...             # the real API
 scripts/run.sh
 ```
@@ -136,7 +136,7 @@ Levels 1 to 8. Level 9 (UI) is out of scope.
 
 ## How credits are spent
 
-All Twelve Data REST calls go through one service (`app/marketdata/service`); each call costs one credit.
+All Twelve Data REST calls go through one service (`app/marketdata/service`); the limiter counts one credit per call (`Config.Costs` is empty); the credit headers correct it downward.
 
 - **Budget.** `TWELVEDATA_CREDITS_PER_MINUTE` (610 by default) per calendar minute. The limiter also reads
   `api-credits-used` / `api-credits-left` from every answer; the header can only lower what the limiter
