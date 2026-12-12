@@ -522,6 +522,7 @@ components:
           type: integer
     Health:
       type: object
+      additionalProperties: false
       required: [status]
       properties:
         status:
