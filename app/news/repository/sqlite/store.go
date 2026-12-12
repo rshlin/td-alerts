@@ -1,4 +1,4 @@
-package repository
+package sqlite
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	alerts "td-alerts/app/alerts/repository"
+	alertslite "td-alerts/app/alerts/repository/sqlite"
 	"td-alerts/app/news/domain"
 	"td-alerts/app/news/service"
 	rulesdomain "td-alerts/app/rules/domain"
@@ -105,7 +105,7 @@ func (s *Store) Commit(ctx context.Context, c domain.Commit) error {
 		return fmt.Errorf("commit news step: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := alerts.Insert(ctx, tx, c.Alerts...); err != nil {
+	if err := alertslite.Insert(ctx, tx, c.Alerts...); err != nil {
 		return fmt.Errorf("commit news step: %w", err)
 	}
 	for _, b := range c.Baselines {

@@ -11,7 +11,7 @@ import (
 	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/server"
 	stream "td-alerts/app/stream/controller"
-	"td-alerts/app/stream/repository"
+	streamlite "td-alerts/app/stream/repository/sqlite"
 	"td-alerts/app/stream/service"
 	feedworker "td-alerts/app/stream/worker"
 )
@@ -43,7 +43,7 @@ func wireStream(w *wiring) error {
 		logger = slog.Default()
 	}
 	cfg := w.cfg.Stream.Config
-	store := repository.NewStore(w.db.Write)
+	store := streamlite.NewStore(w.db.Write)
 	snap, err := store.Load(context.Background())
 	if err != nil {
 		return err

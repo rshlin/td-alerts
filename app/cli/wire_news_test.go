@@ -20,7 +20,7 @@ import (
 	newsworker "td-alerts/app/news/worker"
 	"td-alerts/app/platform/secret"
 	"td-alerts/app/platform/sqlite"
-	rulesrepo "td-alerts/app/rules/repository"
+	ruleslite "td-alerts/app/rules/repository/sqlite"
 	rulesservice "td-alerts/app/rules/service"
 	"td-alerts/internal/tdstub"
 )
@@ -58,7 +58,7 @@ func liveNews(t *testing.T, dbPath, restURL string, vc *vclock) (*wiring, func()
 		}
 	}
 	// Rules are created on the virtual clock, which the stub's press releases are dated against.
-	w.rules = rulesservice.New(rulesrepo.NewStore(db.Write, db.Read), w.parser, w.stream, w.ruleChanged, vc.Now, rand.Text)
+	w.rules = rulesservice.New(ruleslite.NewStore(db.Write, db.Read), w.parser, w.stream, w.ruleChanged, vc.Now, rand.Text)
 	live := newNewsWorker(w, vc.Now)
 	w.onRuleChange = append(w.onRuleChange, live.Wake)
 	done := make(chan error, 1)

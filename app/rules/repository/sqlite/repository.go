@@ -1,11 +1,11 @@
-// Package repository stores rules and their per-symbol state in SQLite.
+// Package sqlite stores rules and their per-symbol state in SQLite.
 //
 // Contract for every repository that writes per-rule rows inside another
 // module's transaction (SaveState here, alerts Insert, and the daily cursor and
 // news writes): skip rows whose rule no longer exists. Workers commit without the
 // engine lock, so a rule can be deleted mid-step; a plain insert would hit the
 // foreign key and fail the commit, which stops the process.
-package repository
+package sqlite
 
 import (
 	"context"

@@ -1,5 +1,5 @@
-// Package repository stores alerts in SQLite.
-package repository
+// Package sqlite stores alerts in SQLite.
+package sqlite
 
 import (
 	"context"

@@ -1,4 +1,4 @@
-package repository
+package sqlite
 
 import (
 	"context"
@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	alerts "td-alerts/app/alerts/repository"
+	alertslite "td-alerts/app/alerts/repository/sqlite"
 	"td-alerts/app/daily/domain"
 	"td-alerts/app/daily/service"
 	rulesdomain "td-alerts/app/rules/domain"
-	rules "td-alerts/app/rules/repository"
+	ruleslite "td-alerts/app/rules/repository/sqlite"
 )
 
 // Store implements the daily service's LiveStore over the shared database.
@@ -124,10 +124,10 @@ func (s *Store) Commit(ctx context.Context, c domain.Commit) error {
 		return fmt.Errorf("commit daily pass: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := alerts.Insert(ctx, tx, c.Alerts...); err != nil {
+	if err := alertslite.Insert(ctx, tx, c.Alerts...); err != nil {
 		return fmt.Errorf("commit daily pass: %w", err)
 	}
-	if err := rules.SaveState(ctx, tx, c.States...); err != nil {
+	if err := ruleslite.SaveState(ctx, tx, c.States...); err != nil {
 		return fmt.Errorf("commit daily pass: %w", err)
 	}
 	for _, cur := range c.Cursors {

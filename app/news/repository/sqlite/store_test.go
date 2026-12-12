@@ -1,4 +1,4 @@
-package repository_test
+package sqlite_test
 
 import (
 	"context"
@@ -9,19 +9,19 @@ import (
 
 	alerts "td-alerts/app/alerts/domain"
 	"td-alerts/app/news/domain"
-	"td-alerts/app/news/repository"
+	newslite "td-alerts/app/news/repository/sqlite"
 	"td-alerts/app/platform/sqlite"
 	rules "td-alerts/app/rules/domain"
 )
 
-func open(t *testing.T) (*sqlite.DB, *repository.Store) {
+func open(t *testing.T) (*sqlite.DB, *newslite.Store) {
 	t.Helper()
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return db, repository.NewStore(db.Write, db.Read)
+	return db, newslite.NewStore(db.Write, db.Read)
 }
 
 func exec(t *testing.T, db *sqlite.DB, query string) {

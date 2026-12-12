@@ -1,13 +1,13 @@
-// Package repository stores what the stream engine commits in SQLite.
-package repository
+// Package sqlite stores what the stream engine commits in SQLite.
+package sqlite
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
 
-	alerts "td-alerts/app/alerts/repository"
-	rules "td-alerts/app/rules/repository"
+	alertslite "td-alerts/app/alerts/repository/sqlite"
+	ruleslite "td-alerts/app/rules/repository/sqlite"
 	"td-alerts/app/stream/domain"
 )
 
@@ -43,10 +43,10 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 			return fmt.Errorf("commit step: rewrite %s %s: %w", k.Symbol, k.Interval, err)
 		}
 	}
-	if err := alerts.Insert(ctx, tx, step.Alerts...); err != nil {
+	if err := alertslite.Insert(ctx, tx, step.Alerts...); err != nil {
 		return fmt.Errorf("commit step: %w", err)
 	}
-	if err := rules.SaveState(ctx, tx, step.RuleStates...); err != nil {
+	if err := ruleslite.SaveState(ctx, tx, step.RuleStates...); err != nil {
 		return fmt.Errorf("commit step: %w", err)
 	}
 	for _, sym := range step.Symbols {
