@@ -37,6 +37,7 @@ var (
 		domain.CrossAny: "crosses", domain.CrossUp: "crosses_up", domain.CrossDown: "crosses_down",
 		domain.IsAbove: "is_above", domain.IsBelow: "is_below",
 	}
+	opNames    = []string{domain.Diff: "diff", domain.Ratio: "ratio"}
 	rearmNames = []string{domain.Once: "once", domain.Every: "every", domain.Cooldown: "cooldown"}
 )
 
@@ -47,10 +48,18 @@ type seriesJSON struct {
 	Base     string `json:"base,omitempty"`
 }
 
+type pairJSON struct {
+	Op     string          `json:"op"`
+	Symbol string          `json:"symbol"`
+	Series seriesJSON      `json:"series"`
+	Pair   json.RawMessage `json:"pair,omitempty"` // only to refuse it
+}
+
 type ruleJSON struct {
 	Owner      string     `json:"owner"`
 	Symbol     string     `json:"symbol"`
 	Series     seriesJSON `json:"series"`
+	Pair       *pairJSON  `json:"pair,omitempty"`
 	Mode       string     `json:"mode"`
 	Level      *float64   `json:"level"` // nil = missing
 	Rearm      string     `json:"rearm"`
@@ -66,11 +75,12 @@ type ackJSON struct {
 	ID       string            `json:"id"`
 	Baseline *float64          `json:"baseline"`
 	N        uint64            `json:"n"`
+	OtherN   uint64            `json:"other_n,omitempty"`
 	SymbolN  map[string]uint64 `json:"symbol_n,omitempty"`
 }
 
 func encodeAck(ack *domain.RuleAck) ackJSON {
-	out := ackJSON{ID: ack.RuleID, N: ack.N, SymbolN: ack.SymbolN}
+	out := ackJSON{ID: ack.RuleID, N: ack.N, OtherN: ack.OtherN, SymbolN: ack.SymbolN}
 	if ack.HasBaseline {
 		out.Baseline = &ack.Baseline
 	}
@@ -194,7 +204,11 @@ func peekValue(in *bufio.Reader) (byte, error) {
 }
 
 func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
-	series, err := j.Series.decode()
+	series, err := j.Series.decode("series")
+	if err != nil {
+		return nil, err
+	}
+	pair, err := j.Pair.decode()
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +225,7 @@ func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
 		return nil, err
 	}
 	r := &domain.Rule{
-		ID: ulid.Make().String(), Owner: j.Owner, Symbol: upperASCII(j.Symbol), Series: series,
+		ID: ulid.Make().String(), Owner: j.Owner, Symbol: upperASCII(j.Symbol), Series: series, Pair: pair,
 		Mode: domain.Mode(mode), Rearm: domain.Rearm(rearm), Cooldown: cooldown,
 	}
 	if j.Level == nil {
@@ -223,38 +237,54 @@ func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
 	}
 	if err := r.Validate(tsResolution); err != nil {
 		field, problem, _ := strings.Cut(err.Error(), ": ")
-		if name, ok := jsonFields[field]; ok {
-			field = name
+		if field == "cooldown" || strings.HasSuffix(field, ".window") {
+			field += "_ms"
 		}
 		return nil, fmt.Errorf("%s: %s", field, problem)
 	}
 	return r, nil
 }
 
-// jsonFields has the fields that domain.Rule.Validate calls by another name.
-var jsonFields = map[string]string{"cooldown": "cooldown_ms", "n": "series.n", "window": "series.window_ms"}
+func (j *pairJSON) decode() (*domain.PairSpec, error) {
+	if j == nil {
+		return nil, nil
+	}
+	if j.Pair != nil {
+		return nil, errors.New("pair.pair: a pair of a pair is not supported")
+	}
+	op, err := parseName("pair.op", opNames, j.Op)
+	if err != nil {
+		return nil, err
+	}
+	other, err := j.Series.decode("pair.series")
+	if err != nil {
+		return nil, err
+	}
+	return &domain.PairSpec{Op: domain.PairOp(op), OtherSymbol: upperASCII(j.Symbol), Other: other}, nil
+}
 
-func (j *seriesJSON) decode() (s domain.SeriesSpec, err error) {
-	kind, err := parseName("series.kind", kindNames, j.Kind)
+// decode names the series field in its errors.
+func (j *seriesJSON) decode(field string) (s domain.SeriesSpec, err error) {
+	kind, err := parseName(field+".kind", kindNames, j.Kind)
 	if err != nil {
 		return s, err
 	}
 	s.Kind, s.N = domain.SeriesKind(kind), j.N
-	if s.Window, err = parseMS("series.window_ms", j.WindowMS); err != nil {
+	if s.Window, err = parseMS(field+".window_ms", j.WindowMS); err != nil {
 		return s, err
 	}
 	usesN := s.Kind == domain.KindSMA || s.Kind == domain.KindEMA
 	usesWindow := s.Kind == domain.KindPctChange || s.Kind == domain.KindVolumeSum
 	switch {
 	case !usesN && j.N != 0:
-		return s, fmt.Errorf("series.n: not used by kind %q", j.Kind)
+		return s, fmt.Errorf("%s.n: not used by kind %q", field, j.Kind)
 	case !usesWindow && j.WindowMS != 0:
-		return s, fmt.Errorf("series.window_ms: not used by kind %q", j.Kind)
+		return s, fmt.Errorf("%s.window_ms: not used by kind %q", field, j.Kind)
 	case s.Kind != domain.KindPctChange && j.Base != "":
-		return s, fmt.Errorf("series.base: not used by kind %q", j.Kind)
+		return s, fmt.Errorf("%s.base: not used by kind %q", field, j.Kind)
 	}
 	if s.Kind == domain.KindPctChange {
-		base, err := parseName("series.base", baseNames, j.Base)
+		base, err := parseName(field+".base", baseNames, j.Base)
 		if err != nil {
 			return s, err
 		}
@@ -267,10 +297,18 @@ func encodeRule(r *domain.Rule) storedRuleJSON {
 	out := storedRuleJSON{ID: r.ID, ruleJSON: ruleJSON{
 		Owner: r.Owner, Symbol: r.Symbol, Mode: modeNames[r.Mode], Level: &r.Level,
 		Rearm: rearmNames[r.Rearm], CooldownMS: r.Cooldown / nsPerMS,
-		Series: seriesJSON{Kind: kindNames[r.Series.Kind], N: r.Series.N, WindowMS: r.Series.Window / nsPerMS},
+		Series: encodeSeries(r.Series),
 	}}
-	if r.Series.Kind == domain.KindPctChange {
-		out.Series.Base = baseNames[r.Series.Base]
+	if p := r.Pair; p != nil {
+		out.Pair = &pairJSON{Op: opNames[p.Op], Symbol: p.OtherSymbol, Series: encodeSeries(p.Other)}
+	}
+	return out
+}
+
+func encodeSeries(s domain.SeriesSpec) seriesJSON {
+	out := seriesJSON{Kind: kindNames[s.Kind], N: s.N, WindowMS: s.Window / nsPerMS}
+	if s.Kind == domain.KindPctChange {
+		out.Base = baseNames[s.Base]
 	}
 	return out
 }

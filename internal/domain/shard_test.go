@@ -49,15 +49,19 @@ func (m *volumeMean) Update(t *domain.Tick) (float64, bool) {
 	return sum / n, true
 }
 
-// plainText renders a firing as "rule symbol level ts n up fire_no value".
+// plainText renders a firing as "rule symbol level ts n (by) up fire_no value".
 type plainText struct{}
 
 func (plainText) RulePrefix(dst []byte, r *domain.Rule, symbol string) []byte {
 	return fmt.Appendf(dst, "%s %s L=%v", r.ID, symbol, r.Level)
 }
 
-func (plainText) TickTail(dst []byte, t *domain.Tick) []byte {
-	return fmt.Appendf(dst, " ts=%d n=%d", t.TS, t.N)
+func (plainText) TickTail(dst []byte, t *domain.Tick, symbol string) []byte {
+	dst = fmt.Appendf(dst, " ts=%d n=%d", t.TS, t.N)
+	if symbol != "" {
+		dst = fmt.Appendf(dst, " by=%s", symbol)
+	}
+	return dst
 }
 
 func (plainText) Firing(dst, prefix, tail []byte, up bool, fireNo uint64, v float64, hasValue bool) []byte {
@@ -105,10 +109,13 @@ type naive struct {
 	seen           []string
 	rules          map[string]*domain.Rule
 	slots          map[[2]string]*naiveSlot // by rule and symbol
+	pairs          map[naivePairKey]*naivePair
 	stats          domain.ShardStats
 }
 
 type naiveSymbol struct {
+	ticked   bool
+	foreign  bool
 	last     domain.Tick
 	now      int64
 	retained []domain.Tick // with TS set to the symbol clock
@@ -119,6 +126,17 @@ type naiveSeries struct {
 	domain.Series
 	value    float64
 	produced bool
+}
+
+type naivePairKey struct {
+	symbol string
+	series domain.SeriesSpec
+	domain.PairSpec
+}
+
+type naivePair struct {
+	value          float64
+	produced, gave bool // ever, on the latest tick
 }
 
 type naiveSlot struct {
@@ -151,40 +169,81 @@ func (e *naive) evaluated(r *domain.Rule) []string {
 	return []string{r.Symbol}
 }
 
-// settle creates the series and slots that live rules need and drops unused series.
+// running returns the series of the symbol and starts it if need be.
+func (e *naive) running(name string, spec domain.SeriesSpec) *naiveSeries {
+	sym := e.symbol(name)
+	if sym.series[spec] == nil {
+		created, err := domain.NewSeries(spec)
+		if err != nil {
+			panic(err)
+		}
+		sym.series[spec] = &naiveSeries{Series: created}
+		for _, t := range sym.retained {
+			sym.series[spec].feed(t)
+		}
+	}
+	return sym.series[spec]
+}
+
+func pairKey(r *domain.Rule) naivePairKey { return naivePairKey{r.Symbol, r.Series, *r.Pair} }
+
+// combine gives the pair a value if both operands have one that fits.
+func (e *naive) combine(key naivePairKey) {
+	p := e.pairs[key]
+	a, b := e.running(key.symbol, key.series), e.running(key.OtherSymbol, key.Other)
+	if !a.produced || !b.produced || key.Op == domain.Ratio && b.value == 0 {
+		return
+	}
+	p.value, p.produced, p.gave = a.value-b.value, true, true
+	if key.Op == domain.Ratio {
+		p.value = a.value / b.value
+	}
+}
+
+// settle creates the series, pairs and slots that live rules need and drops the unused.
 func (e *naive) settle() {
-	used := map[*naiveSeries]bool{}
+	series, pairs := map[*naiveSeries]bool{}, map[naivePairKey]bool{}
 	for _, r := range e.rules {
 		for _, name := range e.evaluated(r) {
-			sym := e.symbol(name)
-			if sym.series[r.Series] == nil {
-				created, err := domain.NewSeries(r.Series)
-				if err != nil {
-					panic(err)
-				}
-				sym.series[r.Series] = &naiveSeries{Series: created}
-				for _, t := range sym.retained {
-					sym.series[r.Series].feed(t)
-				}
-			}
-			used[sym.series[r.Series]] = true
+			series[e.running(name, r.Series)] = true
 			if e.slots[[2]string{r.ID, name}] == nil {
 				e.slots[[2]string{r.ID, name}] = &naiveSlot{}
 			}
 		}
+		if r.Pair == nil {
+			continue
+		}
+		key := pairKey(r)
+		series[e.running(key.OtherSymbol, key.Other)] = true
+		pairs[key] = true
+		if e.pairs[key] == nil {
+			e.pairs[key] = &naivePair{}
+			e.combine(key)
+		}
 	}
-	for _, sym := range e.symbols {
-		for spec, s := range sym.series {
-			if !used[s] {
-				delete(sym.series, spec)
-			}
+	maps.DeleteFunc(e.pairs, func(key naivePairKey, _ *naivePair) bool { return !pairs[key] })
+	for name, sym := range e.symbols {
+		maps.DeleteFunc(sym.series, func(_ domain.SeriesSpec, s *naiveSeries) bool { return !series[s] })
+		if (sym.foreign || !sym.ticked) && len(sym.series) == 0 {
+			delete(e.symbols, name)
 		}
 	}
 }
 
-func (e *naive) step(r *domain.Rule, name string, recv int64) []string {
-	sym, slot := e.symbols[name], e.slots[[2]string{r.ID, name}]
-	v := sym.series[r.Series].value
+// value returns the latest value of r on the symbol and the clock of the slot.
+func (e *naive) value(r *domain.Rule, name string) (v float64, produced bool, now int64) {
+	sym := e.symbols[name]
+	if r.Pair != nil {
+		p := e.pairs[pairKey(r)]
+		return p.value, p.produced, max(sym.now, e.symbols[r.Pair.OtherSymbol].now)
+	}
+	return sym.series[r.Series].value, sym.series[r.Series].produced, sym.now
+}
+
+// step evaluates r on the symbol name after a tick of the symbol by.
+func (e *naive) step(r *domain.Rule, name, by string, recv int64) []string {
+	slot := e.slots[[2]string{r.ID, name}]
+	v, _, now := e.value(r, name)
 	above := v >= r.Level
 	baseline := !slot.hasSide
 	changed := slot.hasSide && slot.above != above
@@ -206,14 +265,18 @@ func (e *naive) step(r *domain.Rule, name string, recv int64) []string {
 	switch {
 	case !selected,
 		slot.fired && r.Rearm == domain.Once,
-		slot.fired && r.Rearm == domain.Cooldown && sym.now-slot.firedAt < r.Cooldown:
+		slot.fired && r.Rearm == domain.Cooldown && now-slot.firedAt < r.Cooldown:
 		return nil
 	}
-	slot.fired, slot.firedAt = true, sym.now
+	slot.fired, slot.firedAt = true, now
 	slot.fireNo++
 	e.stats.Firings++
-	return []string{fmt.Sprintf("%s %s L=%v ts=%d n=%d up=%t no=%d value=%v/%t owner=%d recv=%d meta=%d",
-		r.ID, name, r.Level, sym.last.TS, sym.last.N, above, slot.fireNo, v, r.Series.Kind != domain.KindLast,
+	cause, t := "", e.symbols[by].last
+	if by != name {
+		cause = " by=" + by
+	}
+	return []string{fmt.Sprintf("%s %s L=%v ts=%d n=%d%s up=%t no=%d value=%v/%t owner=%d recv=%d meta=%d",
+		r.ID, name, r.Level, t.TS, t.N, cause, above, slot.fireNo, v, r.Pair != nil || r.Series.Kind != domain.KindLast,
 		r.OwnerIdx, recv, slot.fireNo)}
 }
 
@@ -224,22 +287,28 @@ func content(t domain.Tick) domain.Tick {
 }
 
 func (e *naive) tick(name string, t domain.Tick) (fired []string) {
-	if t.Flags&domain.FlagForeign != 0 {
+	foreign := t.Flags&domain.FlagForeign != 0
+	if foreign {
 		e.stats.Foreign++
-		return nil
+		if e.symbols[name] == nil { // no pair rule needs it
+			return nil
+		}
+	} else {
+		e.stats.Ticks++
 	}
-	e.stats.Ticks++
 	sym := e.symbol(name)
-	if !slices.Contains(e.seen, name) {
-		e.seen = append(e.seen, name)
-		sym.now = t.TS
-		e.settle()
+	if !sym.ticked {
+		sym.ticked, sym.foreign, sym.now = true, foreign, t.TS
+		if !foreign {
+			e.seen = append(e.seen, name)
+			e.settle()
+		}
 	} else {
 		stale, duplicate := t.TS < sym.now, content(t) == content(sym.last)
-		if stale {
+		if stale && !foreign {
 			e.stats.Stale++
 		}
-		if duplicate {
+		if duplicate && !foreign {
 			e.stats.Duplicates++
 		}
 		if stale && e.dropStale || duplicate && e.dropDuplicates {
@@ -250,20 +319,32 @@ func (e *naive) tick(name string, t domain.Tick) (fired []string) {
 	clocked := t
 	clocked.TS = sym.now
 	sym.retained = append(sym.retained, clocked)
-	if len(sym.retained) > max(e.historyTicks, 1) {
+	if foreign {
+		sym.retained = []domain.Tick{clocked}
+	} else if len(sym.retained) > max(e.historyTicks, 1) {
 		sym.retained = sym.retained[1:]
 	}
 	gave := map[domain.SeriesSpec]bool{}
 	for spec, s := range sym.series {
 		gave[spec] = s.feed(clocked)
 	}
+	for key, p := range e.pairs {
+		p.gave = false
+		if key.symbol == name && gave[key.series] || key.OtherSymbol == name && gave[key.Other] {
+			e.combine(key)
+		}
+	}
 	overflow := false
 	for _, r := range e.rules {
 		switch {
+		case r.Pair != nil:
+			if e.pairs[pairKey(r)].gave {
+				fired = append(fired, e.step(r, r.Symbol, name, t.Recv)...)
+			}
 		case !slices.Contains(e.evaluated(r), name):
-			overflow = overflow || r.Symbol == "*"
+			overflow = overflow || r.Symbol == "*" && !foreign
 		case gave[r.Series]:
-			fired = append(fired, e.step(r, name, t.Recv)...)
+			fired = append(fired, e.step(r, name, name, t.Recv)...)
 		}
 	}
 	if overflow {
@@ -276,6 +357,9 @@ func (e *naive) ack(r *domain.Rule) domain.RuleAck {
 	a := domain.RuleAck{RuleID: r.ID}
 	if r.Symbol != "*" {
 		a.N = e.symbol(r.Symbol).last.N
+		if r.Pair != nil {
+			a.OtherN = e.symbol(r.Pair.OtherSymbol).last.N
+		}
 		return a
 	}
 	a.SymbolN = map[string]uint64{}
@@ -293,15 +377,16 @@ func (e *naive) add(rules []*domain.Rule) (acks []domain.RuleAck, fired []string
 	for _, r := range rules {
 		ack := e.ack(r)
 		for _, name := range e.evaluated(r) {
-			slot, series := e.slots[[2]string{r.ID, name}], e.symbols[name].series[r.Series]
+			slot := e.slots[[2]string{r.ID, name}]
 			*slot = naiveSlot{fireNo: slot.fireNo}
-			if !series.produced {
+			v, produced, _ := e.value(r, name)
+			if !produced {
 				continue
 			}
 			if r.Symbol != "*" {
-				ack.Baseline, ack.HasBaseline = series.value, true
+				ack.Baseline, ack.HasBaseline = v, true
 			}
-			fired = append(fired, e.step(r, name, 0)...)
+			fired = append(fired, e.step(r, name, name, 0)...)
 		}
 		acks = append(acks, ack)
 	}
@@ -336,6 +421,9 @@ func TestShardMatchesNaive(t *testing.T) {
 	named := []string{"AAPL", "MSFT", "EUR/USD", "A SYMBOL OF MORE THAN 16 BYTES"}
 	// No rule names the last symbol: its ticks carry the hash of another one.
 	all := append(slices.Clone(named), "COLLISION")
+	// Their ticks are foreign. They matter only to pair rules.
+	far := []string{"FAR", "A FAR SYMBOL OF MORE THAN 16 BYTES"}
+	others := append(slices.Clone(named), far...)
 
 	for seed := range uint64(runs) {
 		rng := rand.New(rand.NewPCG(seed, 4))
@@ -354,6 +442,7 @@ func TestShardMatchesNaive(t *testing.T) {
 			symbols:        map[string]*naiveSymbol{},
 			rules:          map[string]*domain.Rule{},
 			slots:          map[[2]string]*naiveSlot{},
+			pairs:          map[naivePairKey]*naivePair{},
 		}
 		var (
 			events  [][]string
@@ -366,6 +455,12 @@ func TestShardMatchesNaive(t *testing.T) {
 		liveIDs := func() []string {
 			return slices.Sorted(maps.Keys(want.rules))
 		}
+		randomSeries := func() (s domain.SeriesSpec) {
+			if rng.IntN(3) == 0 {
+				s = domain.SeriesSpec{Kind: kindVolumeMean, Window: int64(1 + rng.IntN(8))}
+			}
+			return s
+		}
 		randomRule := func() *domain.Rule {
 			r := &domain.Rule{
 				OwnerIdx: uint32(rng.IntN(3)),
@@ -376,21 +471,24 @@ func TestShardMatchesNaive(t *testing.T) {
 			if r.Rearm == domain.Cooldown {
 				r.Cooldown = int64(1 + rng.IntN(8))
 			}
-			if rng.IntN(3) == 0 {
-				r.Series = domain.SeriesSpec{Kind: kindVolumeMean, Window: int64(1 + rng.IntN(8))}
-			}
+			r.Series = randomSeries()
 			if ids := liveIDs(); len(ids) > 0 && rng.IntN(3) == 0 {
 				r.ID = ids[rng.IntN(len(ids))]
 				r.Symbol = symbols[r.ID]
-				return r
+			} else {
+				nextID++
+				r.ID = fmt.Sprintf("r%d", nextID)
+				r.Symbol = named[rng.IntN(len(named))]
+				if rng.IntN(3) == 0 {
+					r.Symbol = "*"
+				}
+				symbols[r.ID] = r.Symbol
 			}
-			nextID++
-			r.ID = fmt.Sprintf("r%d", nextID)
-			r.Symbol = named[rng.IntN(len(named))]
-			if rng.IntN(3) == 0 {
-				r.Symbol = "*"
+			if r.Symbol != "*" && rng.IntN(2) == 0 {
+				r.Pair = &domain.PairSpec{
+					Op: domain.PairOp(rng.IntN(2)), OtherSymbol: others[rng.IntN(len(others))], Other: randomSeries(),
+				}
 			}
-			symbols[r.ID] = r.Symbol
 			return r
 		}
 
@@ -437,17 +535,17 @@ func TestShardMatchesNaive(t *testing.T) {
 			default:
 				var b domain.Batch
 				for range 1 + rng.IntN(4) {
-					name := all[rng.IntN(len(all))]
+					name, foreign := all[rng.IntN(len(all))], uint8(0)
+					if rng.IntN(3) == 0 {
+						name, foreign = far[rng.IntN(len(far))], domain.FlagForeign
+					}
 					clock += int64(rng.IntN(4))
 					tick := domain.Tick{
 						TS:    clock - int64(rng.IntN(2)*rng.IntN(6)),
 						Price: float64(rng.IntN(11)-1) / 2,
 						Recv:  int64(1 + rng.IntN(1000)),
 					}
-					switch rng.IntN(10) {
-					case 0:
-						tick.Flags = domain.FlagForeign
-					case 1, 2, 3, 4, 5:
+					if rng.IntN(10) < 6 {
 						tick.Flags = domain.FlagVolume
 					}
 					if previous, ok := sent[name]; ok && rng.IntN(4) == 0 {
@@ -468,9 +566,8 @@ func TestShardMatchesNaive(t *testing.T) {
 							tick.Flags ^= domain.FlagVolume
 						}
 					}
-					if tick.Flags != domain.FlagForeign {
-						n[name]++
-					}
+					tick.Flags |= foreign
+					n[name]++
 					tick.N = n[name]
 					b.Ticks = append(b.Ticks, tick)
 					last := &b.Ticks[len(b.Ticks)-1]
@@ -478,9 +575,7 @@ func TestShardMatchesNaive(t *testing.T) {
 					if name == "COLLISION" {
 						last.SymHash = domain.HashSymbol([]byte(named[0]))
 					}
-					if last.Flags != domain.FlagForeign {
-						sent[name] = *last
-					}
+					sent[name] = *last
 					events = append(events, want.tick(name, *last))
 				}
 				shard.Apply(&b)
@@ -606,6 +701,33 @@ func TestInsertAboveLevelFiresOnce(t *testing.T) {
 	}
 }
 
+func TestForeignTickFiresOnlyPairs(t *testing.T) {
+	rec := &recorder{t: t, cap: 8, slots: map[uint32]string{}}
+	shard := domain.NewShard(domain.ShardConfig{ID: 3, MaxSymbols: 8, FiringCap: 8, Renderer: plainText{}}, rec, &domain.FiringBatch{})
+	shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{
+		{ID: "any", Symbol: "*", Level: 100, Rearm: domain.Every},
+		{ID: "spread", Symbol: "AAPL", Pair: &domain.PairSpec{OtherSymbol: "MSFT"}, Level: 10, Rearm: domain.Every},
+	}})
+	foreign := ticks("MSFT", 95, 85)
+	for i := range foreign.Ticks {
+		foreign.Ticks[i].Flags = domain.FlagForeign
+	}
+	shard.Apply(ticks("AAPL", 99))
+	shard.Apply(foreign)
+	shard.Apply(ticks("AAPL", 99, 101))
+	shard.Flush()
+	want := []string{
+		"spread AAPL L=10 ts=0 n=2 by=MSFT up=true no=1 value=14/true owner=0 recv=1 meta=1",
+		"any AAPL L=100 ts=0 n=2 up=true no=1 value=101/false owner=0 recv=1 meta=1",
+	}
+	if !slices.Equal(rec.got, want) {
+		t.Errorf("got %q, want %q", rec.got, want)
+	}
+	if got, want := shard.Stats(), (domain.ShardStats{Ticks: 3, Foreign: 2, Duplicates: 1, Firings: 2, Symbols: 1, Slots: 2}); got != want {
+		t.Errorf("stats %+v, want %+v", got, want)
+	}
+}
+
 func TestDeletedWildcardRulesReleaseTheirMemory(t *testing.T) {
 	const symbols, cycles = 1000, 200
 	shard, _ := newCountedShard(0)
@@ -714,7 +836,11 @@ func TestApplyDoesNotAllocate(t *testing.T) {
 			const historyTicks = 64
 			shard, sink := newCountedShard(historyTicks)
 			rules := append(ladder("AAPL", 500, domain.Every), ladder("*", 500, domain.Every)...)
+			rules = append(rules, &domain.Rule{
+				ID: "pair", Owner: "u1", Symbol: "MSFT", Pair: &domain.PairSpec{OtherSymbol: "AAPL"}, Level: -500, Rearm: domain.Every,
+			})
 			shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: rules})
+			shard.Apply(ticks("MSFT", 0.5))
 			b := ticks("AAPL", tt.prices...)
 			for range historyTicks {
 				shard.Apply(b)

@@ -35,6 +35,9 @@ func (e *fakeEngine) CreateRules(_ context.Context, rules []*domain.Rule) ([]dom
 	var acks []domain.RuleAck
 	for i := len(rules) - 1; i >= 0; i-- {
 		ack := domain.RuleAck{RuleID: rules[i].ID, N: 7, HasBaseline: true, Baseline: rules[i].Level + 1}
+		if rules[i].Pair != nil {
+			ack.OtherN = 4
+		}
 		if rules[i].Symbol == "*" {
 			ack = domain.RuleAck{RuleID: rules[i].ID, SymbolN: map[string]uint64{"MSFT": 3}}
 		}
@@ -109,8 +112,10 @@ func TestRuleLifecycle(t *testing.T) {
 		{"owner":"u1","symbol":"*","series":{"kind":"pct_change","window_ms":60000,"base":"max"},"mode":"crosses_up","level":0,"rearm":"every"},
 		{"owner":"u1","symbol":"X","series":{"kind":"sma","n":20},"mode":"crosses_down","level":1.5,"rearm":"cooldown","cooldown_ms":1500},
 		{"owner":"u1","symbol":"X","series":{"kind":"ema","n":5},"mode":"is_above","level":-1,"rearm":"once"},
-		{"owner":"u1","symbol":"X","series":{"kind":"volume_sum","window_ms":1000},"mode":"is_below","level":9,"rearm":"once"}]`
-	status, reply := call(t, http.MethodPost, url+"/rules", strings.Replace(body, "AAPL", "aapl", 1))
+		{"owner":"u1","symbol":"X","series":{"kind":"volume_sum","window_ms":1000},"mode":"is_below","level":9,"rearm":"once"},
+		{"owner":"u1","symbol":"X","series":{"kind":"last"},"pair":{"op":"ratio","symbol":"MSFT","series":{"kind":"sma","n":3}},
+			"mode":"crosses","level":2,"rearm":"once"}]`
+	status, reply := call(t, http.MethodPost, url+"/rules", strings.NewReplacer("AAPL", "aapl", "MSFT", "msft").Replace(body))
 	if status != http.StatusOK {
 		t.Fatalf("%d %s", status, reply)
 	}
@@ -136,14 +141,18 @@ func TestRuleLifecycle(t *testing.T) {
 		},
 		{Owner: "u1", Symbol: "X", Mode: domain.IsAbove, Level: -1, Series: domain.SeriesSpec{Kind: domain.KindEMA, N: 5}},
 		{Owner: "u1", Symbol: "X", Mode: domain.IsBelow, Level: 9, Series: domain.SeriesSpec{Kind: domain.KindVolumeSum, Window: second}},
+		{Owner: "u1", Symbol: "X", Level: 2, Pair: &domain.PairSpec{
+			Op: domain.Ratio, OtherSymbol: "MSFT", Other: domain.SeriesSpec{Kind: domain.KindSMA, N: 3},
+		}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("engine got %+v\nwant %+v", got, want)
 	}
 
 	wantReply := `{"rules":[{"id":"` + ids[0] + `","baseline":101,"n":7},{"id":"` + ids[1] + `","baseline":null,"n":0,"symbol_n":{"MSFT":3}}`
-	if !strings.HasPrefix(reply, wantReply) {
-		t.Fatalf("got %s\nwant %s...", reply, wantReply)
+	wantEnd := `{"id":"` + ids[5] + `","baseline":3,"n":7,"other_n":4}]}` + "\n"
+	if !strings.HasPrefix(reply, wantReply) || !strings.HasSuffix(reply, wantEnd) {
+		t.Fatalf("got %s\nwant %s...%s", reply, wantReply, wantEnd)
 	}
 
 	var sent []map[string]any
@@ -160,9 +169,9 @@ func TestRuleLifecycle(t *testing.T) {
 		status, rules int
 		reply         string
 	}{
-		{"u2", http.StatusNotFound, 5, `{"error":"rule not found"}`},
-		{"u1", http.StatusOK, 4, `{"rules":[{"id":"` + ids[0] + `","baseline":null,"n":9}]}`},
-		{"u1", http.StatusNotFound, 4, `{"error":"rule not found"}`},
+		{"u2", http.StatusNotFound, 6, `{"error":"rule not found"}`},
+		{"u1", http.StatusOK, 5, `{"rules":[{"id":"` + ids[0] + `","baseline":null,"n":9}]}`},
+		{"u1", http.StatusNotFound, 5, `{"error":"rule not found"}`},
 	} {
 		status, reply := call(t, http.MethodDelete, url+"/rules/"+ids[0]+"?owner="+step.owner, "")
 		rules, _ := listed(t, url, "")
@@ -177,6 +186,7 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 	const (
 		valid = `{"owner":"u1","symbol":"A","series":{"kind":"last"},"mode":"crosses","level":1,"rearm":"once"}`
 		sma   = `{"owner":"u1","symbol":"A","series":{"kind":"sma","n":3},"mode":"crosses","level":1,"rearm":"once"}`
+		pair  = `{"owner":"u1","symbol":"A","series":{"kind":"last"},"pair":{"op":"diff","symbol":"B","series":{"kind":"sma","n":3}},"mode":"crosses","level":1,"rearm":"once"}`
 		pct   = `{"owner":"u1","symbol":"A","series":{"kind":"pct_change","window_ms":1000,"base":"min"},"mode":"crosses","level":1,"rearm":"once"}`
 	)
 	for _, c := range []struct{ rule, old, broken, field string }{
@@ -196,6 +206,13 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 		{valid, `"once"`, `"cooldown"`, "cooldown_ms"},
 		{valid, `"once"`, `"once","cooldown_ms":1000`, "cooldown_ms"},
 		{valid, `"level"`, `"price"`, "price"},
+		{pair, `"diff"`, `"sum"`, "pair.op"},
+		{pair, `"symbol":"B"`, `"symbol":""`, "pair.symbol"},
+		{pair, `"symbol":"B"`, `"symbol":"*"`, "pair.symbol"},
+		{pair, `"symbol":"A"`, `"symbol":"*"`, "a pair needs one symbol"},
+		{pair, `"n":3`, `"n":0`, "pair.series.n"},
+		{pair, `"kind":"sma","n":3`, `"kind":"volume_sum","window_ms":999`, "pair.series.window_ms"},
+		{pair, `"n":3}`, `"n":3},"pair":{}`, "a pair of a pair"},
 	} {
 		broken := strings.Replace(c.rule, c.old, c.broken, 1)
 		status, reply := call(t, http.MethodPost, url+"/rules", "["+valid+","+broken+","+valid+"]")

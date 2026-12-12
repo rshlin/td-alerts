@@ -50,11 +50,12 @@ type Engine struct {
 	callers sync.WaitGroup // those who send to the shards; see enter
 	pending chan struct{}  // holds one element per unfinished CreateRules or DeleteRule
 
-	mu         sync.Mutex
-	stopping   bool // no more callers
-	rules      map[string]ruleKey
-	generation uint64        // of the latest add
-	dispatched chan struct{} // closed when the latest command is in all its shards
+	mu            sync.Mutex
+	stopping      bool // no more callers
+	rules         map[string]ruleKey
+	generation    uint64        // of the latest add
+	dispatched    chan struct{} // closed when the latest command is in all its shards
+	subscriptions subscriptions
 
 	_            [cacheLine]byte
 	malformed    atomic.Uint64
@@ -69,6 +70,7 @@ type Engine struct {
 type ruleKey struct {
 	owner, symbol string
 	generation    uint64
+	subscription  *subscription // nil = none
 }
 
 func NewEngine(s Settings, d Deps) *Engine {
@@ -79,11 +81,12 @@ func NewEngine(s Settings, d Deps) *Engine {
 		newDecoder: d.NewDecoder,
 		// It has room for all batches, so sending never blocks: a shard waits for
 		// the sequencer only when it takes an empty batch from free.
-		firings:    make(chan *domain.FiringBatch, s.Shards*firingBatches),
-		ready:      make(chan struct{}),
-		pending:    make(chan struct{}, s.MaxPending),
-		rules:      map[string]ruleKey{},
-		dispatched: make(chan struct{}),
+		firings:       make(chan *domain.FiringBatch, s.Shards*firingBatches),
+		ready:         make(chan struct{}),
+		pending:       make(chan struct{}, s.MaxPending),
+		rules:         map[string]ruleKey{},
+		dispatched:    make(chan struct{}),
+		subscriptions: subscriptions{rules: map[subscription]int{}},
 	}
 	close(e.dispatched)
 	e.stopped, e.stop = context.WithCancel(context.Background())
@@ -235,8 +238,10 @@ func (e *Engine) create(rules []*domain.Rule) (finish func() ([]domain.RuleAck, 
 			return nil, fmt.Errorf("rule %s: given twice", r.ID)
 		}
 		ids[r.ID] = true
-		if _, err := domain.NewSeries(r.Series); err != nil {
-			return nil, fmt.Errorf("rule %s: %w", r.ID, err)
+		for spec := range r.AllSeries() {
+			if _, err := domain.NewSeries(spec); err != nil {
+				return nil, fmt.Errorf("rule %s: %w", r.ID, err)
+			}
 		}
 	}
 	cmds := make([]*domain.Command, len(e.shards))
@@ -258,25 +263,47 @@ func (e *Engine) create(rules []*domain.Rule) (finish func() ([]domain.RuleAck, 
 			return nil, fmt.Errorf("rule %s: the symbol cannot change from %s to %s", r.ID, live.symbol, r.Symbol)
 		}
 	}
-	replies, err := e.dispatchLocked(cmds)
 	e.generation++
 	generation := e.generation
-	if err == nil {
-		for _, r := range rules {
-			e.rules[r.ID] = ruleKey{r.Owner, r.Symbol, generation}
+	var needed, replaced []subscription // the latter by rules that this add updates
+	keys := make([]ruleKey, len(rules))
+	for i, r := range rules {
+		keys[i] = ruleKey{owner: r.Owner, symbol: r.Symbol, generation: generation}
+		if sub, ok := subscriptionOf(r, len(e.shards)); ok {
+			keys[i].subscription = &sub
+			needed = append(needed, sub)
 		}
+		if old := e.rules[r.ID].subscription; old != nil {
+			replaced = append(replaced, *old)
+		}
+	}
+	e.subscriptions.add(needed)
+	replies, err := e.dispatchLocked(cmds)
+	if err == nil {
+		for i, r := range rules {
+			e.rules[r.ID] = keys[i]
+		}
+	} else {
+		e.subscriptions.remove(needed)
 	}
 	e.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
 	return func() ([]domain.RuleAck, error) {
+		defer e.unsubscribe(replaced)
 		acks, err := replies.wait()
 		if err != nil {
 			return nil, errors.Join(err, e.undo(rules, generation))
 		}
 		return acks, nil
 	}, nil
+}
+
+func (e *Engine) unsubscribe(subs []subscription) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.subscriptions.remove(subs)
 }
 
 // undo removes the rules of one add, which some shards have applied and others not. It
@@ -289,16 +316,17 @@ func (e *Engine) undo(rules []*domain.Rule, generation uint64) error {
 			symbols[r.ID] = r.Symbol
 		}
 	}
-	replies, err := e.deleteLocked(symbols)
+	finish, err := e.deleteLocked(symbols)
 	e.mu.Unlock()
 	if err == nil {
-		_, err = replies.wait()
+		_, err = finish()
 	}
 	return err
 }
 
-// deleteLocked deletes rules, given as ID -> symbol. The caller holds e.mu.
-func (e *Engine) deleteLocked(symbols map[string]string) (replies, error) {
+// deleteLocked deletes rules, given as ID -> symbol. The caller holds e.mu. finish waits
+// for the acks without e.mu; it must be called.
+func (e *Engine) deleteLocked(symbols map[string]string) (finish func() ([]domain.RuleAck, error), err error) {
 	cmds := make([]*domain.Command, len(e.shards))
 	for id, symbol := range symbols {
 		for i, to := shardsOf(symbol, len(cmds)); i < to; i++ {
@@ -308,13 +336,21 @@ func (e *Engine) deleteLocked(symbols map[string]string) (replies, error) {
 			cmds[i].RuleIDs = append(cmds[i].RuleIDs, id)
 		}
 	}
-	r, err := e.dispatchLocked(cmds)
-	if err == nil {
-		for id := range symbols {
-			delete(e.rules, id)
-		}
+	replies, err := e.dispatchLocked(cmds)
+	if err != nil {
+		return nil, err
 	}
-	return r, err
+	var unneeded []subscription
+	for id := range symbols {
+		if sub := e.rules[id].subscription; sub != nil {
+			unneeded = append(unneeded, *sub)
+		}
+		delete(e.rules, id)
+	}
+	return func() ([]domain.RuleAck, error) {
+		defer e.unsubscribe(unneeded)
+		return replies.wait()
+	}, nil
 }
 
 // DeleteRule returns the ack, which names the last tick the rule could fire on, or
@@ -331,7 +367,7 @@ func (e *Engine) DeleteRule(ctx context.Context, owner, id string) (domain.RuleA
 		e.release()
 		return domain.RuleAck{}, ports.ErrRuleNotFound
 	}
-	replies, err := e.deleteLocked(map[string]string{id: live.symbol})
+	finish, err := e.deleteLocked(map[string]string{id: live.symbol})
 	e.mu.Unlock()
 	if err != nil {
 		e.release()
@@ -339,7 +375,7 @@ func (e *Engine) DeleteRule(ctx context.Context, owner, id string) (domain.RuleA
 	}
 	acks, err := await(ctx, func() ([]domain.RuleAck, error) {
 		defer e.release()
-		return replies.wait()
+		return finish()
 	})
 	if err != nil {
 		return domain.RuleAck{}, err
@@ -459,8 +495,9 @@ func (s *shard) run() {
 		s.core.Apply(m.batch)
 		s.core.Flush()
 		for i := range m.batch.Ticks {
-			t := &m.batch.Ticks[i]
-			s.feedDelay.Record(t.Recv - t.TS)
+			if t := &m.batch.Ticks[i]; t.Flags&domain.FlagForeign == 0 {
+				s.feedDelay.Record(t.Recv - t.TS)
+			}
 		}
 		m.pool.Put(m.batch)
 		s.counters.publish(s.core.Stats())

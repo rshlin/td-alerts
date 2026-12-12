@@ -26,13 +26,20 @@ func TestValidateRejectsUnevaluableRules(t *testing.T) {
 		{"infinite level", "level", func(r *Rule) { r.Level = math.Inf(-1) }},
 		{"no owner", "owner", func(r *Rule) { r.Owner = "" }},
 		{"no symbol", "symbol", func(r *Rule) { r.Symbol = "" }},
-		{"sma of nothing", "n", func(r *Rule) { r.Series.Kind = KindSMA }},
-		{"ema of a negative count", "n", func(r *Rule) { r.Series = SeriesSpec{Kind: KindEMA, N: -1} }},
-		{"pct_change window", "window", func(r *Rule) {
+		{"sma of nothing", "series.n", func(r *Rule) { r.Series.Kind = KindSMA }},
+		{"ema of a negative count", "series.n", func(r *Rule) { r.Series = SeriesSpec{Kind: KindEMA, N: -1} }},
+		{"pct_change window", "series.window", func(r *Rule) {
 			r.Series = SeriesSpec{Kind: KindPctChange, Window: resolution - 1}
 		}},
-		{"volume_sum window", "window", func(r *Rule) {
+		{"volume_sum window", "series.window", func(r *Rule) {
 			r.Series = SeriesSpec{Kind: KindVolumeSum, Window: resolution - 1}
+		}},
+		{"pair", "", func(r *Rule) { r.Pair = &PairSpec{OtherSymbol: "MSFT"} }},
+		{"pair without a symbol", "pair.symbol", func(r *Rule) { r.Pair = &PairSpec{} }},
+		{"pair with every symbol", "pair.symbol", func(r *Rule) { r.Pair = &PairSpec{OtherSymbol: "*"} }},
+		{"pair on every symbol", "symbol", func(r *Rule) { r.Symbol, r.Pair = "*", &PairSpec{OtherSymbol: "MSFT"} }},
+		{"pair with an sma of nothing", "pair.series.n", func(r *Rule) {
+			r.Pair = &PairSpec{OtherSymbol: "AAPL", Other: SeriesSpec{Kind: KindSMA}}
 		}},
 		{"cooldown", "cooldown", func(r *Rule) { r.Rearm, r.Cooldown = Cooldown, resolution-1 }},
 	}

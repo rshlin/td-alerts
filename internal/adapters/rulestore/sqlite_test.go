@@ -1,6 +1,7 @@
 package rulestore
 
 import (
+	"database/sql"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -60,6 +61,13 @@ func TestStoreRoundTrip(t *testing.T) {
 			}
 		}
 	}
+	pair := *all[0]
+	pair.ID, pair.Owner = "pair", "u2"
+	pair.Pair = &domain.PairSpec{
+		Op: domain.Ratio, OtherSymbol: "a \"B\" é",
+		Other: domain.SeriesSpec{Kind: domain.KindPctChange, Base: domain.BaseExact, Window: math.MaxInt64},
+	}
+	all = append(all, &pair)
 	// The directory does not exist, and the name has characters special in a URI.
 	path := filepath.Join(t.TempDir(), "var", "a?b%20#.db")
 	s := open(t, path)
@@ -73,6 +81,34 @@ func TestStoreRoundTrip(t *testing.T) {
 	s = open(t, path)
 	expect(t, s, "", all...)
 	expect(t, s, "u1", byOwner["u1"]...)
+}
+
+// TestRulesOfAnOlderFileAreKept starts from the file that the first version left.
+func TestRulesOfAnOlderFileAreKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.db")
+	db, err := sql.Open("sqlite3", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(schema + `INSERT INTO rules VALUES ('a', 'u1', 1, 'X', 2, 0, 5, 0, 3, 1.5, 1, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	old := &domain.Rule{
+		ID: "a", Owner: "u1", Version: 1, Symbol: "X", Series: domain.SeriesSpec{Kind: domain.KindSMA, N: 5},
+		Mode: domain.IsAbove, Level: 1.5, Rearm: domain.Every,
+	}
+	added := &domain.Rule{ID: "b", Owner: "u1", Symbol: "X", Pair: &domain.PairSpec{OtherSymbol: "Y"}}
+	s := open(t, path)
+	if err := s.Put(t.Context(), []*domain.Rule{added}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, open(t, path), "", old, added)
 }
 
 func TestFailedPutStoresNothing(t *testing.T) {

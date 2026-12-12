@@ -447,7 +447,12 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 	for n := range 1000 {
 		feed = append(feed, price(symbols[n%5], n, 99+2*float64(n/5%2))+"\n"...)
 	}
-	e, shutdown := start(t, testSettings(), noLog{firelog.New(firelog.Config{})}, every("r", "*", 100))
+	pairs := make([]*domain.Rule, len(symbols)) // not all on the shard of the other symbol
+	for i, symbol := range symbols {
+		pairs[i] = every("pair "+symbol, symbol, 0)
+		pairs[i].Pair = &domain.PairSpec{OtherSymbol: symbols[0]}
+	}
+	e, shutdown := start(t, testSettings(), noLog{firelog.New(firelog.Config{})}, append(pairs, every("r", "*", 100))...)
 	if _, err := e.CreateRules(t.Context(), nil); err != nil { // the engine is up
 		t.Fatal(err)
 	}
@@ -463,8 +468,8 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 		t.Errorf("%v allocations per read, want 0", n)
 	}
 	shutdown()
-	if e.Stats().Firings == 0 {
-		t.Error("no firings: the firing path was not measured")
+	if s := e.Stats(); s.Firings == 0 || s.ForeignTicks == 0 {
+		t.Errorf("part of the path was not measured: %+v", s)
 	}
 }
 

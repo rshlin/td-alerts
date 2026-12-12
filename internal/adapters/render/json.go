@@ -22,6 +22,10 @@ var (
 		domain.BaseFirst: "first",
 		domain.BaseExact: "exact",
 	}
+	opNames = [...]string{
+		domain.Diff:  "diff",
+		domain.Ratio: "ratio",
+	}
 	modeNames = [...]string{
 		domain.CrossAny:  "crosses",
 		domain.CrossUp:   "crosses_up",
@@ -42,15 +46,24 @@ func (jsonRenderer) RulePrefix(dst []byte, r *domain.Rule, symbol string) []byte
 	dst = appendString(append(dst, `,"owner":`...), r.Owner)
 	dst = appendString(append(dst, `,"symbol":`...), symbol)
 	dst = appendSeries(append(dst, `,"series":`...), r.Series)
+	if p := r.Pair; p != nil {
+		dst = append(append(dst, `,"pair":{"op":"`...), opNames[p.Op]...)
+		dst = appendString(append(dst, `","symbol":`...), p.OtherSymbol)
+		dst = append(appendSeries(append(dst, `,"series":`...), p.Other), '}')
+	}
 	dst = append(append(dst, `,"mode":"`...), modeNames[r.Mode]...)
 	return appendFloat(append(dst, `","level":`...), r.Level)
 }
 
-func (jsonRenderer) TickTail(dst []byte, t *domain.Tick) []byte {
+func (jsonRenderer) TickTail(dst []byte, t *domain.Tick, symbol string) []byte {
 	dst = appendFloat(append(dst, `,"price":`...), t.Price)
 	dst = strconv.AppendInt(append(dst, `,"tick_ts":`...), t.TS, 10)
 	dst = strconv.AppendInt(append(dst, `,"recv_ns":`...), t.Recv, 10)
-	return strconv.AppendUint(append(dst, `,"n":`...), t.N, 10)
+	dst = strconv.AppendUint(append(dst, `,"n":`...), t.N, 10)
+	if symbol != "" {
+		dst = appendString(append(dst, `,"tick_symbol":`...), symbol)
+	}
+	return dst
 }
 
 func (jsonRenderer) Firing(dst, prefix, tail []byte, up bool, fireNo uint64, value float64, hasValue bool) []byte {

@@ -20,6 +20,7 @@ func TestPayloadIsValidJSON(t *testing.T) {
 		rule     domain.Rule
 		symbol   string
 		tick     domain.Tick
+		tickOf   string
 		up       bool
 		value    float64
 		hasValue bool
@@ -72,12 +73,23 @@ func TestPayloadIsValidJSON(t *testing.T) {
 				"series":{"kind":"volume_sum","window_ms":1000},"mode":"is_below","level":5000,
 				"price":12,"tick_ts":0,"recv_ns":0,"n":4,"dir":"down","fire_no":7,"value":4999}`,
 		},
+		{
+			name: "pair fired by the other symbol",
+			rule: domain.Rule{
+				ID: "r5", Owner: "u", Mode: domain.CrossAny, Level: 2,
+				Pair: &domain.PairSpec{Op: domain.Ratio, OtherSymbol: "B\"C", Other: domain.SeriesSpec{Kind: domain.KindEMA, N: 3}},
+			},
+			symbol: "AAPL", tick: domain.Tick{Price: 50, N: 9}, tickOf: "B\"C", up: true, value: 2.5, hasValue: true,
+			want: `{"rule_id":"r5","owner":"u","symbol":"AAPL","series":{"kind":"last"},
+				"pair":{"op":"ratio","symbol":"B\"C","series":{"kind":"ema","n":3}},"mode":"crosses","level":2,
+				"price":50,"tick_ts":0,"recv_ns":0,"n":9,"tick_symbol":"B\"C","dir":"up","fire_no":7,"value":2.5}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := render.New()
 			prefix := r.RulePrefix(nil, &tt.rule, tt.symbol)
-			tail := r.TickTail(nil, &tt.tick)
+			tail := r.TickTail(nil, &tt.tick, tt.tickOf)
 			const before = "earlier payload"
 			out := r.Firing([]byte(before), prefix, tail, tt.up, 7, tt.value, tt.hasValue)
 			payload, found := bytes.CutPrefix(out, []byte(before))

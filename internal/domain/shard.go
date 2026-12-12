@@ -22,7 +22,7 @@ type ShardConfig struct {
 
 type ShardStats struct {
 	Ticks            uint64 // without foreign ones, with those that a policy dropped
-	Foreign          uint64 // ticks with FlagForeign: skipped
+	Foreign          uint64 // ticks with FlagForeign: in no other counter
 	Stale            uint64 // ticks with a TS below the symbol clock
 	Duplicates       uint64 // ticks with the content of the symbol's previous one
 	Firings          uint64
@@ -127,8 +127,9 @@ func (t *slotTable) remove(id uint32) {
 // event is the value change a firing comes from.
 type event struct {
 	tick     *Tick
-	now      int64 // symbol clock
-	recv     int64 // FiringMeta.Recv
+	by       string // the symbol of tick if it is the other one of a pair, else ""
+	now      int64  // symbol clock
+	recv     int64  // FiringMeta.Recv
 	value    float64
 	hasValue bool
 	up       bool
@@ -157,14 +158,18 @@ func (m Mode) fires(up, baseline bool) bool {
 func (s *Shard) Apply(b *Batch) {
 	for i := range b.Ticks {
 		t := &b.Ticks[i]
+		sym := s.lookup(t.SymHash, b.Symbol(t))
 		if t.Flags&FlagForeign != 0 {
 			s.stats.Foreign++
-			continue
-		}
-		s.stats.Ticks++
-		sym := s.lookup(t.SymHash, b.Symbol(t))
-		if sym == nil {
-			sym = s.intern(t.SymHash, string(b.Symbol(t)))
+			if sym == nil || len(sym.series) == 0 {
+				continue // no pair needs it now, and a later one starts afresh
+			}
+			sym.foreign = true
+		} else {
+			s.stats.Ticks++
+			if sym == nil {
+				sym = s.intern(t.SymHash, string(b.Symbol(t)))
+			}
 		}
 		if !sym.seen {
 			s.see(sym, t.TS)
@@ -172,7 +177,7 @@ func (s *Shard) Apply(b *Batch) {
 			if t.TS <= sym.clock && s.drops(sym, t) {
 				continue
 			}
-			if s.cfg.HistoryTicks > 1 {
+			if s.cfg.HistoryTicks > 1 && !sym.foreign {
 				sym.past.record(&sym.last, sym.clock, uint64(s.cfg.HistoryTicks-1), &s.historyBudget)
 			}
 		}
@@ -188,16 +193,16 @@ func (s *Shard) Apply(b *Batch) {
 }
 
 // drops counts t if it is stale or a duplicate and says whether a policy drops it. A
-// tick above the symbol clock is neither.
+// tick above the symbol clock is neither. The home shard has counted a foreign one.
 func (s *Shard) drops(sym *symbol, t *Tick) bool {
 	last := &sym.last
 	stale := t.TS < sym.clock
 	duplicate := t.TS == last.TS && t.Price == last.Price && t.Bid == last.Bid && t.Ask == last.Ask &&
 		t.DayVolume == last.DayVolume && t.Flags == last.Flags
-	if stale {
+	if stale && !sym.foreign {
 		s.stats.Stale++
 	}
-	if duplicate {
+	if duplicate && !sym.foreign {
 		s.stats.Duplicates++
 	}
 	return stale && s.cfg.DropStale || duplicate && s.cfg.DropDuplicates
@@ -213,33 +218,39 @@ func (s *Shard) evaluate(sym *symbol) {
 	}
 	s.tail = s.tail[:0]
 	for _, ser := range sym.series {
-		v, ok := ser.values.Update(in)
-		if !ok {
-			continue
+		if v, ok := ser.values.Update(in); ok {
+			s.advance(ser, v, sym)
 		}
-		baseline := !ser.index.Ready()
-		if baseline {
-			// Moving to v from below and then from above yields every slot once,
-			// on the side of v it starts on.
-			ser.index.Move(math.Inf(-1))
-			s.move(ser, v, baseline)
-			ser.index.Move(math.Inf(1))
-		}
-		s.move(ser, v, baseline)
+	}
+	if len(sym.pairs)+len(sym.pairedBy) > 0 {
+		s.evaluatePairs(sym)
 	}
 }
 
-// move sets the value of ser to v, which comes from the latest tick, and fires the
+// advance gives ser the value v, which comes from the latest tick of from, and fires the
 // slots that changed side.
-func (s *Shard) move(ser *series, v float64, baseline bool) {
-	crossed, up := ser.index.Move(v)
-	if len(crossed) == 0 {
-		return
+func (s *Shard) advance(ser *series, v float64, from *symbol) {
+	baseline := !ser.index.Ready()
+	if baseline {
+		// Moving to v from below and then from above yields every slot once, on the
+		// side of v it starts on.
+		ser.index.Move(math.Inf(-1))
+		crossed, up := ser.index.Move(v)
+		s.offerAll(ser, crossed, v, up, baseline, from)
+		ser.index.Move(math.Inf(1))
 	}
-	sym := ser.sym
+	if crossed, up := ser.index.Move(v); len(crossed) > 0 {
+		s.offerAll(ser, crossed, v, up, baseline, from)
+	}
+}
+
+func (s *Shard) offerAll(ser *series, crossed []uint32, v float64, up, baseline bool, from *symbol) {
 	ev := event{
-		tick: &sym.last, now: sym.clock, recv: sym.last.Recv,
-		value: v, hasValue: ser.spec.Kind != KindLast, up: up, baseline: baseline,
+		tick: &from.last, now: ser.clock(), recv: from.last.Recv,
+		value: v, hasValue: !ser.isPrice(), up: up, baseline: baseline,
+	}
+	if from != ser.sym {
+		ev.by = from.name
 	}
 	for _, id := range crossed {
 		if id != tombstone {
@@ -268,7 +279,7 @@ func (s *Shard) offer(id uint32, ev *event) {
 		s.buildPrefix(sl)
 	}
 	if len(s.tail) == 0 {
-		s.tail = s.cfg.Renderer.TickTail(s.tail, ev.tick)
+		s.tail = s.cfg.Renderer.TickTail(s.tail, ev.tick, ev.by)
 	}
 	sl.fireNo++
 	s.stats.Firings++

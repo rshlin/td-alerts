@@ -226,3 +226,40 @@ log of firings lives in memory: it and its ids do not survive a restart.
 26. **`?lossy=1`** is a sampled stream for the demo page. It has no guarantees and
     never holds the log.
     *Example: in a storm the page shows some firings and skips the rest.*
+
+## Two series in one rule
+
+27. **Pair.** The value of a pair rule is `diff`, a - b, or `ratio`, a / b, of two
+    operands: a is the rule's series on its symbol, the **primary** one, and b is the
+    pair's series on the **other** symbol, which may be the same. Neither symbol can be
+    `*`. Each operand sees only the ticks of its own symbol, with the clock of that symbol.
+    A tick of either symbol gives the pair a value if it gave one to an operand on that
+    symbol and both operands have had one; the latest values count. There is no value if
+    the result is not finite, as for a `ratio` with b = 0.
+    Everything above applies to these values. The slot belongs to the primary symbol, also
+    for `fire_no`. `now` is the later one of the two symbol clocks.
+    *Example: `diff` of `sma(1)` and `sma(2)` of one symbol at L=0 on 10, 10, 12, 8 has
+    the values 0, 1, -2 from the second tick on and fires down on the fourth.*
+    *Example: `ratio` of AAPL and MSFT at L=2 on AAPL 90, MSFT 50, MSFT 40, AAPL 70: the
+    baseline is 1.8, up fires on MSFT 40 and down on AAPL 70.*
+28. **What a pair firing carries.** `n`, `price` and `tick_ts` are those of the tick that
+    caused it. If that is a tick of the other symbol, the payload names it in
+    `tick_symbol`; otherwise there is no such field. An insertion firing carries the latest
+    tick of the primary symbol.
+    *Example: in the second example above the first firing has the symbol AAPL, n=2,
+    price 40 and `tick_symbol` MSFT.*
+29. **Order of two symbols.** The ticks of two symbols are evaluated in their arrival order
+    if both come over one connection. Over two connections their relative order is not
+    defined: two runs of the same feed may fire differently.
+30. **Life of a pair.** A pair that no live rule had before starts with the value that
+    follows from the latest values of its operands, if both have one. If the shard of the
+    primary symbol is not that of the other one, it gets the ticks of the other symbol only
+    while a live pair rule there needs them and retains only the latest one. The first pair
+    rule to need them starts as if the other symbol had never been seen, and the first tick
+    that reaches the shard after the insertion is the first one to count, also for the two
+    policies of rule 2.
+    The acks of an add and of a deletion also report `other_n`, the same as `n` for the
+    other symbol in that shard: no later tick of either symbol fires a deleted rule. An
+    observer can predict only pairs that were added before the first tick of both symbols.
+    *Example: AAPL is 100 and MSFT 90, in another shard, when `is_above` at L=5 is added on
+    their `diff`. It fires on the next tick of MSFT, or at once in an engine with one shard.*

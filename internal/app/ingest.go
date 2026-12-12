@@ -112,6 +112,7 @@ func (c *connection) ended(err error) error {
 // consume sends the ticks of all complete messages in buf to the shards and returns
 // how many bytes it has used.
 func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used int, err error) {
+	c.begin()
 	malformed := uint64(0)
 	for used < len(buf) {
 		msg, advance, frameErr := framer.Next(buf[used:])

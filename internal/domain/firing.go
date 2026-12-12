@@ -25,7 +25,9 @@ type FiringSink interface {
 // tick is rendered once. Every method appends to dst and returns it.
 type Renderer interface {
 	RulePrefix(dst []byte, r *Rule, symbol string) []byte
-	TickTail(dst []byte, t *Tick) []byte
+	// TickTail renders the tick that caused a firing. symbol is "" unless that is a tick
+	// of the other symbol of a pair rule.
+	TickTail(dst []byte, t *Tick, symbol string) []byte
 	Firing(dst, prefix, tail []byte, up bool, fireNo uint64, value float64, hasValue bool) []byte
 }
 
@@ -51,6 +53,7 @@ type RuleAck struct {
 	Baseline    float64
 	HasBaseline bool
 	N           uint64            // Tick.N of the symbol's latest tick, 0 if there was none
+	OtherN      uint64            // the same for the other symbol of a pair rule
 	SymbolN     map[string]uint64 // wildcard rules: the same per symbol, instead of N
 }
 

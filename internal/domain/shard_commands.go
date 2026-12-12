@@ -40,13 +40,15 @@ func (s *Shard) check(rules []*Rule) error {
 		if live := s.rules[r.ID]; live != nil && live.rule.Symbol != r.Symbol {
 			return fmt.Errorf("rule %s: the symbol cannot change from %s to %s", r.ID, live.rule.Symbol, r.Symbol)
 		}
-		if known[r.Series] {
-			continue
+		for spec := range r.AllSeries() {
+			if known[spec] {
+				continue
+			}
+			if _, err := NewSeries(spec); err != nil {
+				return fmt.Errorf("rule %s: %w", r.ID, err)
+			}
+			known[spec] = true
 		}
-		if _, err := NewSeries(r.Series); err != nil {
-			return fmt.Errorf("rule %s: %w", r.ID, err)
-		}
-		known[r.Series] = true
 	}
 	return nil
 }
@@ -76,7 +78,7 @@ func (s *Shard) add(rules []*Rule) []RuleAck {
 		} else {
 			ser := s.place(live, 0, s.named(r.Symbol))
 			s.buildPrefix(s.slots.at(live.slots[0]))
-			ack.N = ser.sym.last.N
+			ack.N, ack.OtherN = ser.latestN()
 			ack.Baseline, ack.HasBaseline = ser.index.Value()
 		}
 		acks = append(acks, ack)
@@ -102,7 +104,7 @@ func (s *Shard) remove(ids []string) []RuleAck {
 			}
 			ack.SymbolN = symbolN
 		} else {
-			ack.N = s.slots.at(live.slots[0]).series.sym.last.N
+			ack.N, ack.OtherN = s.slots.at(live.slots[0]).series.latestN()
 		}
 		acks = append(acks, ack)
 
@@ -151,7 +153,12 @@ func (s *Shard) place(live *liveRule, i int, sym *symbol) *series {
 	}
 	id, r := live.slots[i], live.rule
 	sl := s.slots.at(id)
-	ser := s.seriesOf(sym, r.Series)
+	var ser *series
+	if r.Pair != nil {
+		ser = s.pairOf(sym, r)
+	} else {
+		ser = s.seriesOf(sym, r.Series)
+	}
 	ser.users++
 	if len(ser.pending) == 0 {
 		s.touched = append(s.touched, ser)
@@ -181,8 +188,8 @@ func (s *Shard) insertPlaced() {
 		if v, ok := ser.index.Value(); ok {
 			s.tail = s.tail[:0]
 			ev := event{
-				tick: &ser.sym.last, now: ser.sym.clock, value: v,
-				hasValue: ser.spec.Kind != KindLast, baseline: true,
+				tick: &ser.sym.last, now: ser.clock(), value: v,
+				hasValue: !ser.isPrice(), baseline: true,
 			}
 			for _, e := range ser.pending {
 				ev.up = v >= e.Level

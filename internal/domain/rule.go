@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 )
 
@@ -26,23 +27,47 @@ const (
 	Cooldown
 )
 
+// PairOp combines the two operands of a pair rule.
+type PairOp uint8
+
+const (
+	Diff PairOp = iota
+	Ratio
+)
+
+// PairSpec makes the value of a rule "Rule.Series on Rule.Symbol, Op, Other on
+// OtherSymbol". Rule.Symbol is the primary symbol, OtherSymbol may be the same one.
+type PairSpec struct {
+	Op          PairOp
+	OtherSymbol string // ASCII upper case, not "*"
+	Other       SeriesSpec
+}
+
 // Rule is immutable once it has been sent to a shard.
 type Rule struct {
 	ID, Owner string
 	OwnerIdx  uint32 // Owner interned by the journal
 	Version   uint32
-	Symbol    string // ASCII upper case; "*" = every symbol
+	Symbol    string // ASCII upper case; "*" = every symbol, not with Pair
 	Series    SeriesSpec
+	Pair      *PairSpec // nil = the value is that of Series
 	Mode      Mode
 	Level     float64
 	Rearm     Rearm
 	Cooldown  int64 // ns of event time, for Rearm == Cooldown
 }
 
-// Validate checks the owner, the symbol and the numeric fields. It does not check
-// that Mode, Rearm, Series.Kind and Series.Base are declared constants. The error
-// starts with the name of the offending field. tsResolution is the step of the
-// feed's timestamps in ns: a shorter window or cooldown cannot be observed.
+// AllSeries yields the specs of all series that r needs.
+func (r *Rule) AllSeries() iter.Seq[SeriesSpec] {
+	return func(yield func(SeriesSpec) bool) {
+		_ = yield(r.Series) && r.Pair != nil && yield(r.Pair.Other)
+	}
+}
+
+// Validate checks the owner, the symbols and the numeric fields. It does not check
+// that Mode, Rearm, PairSpec.Op, SeriesSpec.Kind and SeriesSpec.Base are declared
+// constants. The error starts with the name of the offending field. tsResolution is the
+// step of the feed's timestamps in ns: a shorter window or cooldown cannot be observed.
 func (r *Rule) Validate(tsResolution int64) error {
 	shortest := max(tsResolution, 1)
 	switch {
@@ -55,14 +80,32 @@ func (r *Rule) Validate(tsResolution int64) error {
 	case r.Rearm == Cooldown && r.Cooldown < shortest:
 		return fmt.Errorf("cooldown: must be at least %d ns, the timestamp resolution", shortest)
 	}
-	switch r.Series.Kind {
+	if err := r.Series.validate("series", shortest); err != nil {
+		return err
+	}
+	if r.Pair == nil {
+		return nil
+	}
+	switch {
+	case r.Symbol == anySymbol:
+		return errors.New("symbol: a pair needs one symbol, not a wildcard")
+	case r.Pair.OtherSymbol == "":
+		return errors.New("pair.symbol: must not be empty")
+	case r.Pair.OtherSymbol == anySymbol:
+		return errors.New("pair.symbol: a pair needs one symbol, not a wildcard")
+	}
+	return r.Pair.Other.validate("pair.series", shortest)
+}
+
+func (s *SeriesSpec) validate(field string, shortest int64) error {
+	switch s.Kind {
 	case KindSMA, KindEMA:
-		if r.Series.N <= 0 {
-			return errors.New("n: must be positive")
+		if s.N <= 0 {
+			return fmt.Errorf("%s.n: must be positive", field)
 		}
 	case KindPctChange, KindVolumeSum:
-		if r.Series.Window < shortest {
-			return fmt.Errorf("window: must be at least %d ns, the timestamp resolution", shortest)
+		if s.Window < shortest {
+			return fmt.Errorf("%s.window: must be at least %d ns, the timestamp resolution", field, shortest)
 		}
 	}
 	return nil

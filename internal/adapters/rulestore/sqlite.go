@@ -4,6 +4,7 @@ package rulestore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 // Enums are stored as their domain values. owner_idx is missing on purpose: the
 // journal assigns it anew in every process.
+// The table is that of the first version, which upgrade changes.
 const schema = `
 CREATE TABLE IF NOT EXISTS rules (
 	id TEXT NOT NULL UNIQUE,
@@ -34,8 +36,14 @@ CREATE TABLE IF NOT EXISTS rules (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS rules_by_owner ON rules (owner);`
 
+// upgrade adds what rarely is there, as the JSON of the domain type: a renamed field
+// there needs another upgrade here.
+const upgrade = `
+ALTER TABLE rules ADD COLUMN pair TEXT;
+PRAGMA user_version = 1;`
+
 const columns = `id, owner, version, symbol, series_kind, series_base, series_n,
-	series_window_ns, mode, level, rearm, cooldown_ns`
+	series_window_ns, mode, level, rearm, cooldown_ns, pair`
 
 // Store implements ports.RuleStore.
 type Store struct{ db *sql.DB }
@@ -54,11 +62,31 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rule store: %w", err)
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := prepare(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("rule store %s: %w", path, err)
 	}
 	return &Store{db: db}, nil
+}
+
+// prepare brings a new file or one of an older version up to date.
+func prepare(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var version int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > 0 {
+		return nil
+	}
+	if _, err := tx.Exec(schema + upgrade); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Close closes the database.
@@ -72,14 +100,21 @@ func (s *Store) Put(ctx context.Context, rules []*domain.Rule) error {
 		return fmt.Errorf("rule store: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	insert, err := tx.PrepareContext(ctx, `INSERT INTO rules (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO rules (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("rule store: %w", err)
 	}
 	defer func() { _ = insert.Close() }()
 	for _, r := range rules {
+		var pair *string
+		if r.Pair != nil {
+			pair, err = encode(r.Pair)
+			if err != nil {
+				return fmt.Errorf("rule store: put %s: %w", r.ID, err)
+			}
+		}
 		if _, err := insert.ExecContext(ctx, r.ID, r.Owner, r.Version, r.Symbol, r.Series.Kind, r.Series.Base, r.Series.N,
-			r.Series.Window, r.Mode, r.Level, r.Rearm, r.Cooldown); err != nil {
+			r.Series.Window, r.Mode, r.Level, r.Rearm, r.Cooldown, pair); err != nil {
 			return fmt.Errorf("rule store: put %s: %w", r.ID, err)
 		}
 	}
@@ -87,6 +122,12 @@ func (s *Store) Put(ctx context.Context, rules []*domain.Rule) error {
 		return fmt.Errorf("rule store: %w", err)
 	}
 	return nil
+}
+
+func encode(v any) (*string, error) {
+	b, err := json.Marshal(v)
+	s := string(b)
+	return &s, err
 }
 
 // Delete implements ports.RuleStore.
@@ -120,9 +161,15 @@ func (s *Store) List(ctx context.Context, owner string) ([]*domain.Rule, error) 
 	var rules []*domain.Rule
 	for rows.Next() {
 		r := &domain.Rule{}
+		var pair []byte
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Version, &r.Symbol, &r.Series.Kind, &r.Series.Base, &r.Series.N,
-			&r.Series.Window, &r.Mode, &r.Level, &r.Rearm, &r.Cooldown); err != nil {
+			&r.Series.Window, &r.Mode, &r.Level, &r.Rearm, &r.Cooldown, &pair); err != nil {
 			return nil, fmt.Errorf("rule store: list: %w", err)
+		}
+		if pair != nil {
+			if err := json.Unmarshal(pair, &r.Pair); err != nil {
+				return nil, fmt.Errorf("rule store: list %s: %w", r.ID, err)
+			}
 		}
 		rules = append(rules, r)
 	}

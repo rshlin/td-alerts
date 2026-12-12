@@ -34,6 +34,10 @@ type router struct {
 	engine *Engine
 	pool   *domain.BatchPool
 	filled []*domain.Batch // by shard, nil = no ticks waiting
+	// forward is the table of subscriptions, nil = empty. It may change only while no
+	// ticks are waiting: a forwarded tick that waited for longer than its subscription
+	// lived could reach the shard in the place of those that came after it.
+	forward *map[uint64][]int
 }
 
 func newRouter(e *Engine) router {
@@ -48,22 +52,39 @@ func newRouter(e *Engine) router {
 	}
 }
 
+// begin must be called before the first scatter and after every flush.
+func (r *router) begin() { r.forward = r.engine.subscriptions.table.Load() }
+
 // scatter copies the ticks of src, received at recv, into the batches of their shards
 // and sends the full ones.
 func (r *router) scatter(src *domain.Batch, recv int64) {
+	forward := r.forward
 	for i := range src.Ticks {
 		t := &src.Ticks[i]
 		t.Recv = recv
-		shard := shardOf(t.SymHash, len(r.filled))
-		b := r.filled[shard]
-		if b == nil {
-			b = r.pool.Get()
-			r.filled[shard] = b
+		r.fill(shardOf(t.SymHash, len(r.filled)), src, i)
+		if forward == nil {
+			continue
 		}
-		b.CopyTick(src, i)
-		if len(b.Ticks) >= r.engine.settings.BatchTicks {
-			r.send(shard)
+		if shards := (*forward)[t.SymHash]; len(shards) > 0 {
+			t.Flags |= domain.FlagForeign
+			for _, shard := range shards {
+				r.fill(shard, src, i)
+			}
 		}
+	}
+}
+
+// fill copies src.Ticks[i] into the batch of a shard and sends it if it is full.
+func (r *router) fill(shard int, src *domain.Batch, i int) {
+	b := r.filled[shard]
+	if b == nil {
+		b = r.pool.Get()
+		r.filled[shard] = b
+	}
+	b.CopyTick(src, i)
+	if len(b.Ticks) >= r.engine.settings.BatchTicks {
+		r.send(shard)
 	}
 }
 
