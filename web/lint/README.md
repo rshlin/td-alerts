@@ -17,6 +17,21 @@ Blank lines and comments do not count. Tests are exempt from the two length limi
 `npm run analyze` also fails on unused files, exports and dependencies (knip), circular or forbidden
 imports (dependency-cruiser) and copied code (jscpd).
 
+## React and accessibility
+
+The rules `eslint-config-next` turns on from `eslint-plugin-react`, `eslint-plugin-react-hooks` and
+`eslint-plugin-jsx-a11y`, all as errors.
+
+## Layers
+
+| Layer        | May not                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| `src/domain` | import anything outside itself, or read the clock, the environment, storage or the network |
+| `src/ui`     | import `src/api`: it reaches the engine through `src/desk`                                 |
+
+The generated schema is imported only by `src/api` and `src/domain/types.ts`. The domain takes `now`
+as an argument.
+
 ## Comments
 
 Default to no comment. A comment says what the code cannot: a reason, an outside limit, a trap.

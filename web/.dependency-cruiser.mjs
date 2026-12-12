@@ -7,12 +7,36 @@ export default {
       from: { orphan: true, pathNot: ['\\.d\\.ts$', '\\.test\\.tsx?$'] },
       to: {},
     },
-    // The engine is reached through src/api only, so its contract is typed in one place.
+    // The engine is reached through src/api only; the domain names the types of its contract.
+    {
+      name: 'schema-in-one-place',
+      severity: 'error',
+      from: { pathNot: ['^src/api/', '^src/domain/types\\.ts$'] },
+      to: { path: '^src/api/schema' },
+    },
     {
       name: 'engine-through-api',
       severity: 'error',
       from: { pathNot: '^src/api/' },
-      to: { path: ['^src/api/schema', '^node_modules/openapi-fetch/'] },
+      to: { path: '^node_modules/openapi-fetch/' },
+    },
+    {
+      name: 'domain-pure',
+      severity: 'error',
+      from: { path: '^src/domain/', pathNot: ['^src/domain/types\\.ts$', '\\.test\\.ts$'] },
+      to: { pathNot: '^src/domain/' },
+    },
+    {
+      name: 'domain-types-pure',
+      severity: 'error',
+      from: { path: '^src/domain/types\\.ts$' },
+      to: { pathNot: ['^src/domain/', '^src/api/schema'] },
+    },
+    {
+      name: 'ui-through-desk',
+      severity: 'error',
+      from: { path: '^src/ui/' },
+      to: { path: '^src/api/' },
     },
   ],
   options: {

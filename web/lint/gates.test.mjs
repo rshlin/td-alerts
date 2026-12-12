@@ -130,6 +130,15 @@ describe('a test file', () => {
   });
 });
 
+test('the domain reads no clock, environment, storage or network', async () => {
+  const code =
+    'export const f = () => [Date.now(), new Date(), process, localStorage, fetch, new Date(0)];\n';
+  const restricted = (found) => found.filter((id) => id?.startsWith('no-restricted-'));
+
+  expect(restricted(await ids(code, 'src/domain/sample.ts'))).toHaveLength(5);
+  expect(restricted(await ids(code, 'src/sample.ts'))).toEqual([]);
+});
+
 const dense = Array.from(
   { length: 40 },
   (_, n) => `${n < 7 ? `// why: reason ${n}\n` : ''}export const v${n} = ${n};`,
