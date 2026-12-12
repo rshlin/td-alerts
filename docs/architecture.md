@@ -1,8 +1,8 @@
 # Architecture
 
-One Go process, one SQLite file (or one Postgres database), one OpenAPI spec. Code lives under `app/<module>/{domain,service,
-controller,repository,worker}`; each layer is its own Go package, so the compiler and `depguard`
-(see `.golangci.yml`) hold the boundaries. The decisions are in [docs/adr](adr/).
+One Go process, one SQLite file (or one Postgres database), one OpenAPI spec. Code lives under
+`app/<module>/{domain,service,controller,repository,worker}`; each layer is its own Go package, so the
+compiler and `depguard` (see `.golangci.yml`) hold the boundaries. The decisions are in [docs/adr](adr/).
 
 ## Layer map
 
