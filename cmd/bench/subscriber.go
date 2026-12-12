@@ -20,15 +20,15 @@ var errCut = errors.New("connection cut by the bench")
 // does not. Except for received and what mu guards, its fields belong to run until it
 // returns.
 type subscriber struct {
-	url       string
-	client    *http.Client
-	transport *http.Transport
+	owner, url string
+	client     *http.Client
+	transport  *http.Transport
 
 	lastID   uint64
 	slots    []slot
 	slotOf   map[string]map[string]uint32 // rule ID, symbol -> index in slots
+	lastN    map[string]*uint64           // by symbol
 	fires    []fire
-	lastAt   int64 // receipt of the latest firing
 	disorder int
 	samples  []string // of disorder
 
@@ -36,7 +36,7 @@ type subscriber struct {
 
 	mu      sync.Mutex // guards the rest
 	rng     *rand.Rand
-	cutNext bool // cut the connection at the next bytes
+	planned int // cuts still to be made, each at the next bytes that arrive
 	cuts    int
 	resyncs int
 	opened  int // requests answered or failed
@@ -45,20 +45,23 @@ type subscriber struct {
 type slot struct {
 	rule, symbol string
 	fireNo       uint64
+	lastN        *uint64 // shared by the slots of a symbol
 }
 
 // fire has no pointers, so that the garbage collector skips the millions of them.
 type fire struct {
 	n, fireNo uint64
-	took      int64 // from the receipt of the tick to the receipt of the alert, ns
+	recv, at  int64 // when the engine read the tick and when the alert arrived, ns
 	slot      uint32
 	up        bool
 }
 
 func newSubscriber(base, owner string, seed uint64) *subscriber {
 	s := &subscriber{
+		owner:  owner,
 		url:    base + "/alerts/stream?owner=" + owner,
 		slotOf: map[string]map[string]uint32{},
+		lastN:  map[string]*uint64{},
 		rng:    rand.New(rand.NewPCG(seed, 2)),
 	}
 	s.transport = &http.Transport{
@@ -77,10 +80,16 @@ func newSubscriber(base, owner string, seed uint64) *subscriber {
 
 // RoundTrip implements http.RoundTripper.
 func (s *subscriber) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.mu.Lock()
+	cuts := s.cuts
+	s.mu.Unlock()
 	resp, err := s.transport.RoundTrip(r)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.opened++
-	s.mu.Unlock()
+	if err != nil && s.cuts > cuts {
+		err = errCut // the transport reports a header cut in two as malformed
+	}
 	return resp, err
 }
 
@@ -88,6 +97,7 @@ func (s *subscriber) RoundTrip(r *http.Request) (*http.Response, error) {
 type conn struct {
 	net.Conn
 	subscriber *subscriber
+	broken     bool // guarded by subscriber.mu
 }
 
 func (c *conn) Read(p []byte) (int, error) {
@@ -95,10 +105,14 @@ func (c *conn) Read(p []byte) (int, error) {
 	s := c.subscriber
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if n == 0 || !s.cutNext {
+	if c.broken {
+		return 0, errCut
+	}
+	if n == 0 || s.planned == 0 {
 		return n, err
 	}
-	s.cutNext = false
+	c.broken = true
+	s.planned--
 	s.cuts++
 	_ = c.Close()
 	return s.rng.IntN(n), errCut
@@ -108,7 +122,7 @@ func (c *conn) Read(p []byte) (int, error) {
 func (s *subscriber) cut(context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cutNext = true
+	s.planned++
 	return nil
 }
 
@@ -116,7 +130,7 @@ func (s *subscriber) cut(context.Context) error {
 func (s *subscriber) settle() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cutNext = false
+	s.planned = 0
 	return s.opened == s.cuts+s.resyncs+1
 }
 
@@ -124,10 +138,6 @@ func (s *subscriber) settle() bool {
 func (s *subscriber) run(ctx context.Context) error {
 	last := ""
 	for {
-		s.mu.Lock()
-		cuts := s.cuts
-		s.mu.Unlock()
-
 		var err error
 		last, err = flood.Collect(ctx, s.client, s.url, last, s.receive)
 		if err == nil {
@@ -138,14 +148,11 @@ func (s *subscriber) run(ctx context.Context) error {
 			// flushed before the cut: rule 24 in docs/semantics.md.
 			last = "0"
 		}
-		_, resync := errors.AsType[*flood.ResyncError](err)
-		s.mu.Lock()
-		if resync {
+		if _, ok := errors.AsType[*flood.ResyncError](err); ok {
+			s.mu.Lock()
 			s.resyncs++
-		}
-		expected := resync || s.cuts > cuts
-		s.mu.Unlock()
-		if !expected {
+			s.mu.Unlock()
+		} else if !errors.Is(err, errCut) {
 			return fmt.Errorf("stream %s: %w", s.url, err)
 		}
 	}
@@ -155,22 +162,30 @@ func (s *subscriber) receive(id uint64, rule, symbol []byte, fireNo, n uint64, u
 	now := time.Now().UnixNano()
 	i, ok := s.slotOf[string(rule)][string(symbol)]
 	if !ok {
-		i = uint32(len(s.slots))
-		s.slots = append(s.slots, slot{rule: string(rule), symbol: string(symbol)})
-		if s.slotOf[string(rule)] == nil {
-			s.slotOf[string(rule)] = map[string]uint32{}
-		}
-		s.slotOf[string(rule)][string(symbol)] = i
+		i = s.addSlot(string(rule), string(symbol))
 	}
 	slot := &s.slots[i]
-	if id <= s.lastID || fireNo != slot.fireNo+1 {
+	if id <= s.lastID || fireNo != slot.fireNo+1 || n < *slot.lastN {
 		s.disorder++
 		if len(s.samples) < 3 {
-			s.samples = append(s.samples, fmt.Sprintf("id %d after %d, rule %s on %s: fire_no %d after %d",
-				id, s.lastID, rule, symbol, fireNo, slot.fireNo))
+			s.samples = append(s.samples, fmt.Sprintf("id %d after %d, rule %s on %s: fire_no %d after %d, n %d after %d",
+				id, s.lastID, rule, symbol, fireNo, slot.fireNo, n, *slot.lastN))
 		}
 	}
-	s.lastID, slot.fireNo, s.lastAt = id, fireNo, now
-	s.fires = append(s.fires, fire{n: n, fireNo: fireNo, took: now - recv, slot: i, up: up})
+	s.lastID, slot.fireNo, *slot.lastN = id, fireNo, n
+	s.fires = append(s.fires, fire{n: n, fireNo: fireNo, recv: recv, at: now, slot: i, up: up})
 	s.received.Store(int64(len(s.fires)))
+}
+
+func (s *subscriber) addSlot(rule, symbol string) uint32 {
+	if s.slotOf[rule] == nil {
+		s.slotOf[rule] = map[string]uint32{}
+	}
+	if s.lastN[symbol] == nil {
+		s.lastN[symbol] = new(uint64)
+	}
+	i := uint32(len(s.slots))
+	s.slotOf[rule][symbol] = i
+	s.slots = append(s.slots, slot{rule: rule, symbol: symbol, lastN: s.lastN[symbol]})
+	return i
 }

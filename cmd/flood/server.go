@@ -135,6 +135,7 @@ func (s *server) send(p part, write func([]byte) error, format encode) error {
 	cfg := s.config
 	cfg.Part = p.index
 	g := flood.New(cfg)
+	g.StartAt(p.run.start)
 	lines := make([]byte, chunk)
 	var out []byte
 	for {

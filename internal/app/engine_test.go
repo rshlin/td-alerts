@@ -455,9 +455,7 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 200 { // until every pooled batch has grown to its final size
-		once()
-	}
+	once() // creates the symbols and the prefixes; batches must not need a warm-up
 	if n := testing.AllocsPerRun(200, once); n != 0 {
 		t.Errorf("%v allocations per read, want 0", n)
 	}

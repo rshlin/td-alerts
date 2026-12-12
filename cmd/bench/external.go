@@ -71,7 +71,6 @@ func (x *external) run(ctx context.Context, a *api, s *schedule) error {
 		return fmt.Errorf("request a run of the flood: %s", resp.Status)
 	}
 
-	ticks, progress := uint64(0), time.Now()
 	for {
 		now, err := a.stats(ctx)
 		if err != nil {
@@ -81,12 +80,6 @@ func (x *external) run(ctx context.Context, a *api, s *schedule) error {
 		s.reached(int(now.Ticks), done)
 		if done {
 			return nil
-		}
-		if now.Ticks > ticks {
-			ticks, progress = now.Ticks, time.Now()
-		}
-		if time.Since(progress) > stall {
-			return fmt.Errorf("the feed stopped at %d of %d ticks, %d malformed", ticks, x.config.Ticks, now.Malformed)
 		}
 		time.Sleep(time.Millisecond)
 	}

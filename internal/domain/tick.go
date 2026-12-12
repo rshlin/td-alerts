@@ -86,11 +86,20 @@ func (b *Batch) Reset() {
 // so the pool must hold more batches than can be in flight at once.
 type BatchPool struct{ free chan *Batch }
 
+// longBytes is the room for long names per tick of a batch. It fits a batch full of
+// option symbols (21 bytes); only a batch full of longer names still has to grow.
+const longBytes = 32
+
+// NewBatch allocates a batch with room for ticks ticks and their long names.
+func NewBatch(ticks int) *Batch {
+	return &Batch{Ticks: make([]Tick, 0, ticks), Long: make([]byte, 0, ticks*longBytes)}
+}
+
 // NewBatchPool allocates size batches with room for ticks ticks each.
 func NewBatchPool(size, ticks int) *BatchPool {
 	p := &BatchPool{free: make(chan *Batch, size)}
 	for range size {
-		p.free <- &Batch{Ticks: make([]Tick, 0, ticks)}
+		p.free <- NewBatch(ticks)
 	}
 	return p
 }

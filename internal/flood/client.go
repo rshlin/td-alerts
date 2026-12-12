@@ -52,6 +52,9 @@ func Collect(
 	for {
 		line, err := in.ReadSlice('\n')
 		if err == io.EOF {
+			if len(line)+len(id)+len(event)+len(data) > 0 {
+				return string(lastBytes), io.ErrUnexpectedEOF
+			}
 			return string(lastBytes), nil
 		}
 		if err != nil {

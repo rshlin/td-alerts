@@ -22,12 +22,12 @@ var errTooLong = fmt.Errorf("a message is longer than %d bytes", maxMessage)
 type connection struct {
 	router
 	decoder ports.Decoder
-	decoded domain.Batch
+	decoded *domain.Batch
 	gave    bool // at least one tick
 }
 
 func (e *Engine) newConnection() *connection {
-	return &connection{router: newRouter(e), decoder: e.newDecoder()}
+	return &connection{router: newRouter(e), decoder: e.newDecoder(), decoded: domain.NewBatch(e.settings.BatchTicks)}
 }
 
 // Ingest reads one connection until its end, which gives nil. It waits for Run to
@@ -128,7 +128,7 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 		if msg == nil {
 			continue
 		}
-		if c.decoder.Decode(&c.decoded, msg) != nil {
+		if c.decoder.Decode(c.decoded, msg) != nil {
 			malformed++
 			continue
 		}
@@ -147,7 +147,7 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 
 func (c *connection) scatterDecoded(recv int64) {
 	c.gave = c.gave || len(c.decoded.Ticks) > 0
-	c.scatter(&c.decoded, recv)
+	c.scatter(c.decoded, recv)
 	c.decoded.Reset()
 }
 
