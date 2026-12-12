@@ -107,6 +107,11 @@ func follow(ctx context.Context, log *Log, plan []string, owner string, last uin
 			c.Commit()
 		}
 	}
+	ended, cancel := context.WithCancel(ctx)
+	cancel()
+	if out, _, _, err := c.Next(ended, nil); err == nil {
+		return fmt.Errorf("owner %q: after its last firing: %s", owner, out)
+	}
 	return nil
 }
 
@@ -243,6 +248,7 @@ func TestNextEndsWithItsContext(t *testing.T) {
 func TestFireNoRepeatsAndGapsAreCountedAndDelivered(t *testing.T) {
 	log := New(Config{})
 	u1 := log.Owner("u1")
+	c := log.Open("u1", 0, false)
 	emit := func(shard int, fireNo uint64) {
 		log.Append(&domain.FiringBatch{
 			Shard:   shard,
@@ -256,6 +262,9 @@ func TestFireNoRepeatsAndGapsAreCountedAndDelivered(t *testing.T) {
 	emit(1, 1)
 	if log.Violations() != 2 || log.Head() != 7 {
 		t.Fatalf("violations %d, head %d, want 2 and 7", log.Violations(), log.Head())
+	}
+	if _, recv, _, err := c.Next(t.Context(), make([]byte, 0, 4096)); err != nil || len(recv) != 7 {
+		t.Fatalf("%d firings delivered, want 7, err=%v", len(recv), err)
 	}
 }
 
@@ -283,8 +292,7 @@ func TestAppendAndNextDoesNotAllocate(t *testing.T) {
 	if race.Enabled {
 		t.Skip("the race detector allocates")
 	}
-	// Large enough for the whole test, like one index chunk per owner.
-	log := New(Config{ChunkBytes: 16 << 20})
+	log := New(Config{ChunkBytes: 256 << 10, LogBytes: 4 << 20})
 	b := stormBatch(log, 128)
 	all, one := log.Open("", 0, false), log.Open("u7", 0, false)
 	dst := make([]byte, 0, 64<<10)
@@ -295,28 +303,36 @@ func TestAppendAndNextDoesNotAllocate(t *testing.T) {
 		}
 		c.Commit()
 	}
-	if n := testing.AllocsPerRun(200, func() {
-		fireAgain(b)
-		log.Append(b, emitNS)
-		read(all, 128)
-		read(one, 1)
-	}); n != 0 {
-		t.Fatalf("%v allocations per batch", n)
+	// One run is long enough to evict chunks.
+	run := func() {
+		for range 16 {
+			fireAgain(b)
+			log.Append(b, emitNS)
+			read(all, 128)
+			read(one, 1)
+		}
+	}
+	for range 50 {
+		run()
+	}
+	before := log.Stats().Evicted
+	if n := testing.AllocsPerRun(100, run); n != 0 {
+		t.Fatalf("%v allocations per run", n)
+	}
+	if evicted := log.Stats().Evicted - before; evicted < 100*1024 {
+		t.Fatalf("only %d firings evicted", evicted)
 	}
 }
 
 func BenchmarkAppend(b *testing.B) {
 	const firings = 128
-	var log *Log
-	var batch *domain.FiringBatch
-	for i := 0; b.Loop(); i++ {
-		// The log is unbounded: start over before it fills the memory.
-		if i%4096 == 0 {
-			b.StopTimer()
-			log = New(Config{})
-			batch = stormBatch(log, firings)
-			b.StartTimer()
-		}
+	log := New(Config{LogBytes: 256 << 20})
+	batch := stormBatch(log, firings)
+	for log.Stats().Evicted == 0 { // the steady state: every chunk is a recycled one
+		fireAgain(batch)
+		log.Append(batch, emitNS)
+	}
+	for b.Loop() {
 		fireAgain(batch)
 		log.Append(batch, emitNS)
 	}

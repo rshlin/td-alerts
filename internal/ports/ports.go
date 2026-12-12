@@ -48,6 +48,7 @@ type Cursor interface {
 	// ctx is done. resync == true: the position was evicted or is above the head;
 	// out then holds exactly the complete resync frame, and the cursor continues
 	// from the head named in it. recv is valid until the next call of Next.
+	// It returns an error only if nothing was consumed.
 	Next(ctx context.Context, dst []byte) (out []byte, recv []int64, resync bool, err error)
 	// Commit must be called after the frames of the last Next were flushed.
 	Commit()
@@ -62,7 +63,26 @@ type Journal interface {
 	// Open starts a cursor; owner "" means all owners. docs/semantics.md, rules 22
 	// and 23, defines the start position.
 	Open(owner string, lastEventID uint64, hasLast bool) Cursor
+	// OpenLossy starts a cursor over all owners at the current head. It never holds
+	// the log: when it falls behind it skips to the newest firings without a resync.
+	OpenLossy() (Cursor, error)
 	// Owner interns name. Only the first call for a name registers the owner's
 	// cursor, at the current head.
 	Owner(name string) uint32
+	// Stats may be called by anyone at any time.
+	Stats() JournalStats
+}
+
+// JournalStats is a snapshot of a Journal's state and counters.
+type JournalStats struct {
+	Head         uint64 `json:"head"`           // seq of the latest firing
+	FireNoErrors uint64 `json:"fire_no_errors"` // repeats and gaps in the fire_no of a slot
+	LogBytes     int64  `json:"log_bytes"`      // memory held by the log
+	Evicted      uint64 `json:"evicted"`        // firings no longer in the log
+	Dropped      uint64 `json:"dropped"`        // firings that came too late to be stored: the log was closed
+	Resyncs      uint64 `json:"resyncs"`        // resync events handed to cursors
+	BlockedNs    int64  `json:"blocked_ns"`     // how long Append has waited for cursors
+	// GraceHolders counts owners without a connection and stalled cursors, within
+	// their grace period.
+	GraceHolders int `json:"grace_holders"`
 }
