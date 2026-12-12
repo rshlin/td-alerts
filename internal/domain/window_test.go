@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -38,6 +39,9 @@ func randomTicks(rng *rand.Rand, n int) []Tick {
 				volume = rng.Float64() * 10
 			}
 			t.Flags, t.DayVolume = FlagVolume, volume
+			if rng.IntN(10) == 0 { // a late tick, or a new day when below half
+				t.DayVolume *= 0.4 + 0.6*rng.Float64()
+			}
 		}
 		ticks[i] = t
 	}
@@ -65,11 +69,13 @@ func recompute(spec SeriesSpec, history []Tick) (float64, bool) {
 		}
 		return (last.Price - base) / base * 100, found
 	case KindSMA:
-		sum, first := 0.0, len(history)-int(spec.N)
+		first := len(history) - int(spec.N)
+		sum := new(big.Float).SetPrec(200)
 		for _, t := range history[max(first, 0):] {
-			sum += t.Price
+			sum.Add(sum, big.NewFloat(t.Price))
 		}
-		return sum / float64(spec.N), first >= 0
+		mean, _ := sum.Quo(sum, big.NewFloat(float64(spec.N))).Float64()
+		return mean, first >= 0
 	case KindEMA:
 		alpha := 2 / (float64(spec.N) + 1)
 		sum, weight := 0.0, 1.0
@@ -85,8 +91,10 @@ func recompute(spec SeriesSpec, history []Tick) (float64, bool) {
 				continue
 			}
 			delta := t.DayVolume - prev
-			if delta < 0 {
+			if t.DayVolume < prev/2 {
 				delta = t.DayVolume
+			} else if delta < 0 {
+				continue
 			}
 			if prev >= 0 && t.TS > start {
 				sum += delta
@@ -113,7 +121,7 @@ func TestWindowsMatchRecompute(t *testing.T) {
 	for _, spec := range specs {
 		t.Run(fmt.Sprintf("%+v", spec), func(t *testing.T) {
 			tolerance := 1e-9
-			if spec.Kind == KindPctChange {
+			if spec.Kind == KindPctChange || spec.Kind == KindSMA {
 				tolerance = 0
 			}
 			for seed := range uint64(20) {
@@ -122,12 +130,27 @@ func TestWindowsMatchRecompute(t *testing.T) {
 				for i := range ticks {
 					got, ok := s.Update(&ticks[i])
 					want, wantOK := recompute(spec, ticks[:i+1])
-					if ok != wantOK || ok && math.Abs(got-want) > tolerance*math.Abs(want) {
+					if ok != wantOK || ok && !(math.Abs(got-want) <= tolerance*math.Abs(want)) {
 						t.Fatalf("seed %d, tick %d: got %v, %v, want %v, %v", seed, i, got, ok, want, wantOK)
 					}
 				}
 			}
 		})
+	}
+}
+
+// Levels are compared exactly, so an error in the last bit would be a crossing.
+func TestSMAOfConstantPriceIsThePrice(t *testing.T) {
+	for _, n := range []int32{3, 5, 10, 14, 50, 200} {
+		for cents := 10_001; cents <= 12_000; cents += 7 {
+			s := newSeries(t, SeriesSpec{Kind: KindSMA, N: n})
+			tick := Tick{Price: float64(cents) / 100}
+			for i := range 3 * n {
+				if v, ok := s.Update(&tick); ok && v != tick.Price {
+					t.Fatalf("sma(%d), tick %d: got %v, want %v", n, i, v, tick.Price)
+				}
+			}
+		}
 	}
 }
 
@@ -142,6 +165,10 @@ func TestVolumeDayReset(t *testing.T) {
 		{3, 50, 250},
 		{11, 50, 50}, // the 200 left the window
 		{13, 50, 0},
+		{14, 100, 50},
+		{15, 50, 50}, // half is still a late tick, and 100 stays the reference
+		{16, 110, 60},
+		{17, 54, 114}, // below half: a new day
 	} {
 		tick := Tick{TS: int64(step.at) * ms, DayVolume: step.volume, Flags: FlagVolume}
 		if got, ok := s.Update(&tick); !ok || got != step.want {
@@ -155,26 +182,36 @@ func TestNoValueInsteadOfNonFinite(t *testing.T) {
 	tests := []struct {
 		name   string
 		spec   SeriesSpec
-		prices []float64 // one per ms; the last one must have a value again
-		silent int       // index of the tick without a value
+		prices []float64 // one per ms
+		wantOK []bool
 	}{
-		{"zero base", SeriesSpec{Kind: KindPctChange, Base: BaseFirst, Window: 2 * ms}, []float64{0, 1, 2}, 1},
-		{"pct_change overflow", SeriesSpec{Kind: KindPctChange, Base: BaseMin, Window: 2 * ms}, []float64{1e-9, huge, huge}, 1},
-		{"sma overflow", SeriesSpec{Kind: KindSMA, N: 2}, []float64{huge, huge, 1, 1}, 1},
+		{
+			"zero base",
+			SeriesSpec{Kind: KindPctChange, Base: BaseFirst, Window: 2 * ms},
+			[]float64{0, 1, 2},
+			[]bool{false, false, true},
+		},
+		{
+			"pct_change overflow",
+			SeriesSpec{Kind: KindPctChange, Base: BaseMin, Window: 2 * ms},
+			[]float64{1e-9, huge, huge},
+			[]bool{true, false, true},
+		},
+		{
+			"sma overflow",
+			SeriesSpec{Kind: KindSMA, N: 2},
+			[]float64{huge, huge, 1, 1},
+			[]bool{false, false, true, true},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newSeries(t, tt.spec)
-			var v float64
-			var ok bool
 			for i, price := range tt.prices {
-				v, ok = s.Update(&Tick{TS: int64(i) * ms, Price: price})
-				if i == tt.silent && ok {
-					t.Errorf("tick %d: got %v, want no value", i, v)
+				v, ok := s.Update(&Tick{TS: int64(i) * ms, Price: price})
+				if ok != tt.wantOK[i] || math.IsInf(v, 0) || math.IsNaN(v) {
+					t.Errorf("tick %d: got %v, %v, want ok=%v and a finite value", i, v, ok, tt.wantOK[i])
 				}
-			}
-			if !ok || math.IsInf(v, 0) || math.IsNaN(v) {
-				t.Errorf("last tick: got %v, %v, want a finite value", v, ok)
 			}
 		})
 	}

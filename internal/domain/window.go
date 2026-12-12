@@ -119,7 +119,7 @@ func (s *sma) Update(t *Tick) (float64, bool) {
 	if s.prices.tail-s.prices.head < s.n {
 		return 0, false
 	}
-	return finite(s.prices.sum() / float64(s.n))
+	return finite(s.prices.sum().div(float64(s.n)))
 }
 
 type ema struct {
@@ -158,7 +158,7 @@ type volumeSum struct {
 	window
 	times   ring[int64] // TS of each bucket
 	volumes sumQueue
-	prev    float64 // last day volume
+	prev    float64 // reference day volume
 	hasPrev bool
 }
 
@@ -180,13 +180,14 @@ func (s *volumeSum) Update(t *Tick) (float64, bool) {
 	}
 
 	delta := 0.0
-	if s.hasPrev {
-		delta = t.DayVolume - s.prev
+	switch {
+	case !s.hasPrev:
+		s.prev, s.hasPrev = t.DayVolume, true
+	case t.DayVolume < s.prev/2: // a new day
+		delta, s.prev = t.DayVolume, t.DayVolume
+	case t.DayVolume > s.prev: // a smaller value is from a late tick
+		delta, s.prev = t.DayVolume-s.prev, t.DayVolume
 	}
-	if delta < 0 { // a new day
-		delta = t.DayVolume
-	}
-	s.prev, s.hasPrev = t.DayVolume, true
 
 	if delta > 0 {
 		// A bucket of the current timestamp was pushed after the last pop.
@@ -197,5 +198,5 @@ func (s *volumeSum) Update(t *Tick) (float64, bool) {
 			s.volumes.push(delta)
 		}
 	}
-	return finite(s.volumes.sum())
+	return finite(s.volumes.sum().hi)
 }
