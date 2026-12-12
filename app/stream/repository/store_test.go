@@ -215,3 +215,51 @@ func TestCommitTrimsBarsOfClosingSeries(t *testing.T) {
 		t.Fatalf("EVAL:B keeps %d bars, want all %d", n, domain.MaxRetention+3)
 	}
 }
+
+// TestCommitRewriteReplacesTheSeries: a warm-up step deletes every stored bar of
+// the series first (another grid, or bars the API replaced), then writes the
+// new history; other series of the symbol stay.
+func TestCommitRewriteReplacesTheSeries(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	hour := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+	bar := func(iv string, start time.Time, c float64) domain.Candle {
+		return domain.Candle{Symbol: "AAPL", Interval: iv, Bar: indicator.Bar{Start: start, Close: c}}
+	}
+	store := NewStore(db.Write)
+	if err := store.Commit(ctx, domain.Step{Bars: []domain.Candle{
+		bar("1h", hour, 1), bar("1h", hour.Add(time.Hour), 2), bar("1min", hour, 3),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	half := hour.Add(30 * time.Minute)
+	if err := store.Commit(ctx, domain.Step{
+		Rewrite: []domain.SeriesKey{{Symbol: "AAPL", Interval: "1h"}},
+		Bars:    []domain.Candle{bar("1h", half, 10), bar("1h", half.Add(time.Hour), 20)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Read.Query(`SELECT interval, start, close FROM bars ORDER BY interval, start`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var got []string
+	for rows.Next() {
+		var iv string
+		var start int64
+		var c float64
+		if err := rows.Scan(&iv, &start, &c); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s %s %g", iv, time.Unix(0, start).UTC().Format("15:04"), c))
+	}
+	want := []string{"1h 09:30 10", "1h 10:30 20", "1min 09:00 3"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("bars %v, want %v", got, want)
+	}
+}
