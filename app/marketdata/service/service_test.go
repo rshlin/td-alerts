@@ -310,3 +310,38 @@ func TestEndlessRateLimitingGivesUp(t *testing.T) {
 		t.Fatalf("%d calls, want 3", f.calls.Load())
 	}
 }
+
+type fakeMetrics struct {
+	mu    sync.Mutex
+	spent int
+	left  []int
+}
+
+func (m *fakeMetrics) CreditsSpent(n int) { m.mu.Lock(); m.spent += n; m.mu.Unlock() }
+func (m *fakeMetrics) CreditsLeft(n int)  { m.mu.Lock(); m.left = append(m.left, n); m.mu.Unlock() }
+
+func TestResponseRecordsCreditMetrics(t *testing.T) {
+	fc := newFakeClock()
+	cfg := service.DefaultConfig()
+	clock := fc.clock()
+	m := &fakeMetrics{}
+	f := &fakeFetcher{credits: domain.Credits{Used: 5, Left: 605}}
+	s, err := service.New(cfg, f, service.Options{Clock: &clock, Metrics: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(context.Background(), req("quote", "AAPL", domain.Priority(0))); err != nil {
+		t.Fatal(err)
+	}
+	if m.spent != 1 || len(m.left) != 1 || m.left[0] != 605 {
+		t.Fatalf("spent %d, left %v; want 1 and [605]", m.spent, m.left)
+	}
+	// An answer without the header counts the credit but leaves the gauge alone.
+	f.credits = domain.Credits{}
+	if _, err := s.Get(context.Background(), req("quote", "MSFT", domain.Priority(0))); err != nil {
+		t.Fatal(err)
+	}
+	if m.spent != 2 || len(m.left) != 1 {
+		t.Fatalf("spent %d, left %v after an answer without header", m.spent, m.left)
+	}
+}

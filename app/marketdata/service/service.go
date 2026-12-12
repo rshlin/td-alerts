@@ -18,8 +18,11 @@ type Fetcher interface {
 	Fetch(ctx context.Context, req domain.Request) (domain.Response, error)
 }
 
-// Metrics records spent credits. app/platform/metrics implements it.
-type Metrics interface{ CreditsSpent(n int) }
+// Metrics records spent credits and the credits left. app/platform/metrics implements it.
+type Metrics interface {
+	CreditsSpent(n int)
+	CreditsLeft(n int)
+}
 
 // Config configures the service. Every field comes from the environment (see the env tags) and has a
 // default; nothing in the service assumes a particular budget.
@@ -252,6 +255,7 @@ func (s *Service) attempt(ctx context.Context, key string, f *flight, req domain
 		if err == nil {
 			s.limiter.Done(ticket, Feedback{Credits: resp.Credits})
 			s.spent(cost)
+			s.left(resp.Credits)
 			resp.Sent = sent
 			return resp, nil
 		}
@@ -296,6 +300,13 @@ func (s *Service) priority(f *flight) domain.Priority {
 func (s *Service) spent(n int) {
 	if s.metrics != nil {
 		s.metrics.CreditsSpent(n)
+	}
+}
+
+// left sets the credits-left gauge from the api-credits-left header, when the answer had one.
+func (s *Service) left(c domain.Credits) {
+	if s.metrics != nil && c.Left >= 0 {
+		s.metrics.CreditsLeft(c.Left)
 	}
 }
 

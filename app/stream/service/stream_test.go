@@ -268,3 +268,28 @@ func TestChangeIsNotCancelledByTheClient(t *testing.T) {
 		t.Fatalf("Change = %v, want the write to finish without the client", err)
 	}
 }
+
+type fakeMetrics struct{ latencies []time.Duration }
+
+func (m *fakeMetrics) AlertLatency(d time.Duration) { m.latencies = append(m.latencies, d) }
+
+func TestCommittedAlertRecordsLatency(t *testing.T) {
+	s, e, _, _ := newStream(t)
+	m := &fakeMetrics{}
+	s.WithMetrics(m)
+	create(t, e, streamRule("r1", cmp(price, "gt", val(100)), sym))
+	if _, err := s.Ingest(context.Background(), []domain.Tick{tk(sym, 0, 99), tk(sym, 1, 101)}); err != nil {
+		t.Fatal(err)
+	}
+	// detected_at is `detected`; the firing tick was received at t0 + 1 s + 1 s.
+	if want := detected.Sub(t0.Add(2 * time.Second)); len(m.latencies) != 1 || m.latencies[0] != want {
+		t.Fatalf("latencies = %v, want one of %v", m.latencies, want)
+	}
+	// A commit without alerts records nothing.
+	if _, err := s.Ingest(context.Background(), []domain.Tick{tk(sym, 2, 102)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.latencies) != 1 {
+		t.Fatalf("latencies = %v after a step without alerts", m.latencies)
+	}
+}

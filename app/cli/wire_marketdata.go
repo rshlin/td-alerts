@@ -27,7 +27,11 @@ func wireMarketData(w *wiring) error {
 	if err != nil {
 		return err
 	}
-	svc, err := marketdata.New(w.cfg.MarketData.Credits, c, marketdata.Options{})
+	opts := marketdata.Options{}
+	if w.metrics != nil {
+		opts.Metrics = w.metrics
+	}
+	svc, err := marketdata.New(w.cfg.MarketData.Credits, c, opts)
 	if err != nil {
 		return err
 	}
