@@ -5,4 +5,4 @@ var/
 .DS_Store
 
 # Recorded Twelve Data samples: local only, never committed (see testdata/README.md)
-/testdata/twelvedata/
+/testdata/twelvedata
