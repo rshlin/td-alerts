@@ -1,6 +1,6 @@
 # Architecture
 
-One Go process, one SQLite file, one OpenAPI spec. Code lives under `app/<module>/{domain,service,
+One Go process, one SQLite file (or one Postgres database), one OpenAPI spec. Code lives under `app/<module>/{domain,service,
 controller,repository,worker}`; each layer is its own Go package, so the compiler and `depguard`
 (see `.golangci.yml`) hold the boundaries. The decisions are in [docs/adr](adr/).
 
@@ -18,7 +18,7 @@ app/stream       domain (candles, book), service (engine, durable stream), repos
 app/marketdata   domain, service (credit limiter, coalescing, daily and fundamentals cache, news), client (Twelve Data HTTP)
 app/daily        domain, service (live check, backtest), repository, controller (backtest), worker
 app/news         domain, service, repository, worker
-app/platform     apperr, secret, timefmt, sqlite (+ migrations), metrics: separate packages, never import modules
+app/platform     apperr, secret, timefmt, sqlite (+ migrations), postgres (+ migrations), metrics: separate packages, never import modules
 ```
 
 | Layer | Where | May import |
@@ -27,10 +27,17 @@ app/platform     apperr, secret, timefmt, sqlite (+ migrations), metrics: separa
 | Domain | `app/<module>/domain` | standard library, core, `platform/apperr`, other modules' `domain`; no SQL, net, os |
 | Service | `app/<module>/service` | core, domains, `platform/apperr`, its own ports (small interfaces declared by the consumer) |
 | Controller / worker | `app/<module>/controller`, `.../worker` | generated types, WebSocket, timers, services |
-| Repository / client | `app/<module>/repository`, `app/marketdata/client` | SQLite, Twelve Data HTTP |
+| Repository / client | `app/<module>/repository`, `app/marketdata/client` | SQLite or Postgres, Twelve Data HTTP |
 | Wiring | `app/cli` | everything concrete |
 
 Dependencies point inward. Time and ids are injected (`func() time.Time`), so tests are deterministic.
+
+## Storage adapters
+
+Each module with storage has two adapters behind the same port: `app/<module>/repository/sqlite` and
+`app/<module>/repository/postgres`. `app/cli` picks one for all modules: Postgres when `DATABASE_URL` is
+set, SQLite at `DB_PATH` otherwise. The contract tests in `app/<module>/repository/repotest` run against
+both adapters, so they behave the same.
 
 ## Rules that enforce it
 

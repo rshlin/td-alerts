@@ -74,6 +74,17 @@ spec:
                 secretKeyRef:
                   name: {{ include "td-alerts.keySecret" . }}
                   key: TWELVEDATA_API_KEY
+            {{- with .Values.database.existingSecret }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: DATABASE_URL
+            {{- end }}
+            {{- with .Values.database.maxConns }}
+            - name: DATABASE_MAX_CONNS
+              value: {{ . | quote }}
+            {{- end }}
             - name: HTTP_ADDR
               value: "0.0.0.0:10000"
             - name: DB_PATH

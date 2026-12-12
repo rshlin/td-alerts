@@ -33,6 +33,12 @@ variable, so the exported key is inherited by each restart. The stub replays rec
   through `POST /eval/ticks`, once with `kill -9` after random acknowledged batches and once without, and
   requires identical alerts (no loss, no repeat). It prints PASS or FAIL.
 
+### Storage
+
+SQLite by default: one file at `DB_PATH`, one instance. With `DATABASE_URL` set the same data lives in
+Postgres instead; still one instance. The multi-instance path stays as described in "Running several
+instances".
+
 ### Settings
 
 Environment only, parsed into one typed config (`app/cli/config.go`); a bad start prints every problem
@@ -44,6 +50,8 @@ at once. Every setting has a default that works locally; only the API key is req
 | `TWELVEDATA_API_KEY` | none, required | Twelve Data key |
 | `LOG_LEVEL` | `info` | slog level |
 | `DB_PATH` | `var/td-alerts.db` | the SQLite file |
+| `DATABASE_URL` | empty | Postgres connection URL (a secret, never logged); empty means SQLite at `DB_PATH` |
+| `DATABASE_MAX_CONNS` | `10` | Postgres connection pool size |
 | `HTTP_ADDR` | `127.0.0.1:10000` | listen address |
 | `HTTP_MAX_BODY_BYTES` | `1048576` | request body cap (413 above) |
 | `HTTP_SHUTDOWN_TIMEOUT` | `10s` | graceful shutdown bound |
@@ -183,6 +191,15 @@ docker build -t registry.example.com/td-alerts:0.1.0 . && docker push registry.e
 # the key from a file with one line TWELVEDATA_API_KEY=..., never a literal on the command line
 kubectl create secret generic td-alerts-twelvedata --from-env-file=twelvedata.env
 helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-example.yaml
+```
+
+Postgres instead of the SQLite volume: put `DATABASE_URL=postgres://...` in a file, create a Secret from it
+(never the URL as a literal on the command line) and point the chart at it. The PVC stays, unused.
+
+```sh
+kubectl create secret generic td-alerts-database --from-env-file=database.env
+helm upgrade --install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-example.yaml \
+  --set database.existingSecret=td-alerts-database
 ```
 
 `values-example.yaml` sets the image, the Secret and an Ingress (the host is a placeholder).
