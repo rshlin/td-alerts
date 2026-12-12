@@ -1,0 +1,258 @@
+package domain
+
+import "math"
+
+type ShardConfig struct {
+	ID         int
+	Shards     int // a wildcard command goes to all of them; a shard does not check routing
+	MaxSymbols int // number of symbols for which wildcard rules get slots
+	FiringCap  int // firings per emitted batch
+	Renderer   Renderer
+}
+
+type ShardStats struct {
+	Ticks            uint64 // without foreign ones
+	Foreign          uint64 // ticks with FlagForeign: skipped
+	Firings          uint64
+	WildcardOverflow uint64 // ticks that live wildcard rules skipped because of MaxSymbols
+	Symbols          int    // seen so far
+	Slots            int    // of live rules
+}
+
+// Shard evaluates the rules of its symbols. It belongs to one goroutine, so it
+// has no locks, and it never reads a clock.
+type Shard struct {
+	cfg   ShardConfig
+	sink  FiringSink
+	out   *FiringBatch
+	stats ShardStats
+
+	symbols map[uint64]*symbol // by SymHash; collisions are chained
+	slab    []symbol           // the unused capacity holds the next symbols
+	// ranked holds the symbols wildcard rules see, the first MaxSymbols that ticked.
+	ranked []*symbol
+
+	rules     map[string]*liveRule
+	wildcards []*liveRule
+	slots     slotTable
+
+	// touched and released are work lists of one command or one new symbol.
+	touched  []*series
+	released []*series
+
+	// finished collects `once` slots while a result of LevelIndex.Move is in use.
+	finished []uint32
+	clocked  Tick   // a late tick with TS set to the symbol clock
+	tail     []byte // TickTail of the current event, empty until its first firing
+	scratch  []byte
+	prefixes []byte // the unused capacity holds the next prefixes
+}
+
+// NewShard returns a shard that fills first and hands full batches to sink.
+func NewShard(cfg ShardConfig, sink FiringSink, first *FiringBatch) *Shard {
+	first.Shard = cfg.ID
+	return &Shard{
+		cfg:     cfg,
+		sink:    sink,
+		out:     first,
+		symbols: map[uint64]*symbol{},
+		rules:   map[string]*liveRule{},
+	}
+}
+
+// slot is the state of one (rule, symbol) pair. It fills one cache line, with what
+// a firing needs copied from the rule.
+type slot struct {
+	rule   *Rule   // nil once the rule is deleted
+	series *series // where the slot is indexed
+	fireNo uint64  // of the latest firing; survives updates
+	until  int64   // silent while the symbol clock is below it
+	prefix []byte  // nil until needed
+	owner  uint32
+	mode   Mode
+	rearm  Rearm
+}
+
+const slotChunk = 4096
+
+// slotTable is an array of slots that grows without moving them: doubling a flat
+// one would stall the shard while a flood of new symbols meets wildcard rules.
+type slotTable struct {
+	chunks []*[slotChunk]slot
+	n      uint32
+}
+
+func (t *slotTable) at(id uint32) *slot { return &t.chunks[id/slotChunk][id%slotChunk] }
+
+func (t *slotTable) add() (id uint32) {
+	if t.n%slotChunk == 0 {
+		t.chunks = append(t.chunks, new([slotChunk]slot))
+	}
+	t.n++
+	return t.n - 1
+}
+
+// event is the value change a firing comes from.
+type event struct {
+	tick     *Tick
+	now      int64 // symbol clock
+	recv     int64 // FiringMeta.Recv
+	value    float64
+	hasValue bool
+	up       bool
+	baseline bool
+}
+
+// fires says whether m selects a value on the given side: a change to that side,
+// or the first value of a slot.
+func (m Mode) fires(up, baseline bool) bool {
+	switch m {
+	case CrossAny:
+		return !baseline
+	case CrossUp:
+		return up && !baseline
+	case CrossDown:
+		return !up && !baseline
+	case IsAbove:
+		return up
+	default:
+		return !up
+	}
+}
+
+// Apply evaluates the ticks of b in order. It does not retain b. Firings may stay
+// in a partial batch until Flush.
+func (s *Shard) Apply(b *Batch) {
+	for i := range b.Ticks {
+		t := &b.Ticks[i]
+		if t.Flags&FlagForeign != 0 {
+			s.stats.Foreign++
+			continue
+		}
+		s.stats.Ticks++
+		sym := s.lookup(t.SymHash, b.Symbol(t))
+		if sym == nil {
+			sym = s.intern(t.SymHash, string(b.Symbol(t)))
+		}
+		if !sym.seen {
+			s.see(sym, t.TS)
+		}
+		sym.last = *t
+		sym.clock = max(sym.clock, t.TS)
+		if sym.overflow && len(s.wildcards) > 0 {
+			s.stats.WildcardOverflow++
+		}
+		if len(sym.series) > 0 {
+			s.evaluate(sym)
+		}
+	}
+}
+
+// evaluate runs the latest tick of sym through its series.
+func (s *Shard) evaluate(sym *symbol) {
+	in := &sym.last
+	if in.TS != sym.clock {
+		s.clocked = sym.last
+		s.clocked.TS = sym.clock
+		in = &s.clocked
+	}
+	s.tail = s.tail[:0]
+	for _, ser := range sym.series {
+		v, ok := ser.values.Update(in)
+		if !ok {
+			continue
+		}
+		ev := event{
+			tick: &sym.last, now: sym.clock, recv: sym.last.Recv,
+			value: v, hasValue: ser.spec.Kind != KindLast,
+		}
+		if !ser.index.Ready() {
+			// Moving to v from below and then from above yields every slot once,
+			// on the side of v it starts on.
+			ev.baseline = true
+			ser.index.Move(math.Inf(-1))
+			s.move(ser, &ev)
+			ser.index.Move(math.Inf(1))
+		}
+		s.move(ser, &ev)
+	}
+}
+
+// move sets the value of ser to ev.value and fires the slots that changed side.
+func (s *Shard) move(ser *series, ev *event) {
+	crossed, up := ser.index.Move(ev.value)
+	if len(crossed) == 0 {
+		return
+	}
+	ev.up = up
+	for _, id := range crossed {
+		if id != tombstone {
+			s.offer(id, ev)
+		}
+	}
+	s.dropFinished(ser)
+}
+
+// offer fires the slot if its mode and its rearm policy let it.
+func (s *Shard) offer(id uint32, ev *event) {
+	sl := s.slots.at(id)
+	if ev.now < sl.until || !sl.mode.fires(ev.up, ev.baseline) {
+		return
+	}
+	switch sl.rearm {
+	case Once:
+		s.finished = append(s.finished, id)
+	case Cooldown:
+		sl.until = ev.now + sl.rule.Cooldown
+		if sl.until < ev.now {
+			sl.until = math.MaxInt64
+		}
+	}
+	if sl.prefix == nil {
+		s.buildPrefix(sl)
+	}
+	if len(s.tail) == 0 {
+		s.tail = s.cfg.Renderer.TickTail(s.tail, ev.tick)
+	}
+	sl.fireNo++
+	s.stats.Firings++
+
+	b := s.out
+	off := len(b.Payload)
+	b.Payload = s.cfg.Renderer.Firing(b.Payload, sl.prefix, s.tail, ev.up, sl.fireNo, ev.value, ev.hasValue)
+	b.Metas = append(b.Metas, FiringMeta{
+		FireNo: sl.fireNo,
+		Recv:   ev.recv,
+		Slot:   id,
+		Owner:  sl.owner,
+		Off:    uint32(off),
+		Len:    uint32(len(b.Payload) - off),
+	})
+	if len(b.Metas) >= s.cfg.FiringCap {
+		s.emit()
+	}
+}
+
+// dropFinished takes the finished slots, all of them on ser, out of its index.
+func (s *Shard) dropFinished(ser *series) {
+	for _, id := range s.finished {
+		ser.index.Remove(id, s.slots.at(id).rule.Level)
+	}
+	s.finished = s.finished[:0]
+}
+
+func (s *Shard) emit() {
+	s.out = s.sink.Emit(s.out)
+	s.out.Shard = s.cfg.ID
+}
+
+// Flush emits the pending firings, if there are any. Call it after every batch of
+// input, or they wait for later firings to fill the batch.
+func (s *Shard) Flush() {
+	if len(s.out.Metas) > 0 {
+		s.emit()
+	}
+}
+
+// Stats must be called by the goroutine that owns the shard.
+func (s *Shard) Stats() ShardStats { return s.stats }

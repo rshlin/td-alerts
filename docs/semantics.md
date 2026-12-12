@@ -29,6 +29,12 @@ independently. In the examples `L` is the rule's level, and the mode is
    *Example: `sma(3)` on prices 1, 2, 3 gives the slot its first value on the
    third tick.*
 
+   `volume_sum` adds up the increases of `day_volume` over a reference, the last
+   value accepted. A value below half of the reference starts a new day: it counts
+   in full and becomes the reference. A smaller drop is a late tick: it adds nothing
+   and the reference stays.
+   *Example: `day_volume` 1000, 1200, 1150, 1250, 30 adds 0, 200, 0, 50, 30.*
+
 ## Crossing
 
 5. **Side.** `side(v) = v >= L`: true is "above", false is "below". The comparison

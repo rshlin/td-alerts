@@ -19,7 +19,8 @@ type Decoder interface {
 type Framer interface {
 	// Next returns the first message in buf and how many bytes to consume.
 	// advance == 0: more bytes are needed. msg == nil with advance > 0: skip them.
-	// msg is valid until the caller changes buf. Next may modify buf in place.
+	// msg is valid until the next call of Next or until the caller changes buf.
+	// Next may modify buf in place.
 	Next(buf []byte) (msg []byte, advance int, err error)
 }
 

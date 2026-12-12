@@ -1,0 +1,644 @@
+package domain_test
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"td-alerts/internal/adapters/render"
+	"td-alerts/internal/domain"
+	"td-alerts/internal/race"
+)
+
+// kindVolumeMean is a series with memory and with ticks that give no value: the
+// mean price of the ticks with a volume in the last Window ns.
+const kindVolumeMean domain.SeriesKind = 200
+
+func init() {
+	domain.RegisterSeries(kindVolumeMean, func(s domain.SeriesSpec) (domain.Series, error) {
+		if s.Window <= 0 {
+			return nil, errors.New("window: must be positive")
+		}
+		return &volumeMean{window: s.Window}, nil
+	})
+}
+
+type volumeMean struct {
+	window int64
+	ticks  []domain.Tick
+}
+
+func (m *volumeMean) Update(t *domain.Tick) (float64, bool) {
+	if t.Flags&domain.FlagVolume == 0 {
+		return 0, false
+	}
+	m.ticks = append(m.ticks, *t)
+	var sum, n float64
+	for _, old := range m.ticks {
+		if t.TS-old.TS < m.window {
+			sum += old.Price
+			n++
+		}
+	}
+	return sum / n, true
+}
+
+// plainText renders a firing as "rule symbol level ts n up fire_no value".
+type plainText struct{}
+
+func (plainText) RulePrefix(dst []byte, r *domain.Rule, symbol string) []byte {
+	return fmt.Appendf(dst, "%s %s L=%v", r.ID, symbol, r.Level)
+}
+
+func (plainText) TickTail(dst []byte, t *domain.Tick) []byte {
+	return fmt.Appendf(dst, " ts=%d n=%d", t.TS, t.N)
+}
+
+func (plainText) Firing(dst, prefix, tail []byte, up bool, fireNo uint64, v float64, hasValue bool) []byte {
+	dst = append(append(dst, prefix...), tail...)
+	return fmt.Appendf(dst, " up=%t no=%d value=%v/%t", up, fireNo, v, hasValue)
+}
+
+// recorder keeps what a shard emits, one line per firing.
+type recorder struct {
+	t     testing.TB
+	cap   int
+	got   []string
+	slots map[uint32]string
+}
+
+func (r *recorder) Emit(b *domain.FiringBatch) *domain.FiringBatch {
+	if len(b.Metas) == 0 || len(b.Metas) > r.cap || b.Shard != 3 {
+		r.t.Fatalf("batch of shard %d with %d firings", b.Shard, len(b.Metas))
+	}
+	for _, m := range b.Metas {
+		line := string(b.Payload[m.Off : m.Off+m.Len])
+		r.got = append(r.got, fmt.Sprintf("%s owner=%d recv=%d meta=%d", line, m.Owner, m.Recv, m.FireNo))
+
+		pair, _, _ := strings.Cut(line, " L=")
+		if known, ok := r.slots[m.Slot]; ok && known != pair {
+			r.t.Fatalf("slot %d was %s and is now %s", m.Slot, known, pair)
+		}
+		r.slots[m.Slot] = pair
+	}
+	// The engine's sink may overwrite the batch right away.
+	for i := range b.Payload {
+		b.Payload[i] = '#'
+	}
+	return &domain.FiringBatch{}
+}
+
+// naive evaluates rules the way docs/semantics.md words them. Every event, a tick
+// or a command, returns its firings in any order.
+type naive struct {
+	maxSymbols int
+	symbols    map[string]*naiveSymbol
+	seen       []string
+	rules      map[string]*domain.Rule
+	slots      map[[2]string]*naiveSlot // by rule and symbol
+	stats      domain.ShardStats
+}
+
+type naiveSymbol struct {
+	ticked bool
+	last   domain.Tick
+	now    int64
+	series map[domain.SeriesSpec]*naiveSeries
+}
+
+type naiveSeries struct {
+	domain.Series
+	value    float64
+	produced bool
+}
+
+type naiveSlot struct {
+	hasSide, above bool
+	fired          bool // since the last insertion
+	firedAt        int64
+	fireNo         uint64
+}
+
+func (s *naiveSeries) feed(t domain.Tick, now int64) bool {
+	t.TS = now
+	v, ok := s.Update(&t)
+	if ok {
+		s.value, s.produced = v, true
+	}
+	return ok
+}
+
+func (e *naive) symbol(name string) *naiveSymbol {
+	if e.symbols[name] == nil {
+		e.symbols[name] = &naiveSymbol{series: map[domain.SeriesSpec]*naiveSeries{}}
+	}
+	return e.symbols[name]
+}
+
+// evaluated lists the symbols on which r has a slot.
+func (e *naive) evaluated(r *domain.Rule) []string {
+	if r.Symbol == "*" {
+		return e.seen[:min(len(e.seen), e.maxSymbols)]
+	}
+	return []string{r.Symbol}
+}
+
+// settle creates the series and slots that live rules need and drops unused series.
+func (e *naive) settle() {
+	used := map[*naiveSeries]bool{}
+	for _, r := range e.rules {
+		for _, name := range e.evaluated(r) {
+			sym := e.symbol(name)
+			if sym.series[r.Series] == nil {
+				created, err := domain.NewSeries(r.Series)
+				if err != nil {
+					panic(err)
+				}
+				sym.series[r.Series] = &naiveSeries{Series: created}
+				if sym.ticked {
+					sym.series[r.Series].feed(sym.last, sym.now)
+				}
+			}
+			used[sym.series[r.Series]] = true
+			if e.slots[[2]string{r.ID, name}] == nil {
+				e.slots[[2]string{r.ID, name}] = &naiveSlot{}
+			}
+		}
+	}
+	for _, sym := range e.symbols {
+		for spec, s := range sym.series {
+			if !used[s] {
+				delete(sym.series, spec)
+			}
+		}
+	}
+}
+
+func (e *naive) step(r *domain.Rule, name string, recv int64) []string {
+	sym, slot := e.symbols[name], e.slots[[2]string{r.ID, name}]
+	v := sym.series[r.Series].value
+	above := v >= r.Level
+	baseline := !slot.hasSide
+	changed := slot.hasSide && slot.above != above
+	slot.hasSide, slot.above = true, above
+
+	var selected bool
+	switch r.Mode {
+	case domain.CrossAny:
+		selected = changed
+	case domain.CrossUp:
+		selected = changed && above
+	case domain.CrossDown:
+		selected = changed && !above
+	case domain.IsAbove:
+		selected = (changed || baseline) && above
+	case domain.IsBelow:
+		selected = (changed || baseline) && !above
+	}
+	switch {
+	case !selected,
+		slot.fired && r.Rearm == domain.Once,
+		slot.fired && r.Rearm == domain.Cooldown && sym.now-slot.firedAt < r.Cooldown:
+		return nil
+	}
+	slot.fired, slot.firedAt = true, sym.now
+	slot.fireNo++
+	e.stats.Firings++
+	return []string{fmt.Sprintf("%s %s L=%v ts=%d n=%d up=%t no=%d value=%v/%t owner=%d recv=%d meta=%d",
+		r.ID, name, r.Level, sym.last.TS, sym.last.N, above, slot.fireNo, v, r.Series.Kind != domain.KindLast,
+		r.OwnerIdx, recv, slot.fireNo)}
+}
+
+func (e *naive) tick(name string, t domain.Tick) (fired []string) {
+	if t.Flags&domain.FlagForeign != 0 {
+		e.stats.Foreign++
+		return nil
+	}
+	e.stats.Ticks++
+	sym := e.symbol(name)
+	if !slices.Contains(e.seen, name) {
+		e.seen = append(e.seen, name)
+		sym.now = t.TS
+		e.settle()
+		sym.ticked = true
+	}
+	sym.last, sym.now = t, max(sym.now, t.TS)
+	gave := map[domain.SeriesSpec]bool{}
+	for spec, s := range sym.series {
+		gave[spec] = s.feed(t, sym.now)
+	}
+	overflow := false
+	for _, r := range e.rules {
+		switch {
+		case !slices.Contains(e.evaluated(r), name):
+			overflow = overflow || r.Symbol == "*"
+		case gave[r.Series]:
+			fired = append(fired, e.step(r, name, t.Recv)...)
+		}
+	}
+	if overflow {
+		e.stats.WildcardOverflow++
+	}
+	return fired
+}
+
+func (e *naive) ack(r *domain.Rule) domain.RuleAck {
+	a := domain.RuleAck{RuleID: r.ID}
+	if r.Symbol != "*" {
+		a.N = e.symbol(r.Symbol).last.N
+		return a
+	}
+	a.SymbolN = map[string]uint64{}
+	for _, name := range e.evaluated(r) {
+		a.SymbolN[name] = e.symbols[name].last.N
+	}
+	return a
+}
+
+func (e *naive) add(rules []*domain.Rule) (acks []domain.RuleAck, fired []string) {
+	for _, r := range rules {
+		e.rules[r.ID] = r
+	}
+	e.settle()
+	for _, r := range rules {
+		ack := e.ack(r)
+		for _, name := range e.evaluated(r) {
+			slot, series := e.slots[[2]string{r.ID, name}], e.symbols[name].series[r.Series]
+			*slot = naiveSlot{fireNo: slot.fireNo}
+			if !series.produced {
+				continue
+			}
+			if r.Symbol != "*" {
+				ack.Baseline, ack.HasBaseline = series.value, true
+			}
+			fired = append(fired, e.step(r, name, 0)...)
+		}
+		acks = append(acks, ack)
+	}
+	return acks, fired
+}
+
+func (e *naive) remove(ids []string) (acks []domain.RuleAck) {
+	for _, id := range ids {
+		if r := e.rules[id]; r != nil {
+			acks = append(acks, e.ack(r))
+			delete(e.rules, id)
+		}
+	}
+	e.settle()
+	return acks
+}
+
+func (e *naive) finalStats() domain.ShardStats {
+	e.stats.Symbols = len(e.seen)
+	for _, r := range e.rules {
+		e.stats.Slots += len(e.evaluated(r))
+	}
+	return e.stats
+}
+
+func TestShardMatchesNaive(t *testing.T) {
+	const (
+		runs       = 1000
+		firingCap  = 3
+		maxSymbols = 3
+	)
+	named := []string{"AAPL", "MSFT", "EUR/USD", "A SYMBOL OF MORE THAN 16 BYTES"}
+	// No rule names the last symbol: its ticks carry the hash of another one.
+	all := append(slices.Clone(named), "COLLISION")
+
+	for seed := range uint64(runs) {
+		rng := rand.New(rand.NewPCG(seed, 4))
+		rec := &recorder{t: t, cap: firingCap, slots: map[uint32]string{}}
+		shard := domain.NewShard(domain.ShardConfig{
+			ID: 3, Shards: 4, MaxSymbols: maxSymbols, FiringCap: firingCap, Renderer: plainText{},
+		}, rec, &domain.FiringBatch{})
+		want := &naive{
+			maxSymbols: maxSymbols,
+			symbols:    map[string]*naiveSymbol{},
+			rules:      map[string]*domain.Rule{},
+			slots:      map[[2]string]*naiveSlot{},
+		}
+		var (
+			events  [][]string
+			symbols = map[string]string{} // of every rule ID ever used
+			n       = map[string]uint64{}
+			clock   = int64(rng.IntN(20) - 10)
+			nextID  int
+		)
+		liveIDs := func() []string {
+			return slices.Sorted(maps.Keys(want.rules))
+		}
+		randomRule := func() *domain.Rule {
+			r := &domain.Rule{
+				OwnerIdx: uint32(rng.IntN(3)),
+				Mode:     domain.Mode(rng.IntN(5)),
+				Level:    float64(rng.IntN(5)),
+				Rearm:    domain.Rearm(rng.IntN(3)),
+			}
+			if r.Rearm == domain.Cooldown {
+				r.Cooldown = int64(1 + rng.IntN(8))
+			}
+			if rng.IntN(3) == 0 {
+				r.Series = domain.SeriesSpec{Kind: kindVolumeMean, Window: int64(1 + rng.IntN(8))}
+			}
+			if ids := liveIDs(); len(ids) > 0 && rng.IntN(3) == 0 {
+				r.ID = ids[rng.IntN(len(ids))]
+				r.Symbol = symbols[r.ID]
+				return r
+			}
+			nextID++
+			r.ID = fmt.Sprintf("r%d", nextID)
+			r.Symbol = named[rng.IntN(len(named))]
+			if rng.IntN(3) == 0 {
+				r.Symbol = "*"
+			}
+			symbols[r.ID] = r.Symbol
+			return r
+		}
+
+		for range 50 {
+			switch rng.IntN(8) {
+			case 0, 1:
+				var rules []*domain.Rule
+				for range 1 + rng.IntN(4) {
+					r := randomRule()
+					if !slices.ContainsFunc(rules, func(o *domain.Rule) bool { return o.ID == r.ID }) {
+						rules = append(rules, r)
+					}
+				}
+				if ids := liveIDs(); len(ids) > 0 && rng.IntN(8) == 0 {
+					moved := *want.rules[ids[rng.IntN(len(ids))]]
+					moved.Symbol = "ELSEWHERE"
+					refused := append(slices.DeleteFunc(slices.Clone(rules), func(r *domain.Rule) bool {
+						return r.ID == moved.ID
+					}), &moved)
+					if ack := shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: refused}); ack.Err == nil || ack.Rules != nil {
+						t.Fatalf("seed %d: a rule moved to another symbol: %+v", seed, ack)
+					}
+				}
+				acks, fired := want.add(rules)
+				events = append(events, fired)
+				got := shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: rules})
+				checkAck(t, seed, got, acks)
+			case 2:
+				ids := liveIDs()
+				rng.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+				ids = append(ids[:rng.IntN(min(len(ids), 3)+1)], "unknown")
+				acks := want.remove(ids)
+				got := shard.Exec(domain.Command{Kind: domain.CmdDelete, RuleIDs: ids})
+				checkAck(t, seed, got, acks)
+			case 3:
+				shard.Flush()
+			default:
+				var b domain.Batch
+				for range 1 + rng.IntN(4) {
+					name := all[rng.IntN(len(all))]
+					clock += int64(rng.IntN(4))
+					tick := domain.Tick{
+						TS:    clock - int64(rng.IntN(2)*rng.IntN(6)),
+						Price: float64(rng.IntN(11)-1) / 2,
+						Recv:  int64(1 + rng.IntN(1000)),
+					}
+					switch rng.IntN(10) {
+					case 0:
+						tick.Flags = domain.FlagForeign
+					case 1, 2, 3, 4, 5:
+						tick.Flags = domain.FlagVolume
+					}
+					if tick.Flags != domain.FlagForeign {
+						n[name]++
+					}
+					tick.N = n[name]
+					b.Ticks = append(b.Ticks, tick)
+					last := &b.Ticks[len(b.Ticks)-1]
+					b.SetSymbol(last, []byte(name))
+					if name == "COLLISION" {
+						last.SymHash = domain.HashSymbol([]byte(named[0]))
+					}
+					events = append(events, want.tick(name, *last))
+				}
+				shard.Apply(&b)
+				b.Reset()
+			}
+		}
+		shard.Flush()
+		shard.Flush()
+
+		rest := rec.got
+		for i, fired := range events {
+			k := min(len(fired), len(rest))
+			got := slices.Sorted(slices.Values(rest[:k]))
+			slices.Sort(fired)
+			if !slices.Equal(got, fired) {
+				t.Fatalf("seed %d, event %d:\ngot  %q\nwant %q", seed, i, got, fired)
+			}
+			rest = rest[k:]
+		}
+		if len(rest) > 0 {
+			t.Fatalf("seed %d: unexpected firings %q", seed, rest)
+		}
+		if got, want := shard.Stats(), want.finalStats(); got != want {
+			t.Fatalf("seed %d: stats %+v, want %+v", seed, got, want)
+		}
+	}
+}
+
+func checkAck(t *testing.T, seed uint64, got domain.Ack, want []domain.RuleAck) {
+	t.Helper()
+	if got.Err != nil || got.Shard != 3 || len(got.Rules) != len(want) {
+		t.Fatalf("seed %d: ack %+v, want rules %+v", seed, got, want)
+	}
+	for i := range want {
+		if !reflect.DeepEqual(got.Rules[i], want[i]) {
+			t.Fatalf("seed %d: ack %+v, want %+v", seed, got.Rules[i], want[i])
+		}
+	}
+}
+
+func TestCommandWithUnknownSeriesAppliesNothing(t *testing.T) {
+	rec := &recorder{t: t, cap: 8, slots: map[uint32]string{}}
+	shard := domain.NewShard(domain.ShardConfig{ID: 3, MaxSymbols: 1, FiringCap: 8, Renderer: plainText{}}, rec, &domain.FiringBatch{})
+	ack := shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{
+		{ID: "good", Symbol: "AAPL", Mode: domain.IsAbove, Level: 1},
+		{ID: "bad", Symbol: "AAPL", Series: domain.SeriesSpec{Kind: 250}},
+	}})
+	if ack.Err == nil {
+		t.Error("no error")
+	}
+	shard.Apply(ticks("AAPL", 2))
+	shard.Flush()
+	if len(rec.got) > 0 {
+		t.Errorf("fired %q", rec.got)
+	}
+}
+
+func TestInsertAboveLevelFiresOnce(t *testing.T) {
+	rec := &recorder{t: t, cap: 8, slots: map[uint32]string{}}
+	shard := domain.NewShard(domain.ShardConfig{ID: 3, MaxSymbols: 1, FiringCap: 8, Renderer: plainText{}}, rec, &domain.FiringBatch{})
+	b := ticks("AAPL", 99, 101)
+	shard.Apply(b)
+	shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{
+		{ID: "r", Symbol: "AAPL", Mode: domain.IsAbove, Level: 100, Rearm: domain.Every},
+	}})
+	b.Ticks[0].N, b.Ticks[0].Price = 3, 102
+	b.Ticks[1].N = 4
+	shard.Apply(b)
+	shard.Flush()
+	want := []string{"r AAPL L=100 ts=0 n=2 up=true no=1 value=101/false owner=0 recv=0 meta=1"}
+	if !slices.Equal(rec.got, want) {
+		t.Errorf("got %q, want %q", rec.got, want)
+	}
+}
+
+// countingSink counts firings and hands the same batches back.
+type countingSink struct {
+	spare   *domain.FiringBatch
+	firings int
+	largest int
+	slots   map[uint32]int // nil: not recorded
+}
+
+func (c *countingSink) Emit(b *domain.FiringBatch) *domain.FiringBatch {
+	c.firings += len(b.Metas)
+	c.largest = max(c.largest, len(b.Metas))
+	if c.slots != nil {
+		for _, m := range b.Metas {
+			c.slots[m.Slot]++
+		}
+	}
+	empty := c.spare
+	empty.Metas, empty.Payload = empty.Metas[:0], empty.Payload[:0]
+	c.spare = b
+	return empty
+}
+
+const firingCap = 256
+
+func newCountedShard() (*domain.Shard, *countingSink) {
+	sink := &countingSink{spare: &domain.FiringBatch{}}
+	return domain.NewShard(domain.ShardConfig{
+		Shards: 1, MaxSymbols: 1000, FiringCap: firingCap, Renderer: render.New(),
+	}, sink, &domain.FiringBatch{}), sink
+}
+
+// ladder returns n rules on symbol at the levels 1..n, in random order.
+func ladder(symbol string, n int, rearm domain.Rearm) []*domain.Rule {
+	rules := make([]*domain.Rule, n)
+	for i, p := range rand.New(rand.NewPCG(1, 2)).Perm(n) {
+		rules[i] = &domain.Rule{
+			ID: fmt.Sprintf("%s-%d", symbol, i), Owner: "u1", Symbol: symbol, Level: float64(p + 1), Rearm: rearm,
+		}
+	}
+	return rules
+}
+
+// ticks returns a batch with one tick of symbol per price, numbered from 1.
+func ticks(symbol string, prices ...float64) *domain.Batch {
+	b := &domain.Batch{Ticks: make([]domain.Tick, len(prices))}
+	for i, p := range prices {
+		b.Ticks[i] = domain.Tick{Price: p, N: uint64(i + 1), Recv: 1}
+		b.SetSymbol(&b.Ticks[i], []byte(symbol))
+	}
+	return b
+}
+
+func TestOneTickCrosses100kLevels(t *testing.T) {
+	const n = 100_000
+	shard, sink := newCountedShard()
+	sink.slots = map[uint32]int{}
+	shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: ladder("AAPL", n, domain.Once)})
+	shard.Apply(ticks("AAPL", 0, n, 0, n))
+	shard.Flush()
+	if sink.firings != n || len(sink.slots) != n {
+		t.Errorf("%d firings of %d rules, want one of each of %d", sink.firings, len(sink.slots), n)
+	}
+	if sink.largest > firingCap {
+		t.Errorf("a batch of %d firings, want at most %d", sink.largest, firingCap)
+	}
+}
+
+func TestApplyDoesNotAllocate(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector allocates")
+	}
+	for _, tt := range []struct {
+		name   string
+		prices []float64
+		fires  bool
+	}{
+		{"quiet", []float64{100.25, 100.75}, false},
+		{"firing", []float64{0, 1000}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			shard, sink := newCountedShard()
+			rules := append(ladder("AAPL", 500, domain.Every), ladder("*", 500, domain.Every)...)
+			shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: rules})
+			b := ticks("AAPL", tt.prices...)
+			shard.Apply(b)
+			shard.Apply(b)
+			sink.firings = 0
+			if allocs := testing.AllocsPerRun(100, func() { shard.Apply(b) }); allocs != 0 {
+				t.Errorf("%v allocations per batch", allocs)
+			}
+			if (sink.firings > 0) != tt.fires {
+				t.Errorf("%d firings", sink.firings)
+			}
+		})
+	}
+}
+
+func BenchmarkApply(b *testing.B) {
+	const batchTicks = 256
+	run := func(b *testing.B, shard *domain.Shard, sink *countingSink, batch *domain.Batch) {
+		shard.Apply(batch)
+		sink.firings = 0
+		b.ReportAllocs()
+		for b.Loop() {
+			shard.Apply(batch)
+		}
+		ns := float64(b.Elapsed().Nanoseconds())
+		b.ReportMetric(ns/float64(b.N*len(batch.Ticks)), "ns/tick")
+		if sink.firings > 0 {
+			b.ReportMetric(ns/float64(sink.firings), "ns/firing")
+		}
+	}
+	b.Run("quiet", func(b *testing.B) {
+		const symbols = 100
+		shard, sink := newCountedShard()
+		batch := &domain.Batch{Ticks: make([]domain.Tick, 2*symbols)}
+		for i := range batch.Ticks {
+			name := fmt.Sprintf("SYM%d", i%symbols)
+			batch.Ticks[i].Price = 50.25 + float64(i/symbols)/2
+			batch.SetSymbol(&batch.Ticks[i], []byte(name))
+			if i < symbols {
+				shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: ladder(name, 100, domain.Every)})
+			}
+		}
+		run(b, shard, sink, batch)
+	})
+	b.Run("storm", func(b *testing.B) {
+		shard, sink := newCountedShard()
+		shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: ladder("AAPL", 10_000, domain.Every)})
+		run(b, shard, sink, ticks("AAPL", 0, 10_000))
+	})
+	b.Run("skew_100k_rules", func(b *testing.B) {
+		const rules = 100_000
+		shard, sink := newCountedShard()
+		shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: ladder("AAPL", rules, domain.Every)})
+		// A random walk of small steps that crosses about one level every other tick.
+		rng := rand.New(rand.NewPCG(3, 4))
+		prices := make([]float64, batchTicks)
+		price := float64(rules) / 2
+		for i := range prices {
+			price += rng.Float64()*2 - 1
+			prices[i] = price
+		}
+		run(b, shard, sink, ticks("AAPL", prices...))
+	})
+}
