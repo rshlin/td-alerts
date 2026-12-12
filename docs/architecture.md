@@ -6,18 +6,20 @@ controller,repository,worker}`; each layer is its own Go package, so the compile
 
 ## Layer map
 
+Modules and packages marked "(planned)" are designed but not built yet.
+
 ```
 api/openapi.yaml --go generate--> app/api/api.gen.go (types, gin routes, strict server, embedded spec)
 cmd/td-alerts/main.go -> app/cli (cobra: serve) -> app/server (gin.New + explicit middleware)
 
-app/condition    core: condition AST, parsing, operand and operator registries, three-valued Eval
+app/condition    core: Value and Frame today; (planned) condition AST, parsing, operand and operator registries, three-valued Eval
 app/indicator    core: API catalog, incremental indicators
 app/rules        domain, service, controller, repository
 app/alerts       domain, service, controller, repository
-app/stream       domain, service (engine, warm-up), repository, controller (/eval/ticks), worker (WebSocket)
-app/marketdata   domain, service (cache, limiter), client (Twelve Data HTTP), repository
-app/daily        domain, service (backtest, daily step), repository, controller, worker
-app/news         domain, service, repository, worker
+app/stream       domain, service (port only), repository, controller (stub); (planned) engine, warm-up, worker (WebSocket)
+app/marketdata   (planned) domain, service (cache, limiter), client (Twelve Data HTTP), repository
+app/daily        service (port), repository, controller (stub); (planned) domain, backtest, daily step, worker
+app/news         repository; (planned) domain, service, worker
 app/platform     apperr, secret, timefmt, sqlite (+ migrations), metrics: separate packages, never import modules
 ```
 
@@ -52,7 +54,7 @@ depguard matches by prefix, with no globs. A new module adds itself to the `doma
 
 Every recipe ends with `make check`. Anything that touches the contract starts in `api/openapi.yaml`.
 
-**Add an operator.** Add one entry to the operator registry in `app/condition` (name, arity, three-valued
+**Add an operator.** (Planned: the registries arrive with the condition tasks.) Add one entry to the operator registry in `app/condition` (name, arity, three-valued
 evaluation). Describe it in the `Operator` enum of the spec, run `go generate ./...`, and add the case to
 the contract test that compares the spec with the registry; that test fails if you forget either side.
 

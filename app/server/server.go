@@ -78,11 +78,20 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.logger.InfoContext(ctx, "shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.ShutdownTimeout)
 	defer cancel()
-	if err := s.http.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+	shutdownErr := s.http.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		// Handlers are still running: cut their connections so that nothing uses the database
+		// once Serve returns.
+		s.logger.WarnContext(ctx, "graceful shutdown timed out, closing connections", "err", shutdownErr)
+		if err := s.http.Close(); err != nil {
+			s.logger.ErrorContext(ctx, "closing the server failed", "err", err)
+		}
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve: %w", err)
+	}
+	if shutdownErr != nil {
+		return fmt.Errorf("shutdown: %w", shutdownErr)
 	}
 	return nil
 }

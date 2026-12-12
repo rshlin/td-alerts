@@ -14,7 +14,8 @@ import (
 // owns its part, declared in its wire_<module>.go and read with the module's prefix.
 type Config struct {
 	LogLevel slog.Level `env:"LOG_LEVEL" envDefault:"info"`
-	// DBPath is the SQLite file; its directory is created on start.
+
+	// DBPath is the SQLite file shared by every module.
 	DBPath string `env:"DB_PATH" envDefault:"var/td-alerts.db"`
 
 	HTTP       server.Config    `envPrefix:"HTTP_"`

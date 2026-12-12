@@ -91,7 +91,7 @@ func accessLog(logger *slog.Logger) gin.HandlerFunc {
 			level = slog.LevelDebug
 		}
 		logger.Log(c, level, "request",
-			"method", c.Request.Method, "path", c.Request.URL.Path,
+			"method", c.Request.Method, "path", c.Request.URL.Path, "route", c.FullPath(),
 			"status", c.Writer.Status(), "duration", time.Since(start))
 	}
 }

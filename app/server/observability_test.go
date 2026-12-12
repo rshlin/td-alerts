@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"td-alerts/app/platform/metrics"
 	"td-alerts/app/platform/sqlite"
@@ -134,6 +137,9 @@ func TestReadyzFollowsTheChecks(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(msg, "sqlite") || !strings.Contains(msg, "feed") {
 		t.Errorf("both failing: %d %s", rec.Code, rec.Body)
 	}
+	if strings.Contains(rec.Body.String(), "disk gone") || strings.Contains(rec.Body.String(), "no ticks") {
+		t.Errorf("503 body leaks the check error: %s", rec.Body)
+	}
 	failDB = nil
 	rec = get(t, h, "/readyz")
 	msg = errorMessage(t, rec.Body.Bytes())
@@ -207,4 +213,46 @@ func TestMetricsEndpointListsEveryMetric(t *testing.T) {
 	if rec := get(t, newTestRouter(t, stubs()), "/metrics"); rec.Code != http.StatusNotFound {
 		t.Errorf("without WithMetrics /metrics = %d, want 404", rec.Code)
 	}
+}
+
+func TestServeClosesConnectionsWhenShutdownTimesOut(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	r, err := newRouter(testConfig, slog.New(slog.DiscardHandler), stubs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.GET("/slow", func(c *gin.Context) {
+		close(started)
+		<-release
+	})
+	srv := &Server{
+		cfg:    Config{ShutdownTimeout: 50 * time.Millisecond},
+		logger: slog.New(slog.DiscardHandler),
+		http:   &http.Server{Handler: r},
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+	go func() {
+		resp, err := http.Get("http://" + ln.Addr().String() + "/slow")
+		if err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Serve = %v, want the shutdown deadline error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after the shutdown timeout")
+	}
+	close(release)
 }

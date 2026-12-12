@@ -41,11 +41,12 @@ func newServeCommand() *cobra.Command {
 
 // wiring collects what the wire_<module>.go functions build.
 type wiring struct {
-	cfg         Config
-	logger      *slog.Logger
+	cfg    Config
+	logger *slog.Logger
+	// db is the one database of the process, opened before the modules are wired and closed after
+	// the server and the workers have stopped.
+	db          *sqlite.DB
 	controllers server.Controllers
-	// db is the open database; the wire functions hand its pools to their repositories.
-	db *sqlite.DB
 	// metrics records the service's metrics; each service takes the small interface it needs.
 	metrics *metrics.Metrics
 	// readiness holds the /readyz checks; a module that depends on something external registers one.
@@ -71,7 +72,7 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	}
 	defer func() {
 		if err := db.Close(); err != nil {
-			logger.ErrorContext(ctx, "closing the database failed", "err", err)
+			logger.ErrorContext(ctx, "closing database", "err", err)
 		}
 	}()
 	readiness := &server.Readiness{}
@@ -79,7 +80,7 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		return errors.Join(db.Write.PingContext(ctx), db.Read.PingContext(ctx))
 	}})
 	w := &wiring{cfg: cfg, logger: logger, db: db, metrics: metrics.New(), readiness: readiness}
-	w.controllers.Health = server.Health{Readiness: readiness}
+	w.controllers.Health = server.Health{Readiness: readiness, Logger: logger}
 	for _, wire := range []func(*wiring) error{wireRules, wireAlerts, wireStream, wireMarketData, wireDaily, wireNews} {
 		if err := wire(w); err != nil {
 			return err
