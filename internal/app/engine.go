@@ -461,6 +461,8 @@ type shard struct {
 	free    chan *domain.FiringBatch // has room for all batches of the shard
 
 	warnRefused func() // warns once for all shards
+	outliers    uint64 // TimeOutliers as of the latest publish
+	warnOutlier limit
 
 	_         [cacheLine]byte
 	counters  shardCounters
@@ -484,6 +486,7 @@ func newShard(id int, s Settings, renderer domain.Renderer, firings chan<- *doma
 		ID: id, Shards: s.Shards, MaxSymbols: s.MaxSymbols, FiringCap: s.FiringCap, Renderer: renderer,
 		HistoryTicks: s.HistoryTicks, HistoryBudget: max(1, s.HistoryBudget/s.Shards), // 0 is no limit
 		MaxWildcardSlots: max(1, s.MaxWildcardSlots/s.Shards), // 0 is no limit
+		MaxTimeJump:      int64(s.MaxTimeJump),
 		DropStale:        s.DropStale, DropDuplicates: s.DropDuplicates,
 	}, sh, <-sh.free)
 	return sh
@@ -501,6 +504,13 @@ func (s *shard) publish() {
 	s.counters.publish(stats)
 	if stats.WildcardRefused > 0 {
 		s.warnRefused()
+	}
+	if stats.TimeOutliers > s.outliers {
+		s.outliers = stats.TimeOutliers
+		if s.warnOutlier.allow(time.Now().UnixNano(), 1, 10*time.Second) {
+			slog.Warn("ticks skipped: their time is more than MAX_TIME_JUMP in the future",
+				"total_of_shard", stats.TimeOutliers)
+		}
 	}
 }
 

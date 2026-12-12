@@ -106,6 +106,7 @@ type naive struct {
 	historyTicks   int
 	dropStale      bool
 	dropDuplicates bool
+	maxTimeJump    int64 // 0 = off
 	symbols        map[string]*naiveSymbol
 	seen           []string
 	wildcards      []string       // IDs of the live ones in the order they were added
@@ -339,6 +340,12 @@ func (e *naive) tick(name string, t domain.Tick) (fired []string) {
 			e.settle()
 		}
 	} else {
+		if jump := e.maxTimeJump; jump > 0 && t.TS > sym.now+jump && t.TS > t.Recv+jump {
+			if !foreign {
+				e.stats.TimeOutliers++
+			}
+			return nil
+		}
 		stale, duplicate := t.TS < sym.now, content(t) == content(sym.last)
 		if stale && !foreign {
 			e.stats.Stale++
@@ -474,9 +481,10 @@ func TestShardMatchesNaive(t *testing.T) {
 		historyTicks := rng.IntN(8)
 		dropStale, dropDuplicates := seed&1 != 0, seed&2 != 0
 		maxSlots := max(rng.IntN(20)-8, 0)
+		maxTimeJump := int64(max(rng.IntN(20)-8, 0))
 		shard := domain.NewShard(domain.ShardConfig{
 			ID: 3, Shards: 4, MaxSymbols: maxSymbols, MaxWildcardSlots: maxSlots, FiringCap: firingCap, HistoryTicks: historyTicks,
-			DropStale: dropStale, DropDuplicates: dropDuplicates, Renderer: plainText{},
+			DropStale: dropStale, DropDuplicates: dropDuplicates, MaxTimeJump: maxTimeJump, Renderer: plainText{},
 		}, rec, &domain.FiringBatch{})
 		want := &naive{
 			maxSymbols:     maxSymbols,
@@ -485,6 +493,7 @@ func TestShardMatchesNaive(t *testing.T) {
 			historyTicks:   historyTicks,
 			dropStale:      dropStale,
 			dropDuplicates: dropDuplicates,
+			maxTimeJump:    maxTimeJump,
 			symbols:        map[string]*naiveSymbol{},
 			rules:          map[string]*domain.Rule{},
 			slots:          map[[2]string]*naiveSlot{},
@@ -592,7 +601,10 @@ func TestShardMatchesNaive(t *testing.T) {
 					tick := domain.Tick{
 						TS:    clock - int64(rng.IntN(2)*rng.IntN(6)),
 						Price: float64(rng.IntN(11)-1) / 2,
-						Recv:  int64(1 + rng.IntN(1000)),
+						Recv:  clock - int64(rng.IntN(30)-10),
+					}
+					if rng.IntN(20) == 0 {
+						tick.TS += int64(rng.IntN(30))
 					}
 					if rng.IntN(10) < 6 {
 						tick.Flags = domain.FlagVolume

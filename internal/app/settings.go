@@ -60,6 +60,9 @@ type Settings struct {
 	Grace         time.Duration
 	WriteDeadline time.Duration // WRITE_DEADLINE=5s: after it a client that does not read counts as disconnected
 
+	// MAX_TIME_JUMP=24h, 0 = off: skip ticks whose time is further than this ahead of both
+	// the symbol's latest time and the clock of this machine: rule 3 in docs/semantics.md
+	MaxTimeJump time.Duration
 	// The policies of rule 2 in docs/semantics.md. /stats counts such ticks either way.
 	DropStale      bool // DROP_STALE=false: skip ticks older than the symbol's latest time
 	DropDuplicates bool // DROP_DUPLICATES=false: skip ticks that repeat the symbol's previous one
@@ -101,6 +104,7 @@ func LoadSettings() (Settings, error) {
 		Grace:         env.duration("GRACE", 30*time.Second),
 		WriteDeadline: env.duration("WRITE_DEADLINE", 5*time.Second),
 
+		MaxTimeJump:    env.durationOrZero("MAX_TIME_JUMP", 24*time.Hour),
 		DropStale:      env.boolean("DROP_STALE"),
 		DropDuplicates: env.boolean("DROP_DUPLICATES"),
 	}
@@ -155,6 +159,14 @@ func (e *environment) duration(name string, fallback time.Duration) time.Duratio
 	d, err := time.ParseDuration(e.text(name, fallback.String()))
 	if err != nil || d <= 0 {
 		e.fail(name, "must be a positive duration such as 1s or 1ms")
+	}
+	return d
+}
+
+func (e *environment) durationOrZero(name string, fallback time.Duration) time.Duration {
+	d, err := time.ParseDuration(e.text(name, fallback.String()))
+	if err != nil || d < 0 {
+		e.fail(name, "must be 0 or a positive duration such as 24h")
 	}
 	return d
 }

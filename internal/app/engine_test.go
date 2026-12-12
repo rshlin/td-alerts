@@ -189,6 +189,41 @@ func TestMalformedMessageIsCountedAndSkipped(t *testing.T) {
 	}
 }
 
+// A timestamp far in the future must not end the cooldowns of the symbol for good.
+func TestTimeOutlierIsCountedAndSkipped(t *testing.T) {
+	logged := captureLog(t)
+	log := firelog.New(firelog.Config{})
+	settings := testSettings()
+	settings.MaxTimeJump = 24 * time.Hour
+	rule := every("r", "AAPL", 100)
+	rule.Rearm, rule.Cooldown = domain.Cooldown, int64(10*time.Second)
+	e, shutdown := start(t, settings, log, rule)
+	future := int(time.Now().Add(25*time.Hour).Unix()) - 1592249566
+	ingest(t, e, strings.NewReader(strings.Join([]string{
+		price("AAPL", 0, 99),
+		price("AAPL", 15, 101),
+		price("AAPL", future, 99),
+		price("AAPL", future, 99),
+		price("AAPL", 30, 99),
+		price("AAPL", 60*60*48, 101), // a gap of two days up to a time long past
+	}, "\n")))
+	shutdown()
+	want := []oracle.Fire{
+		{RuleID: "r", Symbol: "AAPL", FireNo: 1, N: 15, Up: true},
+		{RuleID: "r", Symbol: "AAPL", FireNo: 2, N: 30},
+		{RuleID: "r", Symbol: "AAPL", FireNo: 3, N: 60 * 60 * 48, Up: true},
+	}
+	if got := fires(t, log); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if s := e.Stats(); s.TimeOutliers != 2 || s.Ticks != 6 {
+		t.Errorf("%d time outliers of %d ticks, want 2 of 6", s.TimeOutliers, s.Ticks)
+	}
+	if n := strings.Count(logged.String(), "MAX_TIME_JUMP"); n != 1 {
+		t.Errorf("%d warnings: %s", n, logged)
+	}
+}
+
 // heldLog does not append before release is closed, and then slowly.
 type heldLog struct {
 	*firelog.Log
