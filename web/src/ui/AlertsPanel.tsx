@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import type { DeskSnapshot } from '../desk/store';
@@ -7,6 +7,7 @@ import { plural } from '../domain/rule-text';
 import { zone } from '../domain/time';
 import type { Alert } from '../domain/types';
 import { AlertRow, Badge, LinkButton, ruleTitle } from './parts';
+import { refocus } from './row-focus';
 import type { Search } from './search';
 
 interface ItemProps {
@@ -67,9 +68,17 @@ interface AlertListProps {
 function AlertList({ desk, alerts, limit, onMore, onOpen }: AlertListProps) {
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const list = useRef<HTMLUListElement>(null);
+  const focused = useRef<HTMLElement>(null);
   const runs = bundles(alerts);
   const below = runs.slice(limit).flat();
   const belowNew = countNew(desk, below);
+
+  useLayoutEffect(() => {
+    const row = focused.current;
+    if (!row || row.isConnected) return;
+    focused.current = null;
+    refocus(row);
+  });
 
   function toggle(key: string) {
     const next = new Set(opened);
@@ -84,7 +93,16 @@ function AlertList({ desk, alerts, limit, onMore, onOpen }: AlertListProps) {
 
   return (
     <>
-      <ul className="td-list" ref={list}>
+      <ul
+        className="td-list"
+        ref={list}
+        onFocus={(e) => {
+          focused.current = e.target;
+        }}
+        onBlur={() => {
+          focused.current = null;
+        }}
+      >
         {runs.slice(0, limit).map((run) => {
           // why: the oldest alert stays the same while a bundle grows, and so do its row and focus
           const key = run.at(-1)?.alert_id ?? '';

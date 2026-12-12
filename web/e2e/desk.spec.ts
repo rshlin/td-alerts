@@ -98,6 +98,33 @@ test('a burst is one row, and a search filters both panels', async ({ page }) =>
   await expect(rules(page).getByRole('button')).toHaveCount(2);
 });
 
+test('focus follows an alert into its group', async ({ page }) => {
+  const started = Date.now() - 5000;
+  const arrive = (symbol: string, ...seconds: number[]) =>
+    engine.alerts.push(
+      ...seconds.map((second) => {
+        const at = new Date(started + second * 1000).toISOString();
+        return alertOf(`${symbol}-${second}`, 'r1', { symbol, detected_at: at });
+      }),
+    );
+  engine.rules = [ruleOf('r1')];
+  arrive('AAPL', 1, 2);
+  arrive('MSFT', 1, 2);
+  await openDesk(page, engine);
+  const apple = rows(page).filter({ hasText: 'AAPL' });
+  const microsoft = rows(page).filter({ hasText: 'MSFT' });
+  await apple.first().focus();
+  arrive('AAPL', 3, 4);
+  await expect(apple).toHaveCount(1);
+  await expect(apple).toBeFocused();
+
+  await microsoft.first().click();
+  arrive('MSFT', 3, 4);
+  await expect(microsoft).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(microsoft).toBeFocused();
+});
+
 test('an alert shows its values, and names and links from outside stay text', async ({ page }) => {
   const name = '<img src=x onerror="document.title=1">';
   engine.rules = [ruleOf('r1', { name })];

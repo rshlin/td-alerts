@@ -1,5 +1,7 @@
 import { useEffect, useEffectEvent, type RefObject } from 'react';
 
+import { idsOf } from './row-focus';
+
 const BEAT_MS = 500;
 const BEATS = 10;
 
@@ -13,7 +15,7 @@ function newOnShow(frame: HTMLElement): string[] {
       const middle = (box.top + box.bottom) / 2;
       return middle > top && middle < bottom;
     })
-    .flatMap((row) => JSON.parse(row.dataset.ids ?? '[]') as string[]);
+    .flatMap(idsOf);
 }
 
 /** An alert is seen after its row was on show, in a focused window, for 5 s. */

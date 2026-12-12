@@ -33,8 +33,13 @@ export function Enter({ onEnter }: { onEnter: (user: string) => void }) {
               required
               autoFocus
               aria-invalid={error ? true : undefined}
+              aria-describedby={error ? 'user-id-error' : undefined}
             />
-            {error && <span className="field-hint td-bad">{error}</span>}
+            {error && (
+              <span id="user-id-error" className="field-hint td-bad">
+                {error}
+              </span>
+            )}
           </label>
           <p className="td-dim">
             This is a name, not a password. Anyone who enters it sees and can change the same rules

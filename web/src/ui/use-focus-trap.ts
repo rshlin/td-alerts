@@ -1,5 +1,7 @@
 import { useEffect, useEffectEvent, type RefObject } from 'react';
 
+import { refocus } from './row-focus';
+
 const traps: object[] = [];
 
 const FOCUSABLE = 'button, input, select, a[href]';
@@ -47,7 +49,7 @@ export function useFocusTrap(
     return () => {
       document.removeEventListener('keydown', onKey);
       traps.splice(traps.indexOf(own), 1);
-      if (opener instanceof HTMLElement) opener.focus();
+      if (opener instanceof HTMLElement) refocus(opener);
     };
   }, [ref, active]);
 }
