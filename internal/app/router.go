@@ -94,7 +94,8 @@ func merge(acks []domain.Ack) []domain.RuleAck {
 	var merged []domain.RuleAck
 	// The wildcard rules of a command name the same symbols and share this map.
 	symbolN := map[string]uint64{}
-	for i, ack := range acks {
+	wildcards := map[string]bool{} // already in merged: every shard answers for them
+	for _, ack := range acks {
 		copied := false
 		for _, r := range ack.Rules {
 			if r.SymbolN == nil {
@@ -105,7 +106,8 @@ func merge(acks []domain.Ack) []domain.RuleAck {
 				maps.Copy(symbolN, r.SymbolN)
 				copied = true
 			}
-			if i == 0 { // every shard answers for every wildcard rule
+			if !wildcards[r.RuleID] {
+				wildcards[r.RuleID] = true
 				r.SymbolN = symbolN
 				merged = append(merged, r)
 			}

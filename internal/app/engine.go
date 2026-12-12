@@ -27,15 +27,10 @@ const (
 // ErrStopped is returned by calls that the engine's shutdown has overtaken.
 var ErrStopped = errors.New("the engine has stopped")
 
-// Journal is what the engine needs from the firing log.
-type Journal interface {
-	ports.Journal
-	Head() uint64
-	Violations() uint64
-}
+var errRefused = errors.New("refused by a shard")
 
 type Deps struct {
-	Journal    Journal
+	Journal    ports.Journal
 	Store      ports.RuleStore // only read, when Run starts
 	NewDecoder func() ports.Decoder
 	Renderer   domain.Renderer
@@ -43,7 +38,7 @@ type Deps struct {
 
 type Engine struct {
 	settings   Settings
-	journal    Journal
+	journal    ports.Journal
 	store      ports.RuleStore
 	newDecoder func() ports.Decoder
 	shards     []*shard
@@ -169,8 +164,8 @@ func (e *Engine) CreateRules(ctx context.Context, rules []*domain.Rule) ([]domai
 }
 
 func (e *Engine) create(ctx context.Context, rules []*domain.Rule) ([]domain.RuleAck, error) {
-	// These checks, with the one on the symbol below, cover all reasons a shard has
-	// to refuse an add: otherwise one shard could apply a command and another not.
+	// These checks, with the one on the symbol below, cover the known reasons for a
+	// shard to refuse an add. Undoing one is worse: it also removes updated rules.
 	ids := make(map[string]bool, len(rules))
 	for _, r := range rules {
 		if ids[r.ID] {
@@ -210,7 +205,46 @@ func (e *Engine) create(ctx context.Context, rules []*domain.Rule) ([]domain.Rul
 	if err != nil {
 		return nil, err
 	}
-	return e.wait(ctx, replies)
+	acks, err := e.wait(ctx, replies)
+	if errors.Is(err, errRefused) {
+		return nil, errors.Join(err, e.undo(ctx, rules))
+	}
+	return acks, err
+}
+
+// undo removes rules, which some shards have applied and others not.
+func (e *Engine) undo(ctx context.Context, rules []*domain.Rule) error {
+	symbols := make(map[string]string, len(rules))
+	for _, r := range rules {
+		symbols[r.ID] = r.Symbol
+	}
+	e.mu.Lock()
+	replies, err := e.deleteLocked(symbols)
+	e.mu.Unlock()
+	if err == nil {
+		_, err = e.wait(ctx, replies)
+	}
+	return err
+}
+
+// deleteLocked deletes rules, given as ID -> symbol. The caller holds e.mu.
+func (e *Engine) deleteLocked(symbols map[string]string) (replies, error) {
+	cmds := make([]*domain.Command, len(e.shards))
+	for id, symbol := range symbols {
+		for i, to := shardsOf(symbol, len(cmds)); i < to; i++ {
+			if cmds[i] == nil {
+				cmds[i] = &domain.Command{Kind: domain.CmdDelete}
+			}
+			cmds[i].RuleIDs = append(cmds[i].RuleIDs, id)
+		}
+	}
+	r, err := e.dispatchLocked(cmds)
+	if err == nil {
+		for id := range symbols {
+			delete(e.rules, id)
+		}
+	}
+	return r, err
 }
 
 // DeleteRule returns ports.ErrRuleNotFound if owner has no rule with the ID. If ctx
@@ -231,14 +265,7 @@ func (e *Engine) deleteRule(ctx context.Context, owner, id string) (domain.RuleA
 		e.mu.Unlock()
 		return domain.RuleAck{}, ports.ErrRuleNotFound
 	}
-	cmds := make([]*domain.Command, len(e.shards))
-	for i, to := shardsOf(live.symbol, len(cmds)); i < to; i++ {
-		cmds[i] = &domain.Command{Kind: domain.CmdDelete, RuleIDs: []string{id}}
-	}
-	replies, err := e.dispatchLocked(cmds)
-	if err == nil {
-		delete(e.rules, id)
-	}
+	replies, err := e.deleteLocked(map[string]string{id: live.symbol})
 	e.mu.Unlock()
 	if err != nil {
 		return domain.RuleAck{}, err
@@ -246,6 +273,9 @@ func (e *Engine) deleteRule(ctx context.Context, owner, id string) (domain.RuleA
 	acks, err := e.wait(ctx, replies)
 	if err != nil {
 		return domain.RuleAck{}, err
+	}
+	if len(acks) == 0 { // refused after the caller of CreateRules had given up
+		return domain.RuleAck{}, ports.ErrRuleNotFound
 	}
 	return acks[0], nil
 }
@@ -292,7 +322,7 @@ func (e *Engine) wait(ctx context.Context, r replies) ([]domain.RuleAck, error) 
 		select {
 		case ack := <-r.acks:
 			if ack.Err != nil {
-				return nil, fmt.Errorf("shard %d: %w", ack.Shard, ack.Err)
+				return nil, fmt.Errorf("%w: shard %d: %w", errRefused, ack.Shard, ack.Err)
 			}
 			acks = append(acks, ack)
 		case <-ctx.Done():
