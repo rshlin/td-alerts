@@ -7,8 +7,9 @@
 //     n are optional, and null means absent. Any other key is ignored;
 //   - price, bid, ask, day_volume and timestamp may be JSON strings holding a JSON
 //     number; n is a plain unsigned 64-bit integer;
-//   - a timestamp above 1e11 is in milliseconds, otherwise in seconds. Fractions
-//     are rounded to the nearest nanosecond, halves away from zero;
+//   - a timestamp is in seconds, above 1e11 in milliseconds, above 1e14 in microseconds
+//     and above 1e17 in nanoseconds. Fractions are rounded to the nearest nanosecond,
+//     halves away from zero. It may also be a string that ParseTime accepts;
 //   - keys are case-sensitive, and the last of several equal keys wins.
 //
 // Anything else is an error: invalid JSON anywhere in the message, a value of the

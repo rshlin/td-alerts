@@ -243,7 +243,7 @@ func (a *api) create(ctx context.Context, rules ...*benchRule) error {
 		return err
 	}
 	var reply struct{ Rules []ack }
-	if err := a.call(ctx, http.MethodPost, "/rules", body, &reply); err != nil {
+	if err := a.call(ctx, http.MethodPost, "/rules?symbol_n=1", body, &reply); err != nil {
 		return err
 	}
 	if len(reply.Rules) != len(rules) {
@@ -265,7 +265,7 @@ func (a *api) delete(ctx context.Context, r *benchRule) error {
 		return context.Cause(ctx)
 	}
 	var reply struct{ Rules []ack }
-	if err := a.call(ctx, http.MethodDelete, "/rules/"+r.ID+"?owner="+r.Owner, nil, &reply); err != nil {
+	if err := a.call(ctx, http.MethodDelete, "/rules/"+r.ID+"?symbol_n=1&owner="+r.Owner, nil, &reply); err != nil {
 		return err
 	}
 	if len(reply.Rules) != 1 || reply.Rules[0].ID != r.ID {

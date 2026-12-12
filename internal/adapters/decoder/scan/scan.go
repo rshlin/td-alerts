@@ -14,12 +14,12 @@ import (
 )
 
 // Errors are fixed values, so that returning one does not allocate. Only a number that
-// strconv finds out of range allocates, inside strconv.
+// strconv finds out of range and a text that is no time allocate, inside strconv and time.
 var (
 	errSyntax = errors.New("scan: invalid JSON or not an object")
 	errEvent  = errors.New("scan: event is not a string")
 	errSymbol = errors.New("scan: symbol or exchange is missing, not a string, empty or too long")
-	errTime   = errors.New("scan: timestamp is missing, not a number or out of range")
+	errTime   = errors.New("scan: timestamp is missing, not a time or out of range")
 	errNumber = errors.New("scan: price is missing, or a number is malformed or out of range")
 )
 
@@ -384,7 +384,14 @@ func (d *scanDecoder) interpret(dst *domain.Batch, fields *[keyCount][]byte) err
 	var end int
 	raw := d.unquote(fields[keyTimestamp])
 	if t.TS, end = parseNanos(raw, 0); end != len(raw) {
-		return errTime
+		isText := len(raw) > 0 && fields[keyTimestamp][0] == '"'
+		if !isText {
+			return errTime
+		}
+		var ok bool
+		if t.TS, ok = decoder.ParseTime(view(raw)); !ok {
+			return errTime
+		}
 	}
 	for _, f := range [...]struct {
 		key  int

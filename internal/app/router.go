@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"maps"
 
 	"td-alerts/internal/domain"
@@ -112,27 +113,46 @@ func (r *router) send(shard int, inline bool) {
 
 // merge combines the acks of the shards into one per rule.
 func merge(acks []domain.Ack) []domain.RuleAck {
+	type wildcard struct {
+		shards []map[string]uint64
+		sizes  []byte // which shards and how many symbols on each
+	}
 	var merged []domain.RuleAck
-	// The wildcard rules of a command name the same symbols and share this map.
-	symbolN := map[string]uint64{}
-	wildcards := map[string]bool{} // already in merged: every shard answers for them
+	wildcards := map[string]*wildcard{} // by rule ID: every shard answers for them
 	for _, ack := range acks {
-		copied := false
 		for _, r := range ack.Rules {
-			if r.SymbolN == nil {
-				merged = append(merged, r)
-				continue
+			if r.SymbolN != nil {
+				w, known := wildcards[r.RuleID]
+				if !known {
+					w = &wildcard{}
+					wildcards[r.RuleID] = w
+				}
+				w.shards = append(w.shards, r.SymbolN)
+				w.sizes = fmt.Appendf(w.sizes, "%d:%d ", ack.Shard, len(r.SymbolN))
+				if known {
+					continue
+				}
 			}
-			if !copied {
-				maps.Copy(symbolN, r.SymbolN)
-				copied = true
-			}
-			if !wildcards[r.RuleID] {
-				wildcards[r.RuleID] = true
-				r.SymbolN = symbolN
-				merged = append(merged, r)
-			}
+			merged = append(merged, r)
 		}
+	}
+	// The wildcard rules of a shard evaluate its first symbols, so those with equal sizes
+	// name the same symbols and share a map.
+	shared := map[string]map[string]uint64{}
+	for i := range merged {
+		w := wildcards[merged[i].RuleID]
+		if w == nil {
+			continue
+		}
+		all := shared[string(w.sizes)]
+		if all == nil {
+			all = map[string]uint64{}
+			for _, symbolN := range w.shards {
+				maps.Copy(all, symbolN)
+			}
+			shared[string(w.sizes)] = all
+		}
+		merged[i].SymbolN = all
 	}
 	return merged
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"time"
 )
 
 // Mode says which side changes fire a rule.
@@ -82,12 +83,21 @@ func (r *Rule) AllSeries() iter.Seq[SeriesSpec] {
 	}
 }
 
+// Limits is what Validate checks the lengths of a rule against.
+type Limits struct {
+	// TSResolution is the step of the feed's timestamps in ns: a shorter window or
+	// cooldown cannot be observed.
+	TSResolution int64
+	// A series keeps up to N ticks or those of its Window, on each of its symbols.
+	MaxSeriesN int   // 0 = no limit
+	MaxWindow  int64 // ns, 0 = no limit
+}
+
 // Validate checks the owner, the symbols and the numeric fields. It does not check
 // that Mode, Rearm, PairSpec.Op, SeriesSpec.Kind and SeriesSpec.Base are declared
-// constants. The error starts with the name of the offending field. tsResolution is the
-// step of the feed's timestamps in ns: a shorter window or cooldown cannot be observed.
-func (r *Rule) Validate(tsResolution int64) error {
-	shortest := max(tsResolution, 1)
+// constants. The error starts with the name of the offending field.
+func (r *Rule) Validate(limits Limits) error {
+	shortest := max(limits.TSResolution, 1)
 	switch {
 	case r.Owner == "":
 		return errors.New("owner: must not be empty")
@@ -98,7 +108,7 @@ func (r *Rule) Validate(tsResolution int64) error {
 	case r.Rearm == Cooldown && r.Cooldown < shortest:
 		return fmt.Errorf("cooldown: must be at least %d ns, the timestamp resolution", shortest)
 	}
-	if err := r.Series.validate("series", shortest); err != nil {
+	if err := r.Series.validate("series", &limits); err != nil {
 		return err
 	}
 	if r.Pair != nil {
@@ -110,7 +120,7 @@ func (r *Rule) Validate(tsResolution int64) error {
 		case r.Pair.OtherSymbol == anySymbol:
 			return errors.New("pair.symbol: a pair needs one symbol, not a wildcard")
 		}
-		if err := r.Pair.Other.validate("pair.series", shortest); err != nil {
+		if err := r.Pair.Other.validate("pair.series", &limits); err != nil {
 			return err
 		}
 	}
@@ -122,22 +132,28 @@ func (r *Rule) Validate(tsResolution int64) error {
 		if math.IsNaN(c.Level) || math.IsInf(c.Level, 0) {
 			return fmt.Errorf("all[%d].level: must be finite", i)
 		}
-		if err := c.Series.validate(fmt.Sprintf("all[%d].series", i), shortest); err != nil {
+		if err := c.Series.validate(fmt.Sprintf("all[%d].series", i), &limits); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *SeriesSpec) validate(field string, shortest int64) error {
+func (s *SeriesSpec) validate(field string, limits *Limits) error {
 	switch s.Kind {
 	case KindSMA, KindEMA:
 		if s.N <= 0 {
 			return fmt.Errorf("%s.n: must be positive", field)
 		}
+		if limits.MaxSeriesN > 0 && int(s.N) > limits.MaxSeriesN {
+			return fmt.Errorf("%s.n: must be at most %d (MAX_SERIES_N)", field, limits.MaxSeriesN)
+		}
 	case KindPctChange, KindVolumeSum:
-		if s.Window < shortest {
+		if shortest := max(limits.TSResolution, 1); s.Window < shortest {
 			return fmt.Errorf("%s.window: must be at least %d ns, the timestamp resolution", field, shortest)
+		}
+		if limits.MaxWindow > 0 && s.Window > limits.MaxWindow {
+			return fmt.Errorf("%s.window: must be at most %v (MAX_WINDOW)", field, time.Duration(limits.MaxWindow))
 		}
 	}
 	return nil

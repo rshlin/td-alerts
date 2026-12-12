@@ -102,11 +102,15 @@ func (r *recorder) Emit(b *domain.FiringBatch) *domain.FiringBatch {
 // or a command, returns its firings in any order.
 type naive struct {
 	maxSymbols     int
+	maxSlots       int // of wildcard rules, 0 = no limit
 	historyTicks   int
 	dropStale      bool
 	dropDuplicates bool
+	maxTimeJump    int64 // 0 = off
 	symbols        map[string]*naiveSymbol
 	seen           []string
+	wildcards      []string       // IDs of the live ones in the order they were added
+	reach          map[string]int // by ID: how many of seen, from the first on, they evaluate
 	rules          map[string]*domain.Rule
 	slots          map[[2]string]*naiveSlot // by rule and symbol
 	pairs          map[naivePairKey]*naivePair
@@ -164,9 +168,24 @@ func (e *naive) symbol(name string) *naiveSymbol {
 // evaluated lists the symbols on which r has a slot.
 func (e *naive) evaluated(r *domain.Rule) []string {
 	if r.Symbol == "*" {
-		return e.seen[:min(len(e.seen), e.maxSymbols)]
+		return e.seen[:e.reach[r.ID]]
 	}
 	return []string{r.Symbol}
+}
+
+// extend gives the wildcard rule slots on the symbols it has none on, while there are any.
+func (e *naive) extend(id string) {
+	used := 0
+	for _, n := range e.reach {
+		used += n
+	}
+	for want := min(len(e.seen), e.maxSymbols); e.reach[id] < want; e.reach[id]++ {
+		if e.maxSlots > 0 && used >= e.maxSlots {
+			e.stats.WildcardRefused += uint64(want - e.reach[id])
+			return
+		}
+		used++
+	}
 }
 
 // running returns the series of the symbol and starts it if need be.
@@ -308,9 +327,25 @@ func (e *naive) tick(name string, t domain.Tick) (fired []string) {
 		sym.ticked, sym.foreign, sym.now = true, foreign, t.TS
 		if !foreign {
 			e.seen = append(e.seen, name)
+			for _, id := range e.wildcards {
+				if len(e.seen) > e.maxSymbols {
+					break
+				}
+				if e.reach[id] == len(e.seen)-1 {
+					e.extend(id)
+				} else { // it was refused an earlier one
+					e.stats.WildcardRefused++
+				}
+			}
 			e.settle()
 		}
 	} else {
+		if jump := e.maxTimeJump; jump > 0 && t.TS > sym.now+jump && t.TS > t.Recv+jump {
+			if !foreign {
+				e.stats.TimeOutliers++
+			}
+			return nil
+		}
 		stale, duplicate := t.TS < sym.now, content(t) == content(sym.last)
 		if stale && !foreign {
 			e.stats.Stale++
@@ -349,7 +384,7 @@ func (e *naive) tick(name string, t domain.Tick) (fired []string) {
 				fired = append(fired, e.step(r, r.Symbol, name, t.Recv)...)
 			}
 		case !slices.Contains(e.evaluated(r), name):
-			overflow = overflow || r.Symbol == "*" && !foreign
+			overflow = overflow || r.Symbol == "*" && !foreign && slices.Index(e.seen, name) >= e.maxSymbols
 		case gave[r.Series]:
 			fired = append(fired, e.step(r, name, name, t.Recv)...)
 		}
@@ -365,7 +400,7 @@ func (e *naive) ack(r *domain.Rule) domain.RuleAck {
 	if r.Symbol != "*" {
 		a.N = e.symbol(r.Symbol).last.N
 		if r.Pair != nil {
-			a.OtherN = e.symbol(r.Pair.OtherSymbol).last.N
+			a.OtherN, a.HasOther = e.symbol(r.Pair.OtherSymbol).last.N, true
 		}
 		return a
 	}
@@ -378,6 +413,12 @@ func (e *naive) ack(r *domain.Rule) domain.RuleAck {
 
 func (e *naive) add(rules []*domain.Rule) (acks []domain.RuleAck, fired []string) {
 	for _, r := range rules {
+		if r.Symbol == "*" {
+			if e.rules[r.ID] == nil {
+				e.wildcards = append(e.wildcards, r.ID)
+			}
+			e.extend(r.ID)
+		}
 		e.rules[r.ID] = r
 	}
 	e.settle()
@@ -405,6 +446,8 @@ func (e *naive) remove(ids []string) (acks []domain.RuleAck) {
 		if r := e.rules[id]; r != nil {
 			acks = append(acks, e.ack(r))
 			delete(e.rules, id)
+			delete(e.reach, id)
+			e.wildcards = slices.DeleteFunc(e.wildcards, func(w string) bool { return w == id })
 		}
 	}
 	e.settle()
@@ -437,15 +480,20 @@ func TestShardMatchesNaive(t *testing.T) {
 		rec := &recorder{t: t, cap: firingCap, slots: map[uint32]string{}}
 		historyTicks := rng.IntN(8)
 		dropStale, dropDuplicates := seed&1 != 0, seed&2 != 0
+		maxSlots := max(rng.IntN(20)-8, 0)
+		maxTimeJump := int64(max(rng.IntN(20)-8, 0))
 		shard := domain.NewShard(domain.ShardConfig{
-			ID: 3, Shards: 4, MaxSymbols: maxSymbols, FiringCap: firingCap, HistoryTicks: historyTicks,
-			DropStale: dropStale, DropDuplicates: dropDuplicates, Renderer: plainText{},
+			ID: 3, Shards: 4, MaxSymbols: maxSymbols, MaxWildcardSlots: maxSlots, FiringCap: firingCap, HistoryTicks: historyTicks,
+			DropStale: dropStale, DropDuplicates: dropDuplicates, MaxTimeJump: maxTimeJump, Renderer: plainText{},
 		}, rec, &domain.FiringBatch{})
 		want := &naive{
 			maxSymbols:     maxSymbols,
+			maxSlots:       maxSlots,
+			reach:          map[string]int{},
 			historyTicks:   historyTicks,
 			dropStale:      dropStale,
 			dropDuplicates: dropDuplicates,
+			maxTimeJump:    maxTimeJump,
 			symbols:        map[string]*naiveSymbol{},
 			rules:          map[string]*domain.Rule{},
 			slots:          map[[2]string]*naiveSlot{},
@@ -553,7 +601,10 @@ func TestShardMatchesNaive(t *testing.T) {
 					tick := domain.Tick{
 						TS:    clock - int64(rng.IntN(2)*rng.IntN(6)),
 						Price: float64(rng.IntN(11)-1) / 2,
-						Recv:  int64(1 + rng.IntN(1000)),
+						Recv:  clock - int64(rng.IntN(30)-10),
+					}
+					if rng.IntN(20) == 0 {
+						tick.TS += int64(rng.IntN(30))
 					}
 					if rng.IntN(10) < 6 {
 						tick.Flags = domain.FlagVolume

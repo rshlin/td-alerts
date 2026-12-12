@@ -147,7 +147,7 @@ func (k *keyedChanges) do(key, body digest, create func() (r reply, created bool
 
 // create reports whether the rules are live. If not, they are not stored either, unless
 // the store fails to remove them.
-func (a *api) create(ctx context.Context, rules []*domain.Rule) (r reply, created bool) {
+func (a *api) create(ctx context.Context, rules []*domain.Rule, withSymbolN bool) (r reply, created bool) {
 	// Rules stored earlier could be loaded by the starting engine and then added again.
 	if err := a.Rules.Ready(ctx); err != nil {
 		return errorReply(err), false
@@ -186,7 +186,7 @@ func (a *api) create(ctx context.Context, rules []*domain.Rule) (r reply, create
 		if ack == nil {
 			return errorReply(fmt.Errorf("rule %d: no ack for %s", i, rule.ID)), true
 		}
-		encoded[i] = encodeAck(ack)
+		encoded[i] = encodeAck(ack, withSymbolN)
 	}
 	return newReply(http.StatusOK, map[string]any{"rules": encoded}), true
 }
@@ -219,7 +219,7 @@ func (a *api) deletion(key ruleKey) *change {
 }
 
 // startDelete returns the running deletion of the rule or starts one.
-func (a *api) startDelete(ctx context.Context, key ruleKey) (c *change, started bool) {
+func (a *api) startDelete(ctx context.Context, key ruleKey, withSymbolN bool) (c *change, started bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if c := a.deleting[key]; c != nil {
@@ -230,7 +230,7 @@ func (a *api) startDelete(ctx context.Context, key ruleKey) (c *change, started 
 	_, creating := a.creating[key]
 	go func() {
 		defer a.release()
-		r := a.delete(ctx, key, creating)
+		r := a.delete(ctx, key, creating, withSymbolN)
 		a.mu.Lock()
 		delete(a.deleting, key)
 		a.mu.Unlock()
@@ -244,7 +244,7 @@ func (a *api) startDelete(ctx context.Context, key ruleKey) (c *change, started 
 // retry finds it in deleting or in the store, and 404 means that it cannot fire any more.
 // creating tells whether the rule was being created when the deletion began: the engine
 // may then not know it yet, and must not add it after it has left the store.
-func (a *api) delete(ctx context.Context, key ruleKey, creating bool) reply {
+func (a *api) delete(ctx context.Context, key ruleKey, creating, withSymbolN bool) reply {
 	ack, err := a.Rules.DeleteRule(ctx, key.owner, key.id)
 	if errors.Is(err, ports.ErrRuleNotFound) {
 		if creating {
@@ -261,5 +261,5 @@ func (a *api) delete(ctx context.Context, key ruleKey, creating bool) reply {
 	if err != nil {
 		return errorReply(err)
 	}
-	return newReply(http.StatusOK, map[string]any{"rules": []ackJSON{encodeAck(&ack)}})
+	return newReply(http.StatusOK, map[string]any{"rules": []ackJSON{encodeAck(&ack, withSymbolN)}})
 }

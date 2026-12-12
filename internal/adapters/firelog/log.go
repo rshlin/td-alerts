@@ -4,7 +4,7 @@
 package firelog
 
 import (
-	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -24,7 +24,7 @@ const (
 )
 
 // ErrClosed is returned by the cursors of a closed Log.
-var ErrClosed = errors.New("firelog: closed")
+var ErrClosed = fmt.Errorf("firelog: %w", ports.ErrClosed)
 
 // Config sizes a Log. The zero value of a field stands for its default.
 type Config struct {
@@ -138,10 +138,6 @@ func New(cfg Config) *Log {
 
 // Head returns the seq of the latest firing, 0 if there was none.
 func (l *Log) Head() uint64 { return l.head.Load() }
-
-// Violations counts firings whose FireNo did not follow the previous one of
-// their slot. They are delivered all the same.
-func (l *Log) Violations() uint64 { return l.violations.Load() }
 
 // Stats implements ports.Journal.
 func (l *Log) Stats() ports.JournalStats {

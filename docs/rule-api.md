@@ -3,7 +3,15 @@
 What a client of `POST /rules` and `DELETE /rules/{id}?owner=X` can rely on. Which
 firings a rule produces is defined in [semantics.md](semantics.md).
 
-- **200** means that the change is stored and in effect on every shard.
+- **200** means that the change is stored and in effect on every shard. `rules` has one
+  ack per rule, in the order of the request, with the tick from which on the change is in
+  effect: [semantics.md](semantics.md), rules 11, 18 and 30. For a rule on `*` the ack
+  has the number of `symbols` that the rule evaluates so far. With `?symbol_n=1` it also
+  has `symbol_n`, the `n` of each of them: this can be many megabytes.
+- **400** means that the request is wrong and nothing was changed. It names the rule and
+  the field. `n` of a series may be at most `MAX_SERIES_N` (100000) and `window_ms` at
+  most `MAX_WINDOW` (168h), also in `pair` and `all`, because a series keeps that many
+  ticks in memory. Rules that are already stored are not checked again at a start.
 - **503 with `Retry-After: 1`** means that the change is not confirmed. Either the reply
   says that it is still pending, and then it takes effect later, or nothing was changed.
   This happens when there is no confirmation within `ACK_TIMEOUT` (5 s), when
@@ -19,9 +27,10 @@ firings a rule produces is defined in [semantics.md](semantics.md).
 ## Idempotency-Key
 
 A POST with the key of an earlier one gets the original reply, byte for byte, and
-creates nothing. With a different body, compared byte by byte, it gets 409. Keys belong
-to the owner, in a batch to that of its first rule. A request that created nothing is
-not remembered. A repeat can create a second rule in these cases:
+creates nothing; `symbol_n` in the query of the repeat does not change the reply. With a
+different body, compared byte by byte, it gets 409. Keys belong to the owner, in a batch
+to that of its first rule. A request that created nothing is not remembered. A repeat can
+create a second rule in these cases:
 
 - after a restart: keys are kept in memory only;
 - after the key was dropped: the latest 100,000 requests with at most 64 MiB of replies

@@ -9,6 +9,7 @@ usage() {
 usage:
   rules.sh add OWNER SYMBOL MODE LEVEL [REARM] [COOLDOWN_MS]   rule on the last price, REARM defaults to every
   rules.sh post < rules.json                                   one rule or an array, any series
+  rules.sh demo [OWNER]                                        two rules that soon fire on any moving feed
   rules.sh list [OWNER]
   rules.sh delete OWNER ID
 EOF
@@ -28,6 +29,15 @@ case ${1:-} in
   post)
     [[ $# -eq 1 ]] || usage
     post
+    ;;
+  demo)
+    [[ $# -le 2 ]] || usage
+    post <<EOF
+[{"owner":"${2:-demo}","symbol":"*","series":{"kind":"pct_change","window_ms":60000,"base":"first"},
+  "mode":"crosses","level":0,"rearm":"cooldown","cooldown_ms":1000},
+ {"owner":"${2:-demo}","symbol":"*","series":{"kind":"pct_change","window_ms":60000,"base":"min"},
+  "mode":"is_above","level":0.5,"rearm":"every"}]
+EOF
     ;;
   list)
     [[ $# -le 2 ]] || usage

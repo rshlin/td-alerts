@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,8 +95,13 @@ func NewEngine(s Settings, d Deps) *Engine {
 	e.feed.init(&s)
 	close(e.dispatched)
 	e.stopped, e.stop = context.WithCancel(context.Background())
+	warnRefused := sync.OnceFunc(func() {
+		slog.Warn("wildcard rules do not evaluate all symbols: MAX_WILDCARD_SLOTS is reached", "limit", s.MaxWildcardSlots)
+	})
 	for i := range s.Shards {
-		e.shards = append(e.shards, newShard(i, s, d.Renderer, e.sequencer))
+		sh := newShard(i, s, d.Renderer, e.sequencer)
+		sh.warnRefused = warnRefused
+		e.shards = append(e.shards, sh)
 	}
 	return e
 }
@@ -456,6 +462,10 @@ type shard struct {
 	free        chan *domain.FiringBatch // has room for all batches of the shard
 	inlineLimit int
 
+	warnRefused func() // warns once for all shards
+	outliers    uint64 // TimeOutliers as of the latest publish
+	warnOutlier limit
+
 	_         [cacheLine]byte
 	counters  shardCounters
 	feedDelay HDR
@@ -478,7 +488,9 @@ func newShard(id int, s Settings, renderer domain.Renderer, sequencer *workQueue
 	sh.core = domain.NewShard(domain.ShardConfig{
 		ID: id, Shards: s.Shards, MaxSymbols: s.MaxSymbols, FiringCap: s.FiringCap, Renderer: renderer,
 		HistoryTicks: s.HistoryTicks, HistoryBudget: max(1, s.HistoryBudget/s.Shards), // 0 is no limit
-		DropStale: s.DropStale, DropDuplicates: s.DropDuplicates,
+		MaxWildcardSlots: max(1, s.MaxWildcardSlots/s.Shards), // 0 is no limit
+		MaxTimeJump:      int64(s.MaxTimeJump),
+		DropStale:        s.DropStale, DropDuplicates: s.DropDuplicates,
 	}, sh, <-sh.free)
 	return sh
 }
@@ -489,11 +501,27 @@ func (s *shard) Emit(full *domain.FiringBatch) (empty *domain.FiringBatch) {
 	return <-s.free
 }
 
+// publish makes the counters of core visible.
+func (s *shard) publish() {
+	stats := s.core.Stats()
+	s.counters.publish(stats)
+	if stats.WildcardRefused > 0 {
+		s.warnRefused()
+	}
+	if stats.TimeOutliers > s.outliers {
+		s.outliers = stats.TimeOutliers
+		if s.warnOutlier.allow(time.Now().UnixNano(), 1, 10*time.Second) {
+			slog.Warn("ticks skipped: their time is more than MAX_TIME_JUMP in the future",
+				"total_of_shard", stats.TimeOutliers)
+		}
+	}
+}
+
 func (s *shard) process(m message) {
 	if m.cmd != nil {
 		ack := s.core.Exec(*m.cmd)
 		s.core.Flush()
-		s.counters.publish(s.core.Stats())
+		s.publish()
 		m.cmd.Reply <- ack
 		return
 	}
@@ -505,5 +533,5 @@ func (s *shard) process(m message) {
 		}
 	}
 	m.pool.Put(m.batch)
-	s.counters.publish(s.core.Stats())
+	s.publish()
 }

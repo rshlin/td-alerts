@@ -143,6 +143,11 @@ func (o object) float(key string) (float64, error) {
 }
 
 func (o object) nanos(key string) (int64, error) {
+	if text, err := o.text(key); err == nil {
+		if ns, ok := decoder.ParseTime(text); ok {
+			return ns, nil
+		}
+	}
 	approx, err := o.float(key)
 	if err != nil {
 		return 0, err
@@ -160,8 +165,10 @@ func (o object) nanos(key string) (int64, error) {
 		return 0, fmt.Errorf("%s: not a number", key)
 	}
 	unit := int64(1e9)
-	if v.Cmp(big.NewRat(1e11, 1)) > 0 {
-		unit = 1e6
+	for _, limit := range []int64{decoder.MaxSeconds, decoder.MaxMillis, decoder.MaxMicros} {
+		if v.Cmp(big.NewRat(limit, 1)) > 0 {
+			unit /= 1000
+		}
 	}
 	v.Mul(v, big.NewRat(unit, 1))
 

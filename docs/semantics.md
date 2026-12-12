@@ -44,6 +44,22 @@ independently. In the examples `L` is the rule's level, and the mode is
    given every tick, replayed ones included, with `TS` already set to `now`. The
    payload of a firing keeps the raw `TS`.
    *Example: timestamps 10, 8, 11 s give `now` = 10, 10, 11 s.*
+
+   One timestamp far in the future would hold the clock there: cooldowns would not end and
+   windows would never move on. So a tick is skipped as a **time outlier** if its `TS` is
+   more than `MAX_TIME_JUMP` (24 h, 0 = off) ahead of both the symbol clock and the time at
+   which it was received. It counts as never having arrived, like a dropped tick in rule 2,
+   except that `time_outliers` counts it and no other counter but `ticks`. A symbol that was
+   silent for days is not affected, nor is a feed with a time of its own, if the ticks of
+   each symbol are closer together than `MAX_TIME_JUMP`. If such a feed jumps further into
+   the future for good, its ticks are skipped until the wall clock has caught up: set
+   `MAX_TIME_JUMP=0` for it.
+
+   The first tick of a symbol cannot be judged, because it has no clock to compare with: it
+   is always taken. In a pair rule (rule 30) that is also the first tick of the other symbol
+   that its shard gets.
+   *Example: with timestamps of today, then one of next year, then of today again, the
+   second tick changes nothing.*
 4. **A rule sees the values of its series**, computed by the code in
    `internal/domain`, which the oracle shares. A tick for which the series has no
    value does not exist for the slot: no side, no firing, no baseline. It does
@@ -54,8 +70,11 @@ independently. In the examples `L` is the rule's level, and the mode is
    `volume_sum` adds up the increases of `day_volume` over a reference, the last
    value accepted. A value below half of the reference starts a new day: it counts
    in full and becomes the reference. A smaller drop is a late tick: it adds nothing
-   and the reference stays.
-   *Example: `day_volume` 1000, 1200, 1150, 1250, 30 adds 0, 200, 0, 50, 30.*
+   and the reference stays. A late tick of the previous day that comes after the reset
+   cannot be told from trading: its increase counts as volume, and the next tick of the
+   new day then usually looks like another reset and counts in full again.
+   *Example: `day_volume` 1000, 1200, 1150, 1250, 30 adds 0, 200, 0, 50, 30. If a late
+   1260 and then 40 follow, they add 1230 and 40.*
 
 ## Crossing
 
@@ -132,7 +151,18 @@ independently. In the examples `L` is the rule's level, and the mode is
     value as the baseline. Each shard creates wildcard slots only for the first
     symbols it sees, up to a configured number. Later symbols are not evaluated by
     wildcard rules: each of their ticks is counted in `wildcard_overflow` while a
-    wildcard rule is live. Rules that name a symbol are not affected by the limit.
+    wildcard rule is live.
+
+    All wildcard rules together get at most `MAX_WILDCARD_SLOTS` (20,000,000) slots, an
+    equal share of them on each shard. Once a shard has used up its share, a wildcard rule
+    gets no slot there on further symbols and is not evaluated on them. `wildcard_refused`
+    counts the slots that were refused, and a warning is logged once. Slots go to the rules
+    in the order in which they were added, and within a rule to the symbols in the order in
+    which the shard first saw them. Deleting a wildcard rule gives its slots back for rules
+    that are added and for symbols that appear afterwards, but a rule that was refused a
+    slot on a shard gets no further ones there until it is updated or created again.
+
+    Rules that name a symbol are not affected by these limits.
     *Example: `is_above *` at L=100, added when AAPL is 150 and MSFT 50, fires for
     AAPL at once; TSLA appears later at 200 and fires on its first tick.*
 
@@ -199,6 +229,9 @@ log of firings lives in memory: it and its ids do not survive a restart.
 22. **With `Last-Event-ID: s`** the start position is right after `s`. This is
     exactly-once across reconnects, and `EventSource` does it by itself. If `s` is
     above the head, as after a restart, the client gets a `resync` (rule 25).
+    An id from before a restart that is not above the new head cannot be recognised: the
+    client continues after that number in the new log, without a `resync`, and misses the
+    firings up to it.
     *Example: the connection broke after id 41: the next one starts with the
     owner's first firing with `seq` > 41.*
 23. **Without it, `?owner=X`** starts at the owner's cursor: the highest position

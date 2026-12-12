@@ -96,9 +96,9 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 	if r.Reconnects < b.reconnects {
 		r.problem("%d reconnects of %d: too few alerts arrived to cut the connections", r.Reconnects, b.reconnects)
 	}
-	if s := b.stats; s.Ticks != uint64(b.ticks) || s.WildcardOverflow > 0 {
-		r.problem("%d ticks evaluated, %d malformed, %d foreign, wildcard_overflow %d",
-			s.Ticks, s.Malformed, s.ForeignTicks, s.WildcardOverflow)
+	if s := b.stats; s.Ticks != uint64(b.ticks) || s.WildcardOverflow+s.WildcardRefused+s.TimeOutliers > 0 {
+		r.problem("%d ticks evaluated, %d malformed, %d foreign, wildcard_overflow %d, wildcard_refused %d, time_outliers %d",
+			s.Ticks, s.Malformed, s.ForeignTicks, s.WildcardOverflow, s.WildcardRefused, s.TimeOutliers)
 	}
 	return r, nil
 }
