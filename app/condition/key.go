@@ -24,6 +24,10 @@ const (
 	KindNews Kind = "news"
 )
 
+// DefaultLine stands in an operand key for "the first line of the API answer", used
+// by a multi-line indicator that the engine does not compute and that has no output.
+const DefaultLine = "*"
+
 // Operand describes an operand that a frame carries a value for, so a caller knows
 // what to load. Constants have no Operand.
 type Operand struct {
@@ -41,7 +45,9 @@ type Operand struct {
 type Indicator struct {
 	Name     string
 	Interval string
-	// Output is the API output name the operand reads, never empty.
+	// Output is the API output name the operand reads. It is empty only for a
+	// non-local multi-line indicator given without output: the daily loader reads the
+	// first line of the API answer (DefaultLine in the key).
 	Output string
 	// Params holds every catalog parameter that has a value, the default when
 	// not given: float64 for numbers, string (as the catalog spells it) or bool.
@@ -55,7 +61,9 @@ type Indicator struct {
 // "price", "news", "news(max_age_hours=24)", "earnings.earnings.0.surprise_prc",
 // "rsi(1day,series_type=close,time_period=14)",
 // "macd.macd_signal(5min,fast_period=12,series_type=close,signal_period=9,slow_period=26)".
-// An indicator's output is written only when it differs from its name.
+// An indicator's output is written only when it differs from its name; the
+// default line of an API-computed indicator is written as DefaultLine
+// ("stoch.*(1day,...)").
 func (o Operand) Key() OperandKey {
 	switch o.Kind {
 	case KindPrice:
@@ -71,7 +79,11 @@ func (o Operand) Key() OperandKey {
 	ind := o.Indicator
 	var b strings.Builder
 	b.WriteString(ind.Name)
-	if ind.Output != ind.Name {
+	switch ind.Output {
+	case ind.Name:
+	case "":
+		b.WriteString("." + DefaultLine)
+	default:
 		b.WriteString("." + ind.Output)
 	}
 	b.WriteString("(" + ind.Interval)
@@ -138,7 +150,7 @@ func (p *Parser) keyJSON(key string) (raw json.RawMessage, news bool, err error)
 	name, output, hasOutput := strings.Cut(head, ".")
 	parts := strings.Split(args, ",")
 	ind := map[string]any{"name": name, "interval": parts[0]}
-	if hasOutput {
+	if hasOutput && output != DefaultLine {
 		ind["output"] = output
 	}
 	spec, _ := p.catalog.Lookup(name)

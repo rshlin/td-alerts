@@ -256,9 +256,13 @@ func (d *Daily) remoteValues(ctx context.Context, prio domain.Priority, symbol s
 		return err
 	}
 	byDate := make(map[time.Time]condition.Value, len(t.dates))
+	output := op.Indicator.Output
+	if output == "" {
+		output = t.first
+	}
 	warm := false
 	for i, date := range t.dates {
-		v, ok := t.col(op.Indicator.Output, i)
+		v, ok := t.col(output, i)
 		warm = warm || ok && v != 0
 		byDate[date] = valueOf(v, ok && warm)
 	}

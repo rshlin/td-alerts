@@ -191,7 +191,7 @@ func (p *Parser) parseIndicator(path string, raw json.RawMessage) (operand, erro
 		}
 	}
 
-	output, err := resolveOutput(path+".output", name, spec.Outputs, obj["output"])
+	output, err := resolveOutput(path+".output", name, spec, obj["output"])
 	if err != nil {
 		return operand{}, err
 	}
@@ -234,15 +234,19 @@ func (p *Parser) parseIndicator(path string, raw json.RawMessage) (operand, erro
 	}, nil
 }
 
-func resolveOutput(path, name string, outputs []string, raw json.RawMessage) (string, error) {
+// resolveOutput returns the output an operand reads. Without one, a single-output indicator reads its
+// output, a local one its DefaultOutput, and any other multi-line indicator reads the first line of the
+// API answer, which only the loader knows: "" (a daily rule only; the caller rejects the stream).
+func resolveOutput(path, name string, spec indicator.Spec, raw json.RawMessage) (string, error) {
+	outputs := spec.Outputs
 	if raw == nil {
 		switch {
 		case len(outputs) == 1:
 			return outputs[0], nil
-		case slices.Contains(outputs, indicator.DefaultOutput(name)):
+		case spec.Local:
 			return indicator.DefaultOutput(name), nil
 		}
-		return "", errorf(path, "missing; %s has several outputs, use %s", name, oneOf(outputs))
+		return "", nil
 	}
 	out, err := str(path, raw)
 	if err != nil {
