@@ -46,7 +46,7 @@ func (noAlerts) List(_ context.Context, _, since string) ([]alertsdomain.Alert, 
 
 func stubs() Controllers {
 	return Controllers{
-		RulesController:  rules.New(),
+		RulesController:  rules.New(nil),
 		AlertsController: alerts.New(noAlerts{}),
 		DailyController:  daily.New(),
 		StreamController: stream.New(),
@@ -199,19 +199,15 @@ func TestUserIDIsDecodedOnce(t *testing.T) {
 	}
 }
 
-func TestEveryOperationIsAStubOrServed(t *testing.T) {
+func TestUnbuiltOperationsAreStubs(t *testing.T) {
 	h := newTestRouter(t, stubs())
 	valid := map[string]string{
-		"POST /users/u1/rules": `{"symbols": ["AAPL"], "condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`,
-		"POST /eval/ticks":     `{"ticks": [{"symbol": "EVAL:A", "price": 1, "timestamp": "2026-12-12T15:00:00.120Z"}]}`,
+		"POST /eval/ticks": `{"ticks": [{"symbol": "EVAL:A", "price": 1, "timestamp": "2026-12-12T15:00:00.120Z"}]}`,
 	}
 	tests := []struct {
 		method, target string
 		status         int
 	}{
-		{http.MethodPost, "/users/u1/rules", http.StatusNotImplemented},
-		{http.MethodGet, "/users/u1/rules", http.StatusNotImplemented},
-		{http.MethodDelete, "/users/u1/rules/r1", http.StatusNotImplemented},
 		{http.MethodGet, "/users/u1/rules/r1/backtest?days=30", http.StatusNotImplemented},
 		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
 	}
@@ -285,4 +281,36 @@ type emptyStore struct{}
 
 func (emptyStore) List(context.Context, string, time.Time) ([]alertsdomain.Alert, error) {
 	return nil, nil
+}
+
+// ctxProbe records the context its operation was given.
+type ctxProbe struct {
+	Controllers
+	got context.Context
+}
+
+func (p *ctxProbe) ListRules(ctx context.Context, _ api.ListRulesRequestObject) (api.ListRulesResponseObject, error) {
+	p.got = ctx
+	return api.ListRules200JSONResponse{}, nil
+}
+
+func TestHandlerContextIsTheRequestContext(t *testing.T) {
+	p := &ctxProbe{Controllers: stubs()}
+	h := newTestRouter(t, p)
+	req := httptest.NewRequest(http.MethodGet, "/users/u1/rules", nil)
+	req.Header.Set(requestIDHeader, "abc-123")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if p.got == nil {
+		t.Fatal("handler not called")
+	}
+	if _, ok := p.got.(*gin.Context); ok {
+		t.Fatal("handler received the pooled *gin.Context")
+	}
+	if id := RequestID(p.got); id != "abc-123" {
+		t.Errorf("request id = %q, want abc-123", id)
+	}
 }

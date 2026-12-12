@@ -54,6 +54,8 @@ type wiring struct {
 	readiness *server.Readiness
 	// marketData is the one door to Twelve Data REST; the daily, news and stream wiring take it.
 	marketData *marketdata.Service
+	// dailyData is the daily candle and fundamentals cache over marketData, for daily rules and backtests.
+	dailyData *marketdata.Daily
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
 	workers []worker

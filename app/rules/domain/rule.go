@@ -8,14 +8,15 @@ import (
 	"td-alerts/app/condition"
 )
 
-// Class says which engine checks a rule.
-type Class string
+// Class says which engine checks a rule. It is the condition package's class, so a rule's class is
+// whatever its parsed condition reports.
+type Class = condition.Class
 
 const (
 	// ClassStream rules are checked on every tick of their symbols.
-	ClassStream Class = "stream"
+	ClassStream = condition.ClassStream
 	// ClassDaily rules are checked on closed daily candles (and news).
-	ClassDaily Class = "daily"
+	ClassDaily = condition.ClassDaily
 )
 
 // Rule is a user's rule as created through the API. It is immutable.
