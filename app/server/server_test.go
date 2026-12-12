@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	alerts "td-alerts/app/alerts/controller"
+	alertsdomain "td-alerts/app/alerts/domain"
 	"td-alerts/app/api"
 	daily "td-alerts/app/daily/controller"
 	"td-alerts/app/platform/apperr"
@@ -32,10 +33,20 @@ func TestMain(m *testing.M) {
 
 var testConfig = Config{Addr: "127.0.0.1:0", MaxBodyBytes: 1024, ShutdownTimeout: time.Second}
 
+// noAlerts lists nothing; it parses since like the real service does for an empty store.
+type noAlerts struct{}
+
+func (noAlerts) List(_ context.Context, _, since string) ([]alertsdomain.Alert, error) {
+	if since == "yesterday" {
+		return nil, apperr.New(apperr.Invalid, "since: not a time")
+	}
+	return nil, nil
+}
+
 func stubs() Controllers {
 	return Controllers{
 		RulesController:  rules.New(),
-		AlertsController: alerts.New(),
+		AlertsController: alerts.New(noAlerts{}),
 		DailyController:  daily.New(),
 		StreamController: stream.New(),
 	}
@@ -201,7 +212,7 @@ func TestEveryOperationIsAStubOrServed(t *testing.T) {
 		{http.MethodGet, "/users/u1/rules", http.StatusNotImplemented},
 		{http.MethodDelete, "/users/u1/rules/r1", http.StatusNotImplemented},
 		{http.MethodGet, "/users/u1/rules/r1/backtest?days=30", http.StatusNotImplemented},
-		{http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", http.StatusNotImplemented},
+		{http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", http.StatusOK},
 		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
 		{http.MethodGet, "/readyz", http.StatusNotImplemented},
 	}
