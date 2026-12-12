@@ -5,6 +5,7 @@ import (
 	"time"
 
 	daily "td-alerts/app/daily/controller"
+	dailypg "td-alerts/app/daily/repository/postgres"
 	dailylite "td-alerts/app/daily/repository/sqlite"
 	"td-alerts/app/daily/service"
 	dailyworker "td-alerts/app/daily/worker"
@@ -33,6 +34,12 @@ func wireDaily(w *wiring) error {
 // newDailyWorker builds the live daily worker on the clock of the market data (now), which its due
 // times are compared with.
 func newDailyWorker(w *wiring, now func() time.Time) *dailyworker.Worker {
-	checker := service.NewChecker(w.dailyData, dailylite.NewStore(w.db.Write, w.db.Read), w.parser, now, rand.Text)
+	var store service.LiveStore
+	if w.store.pg {
+		store = dailypg.NewStore(w.store.write, w.store.read)
+	} else {
+		store = dailylite.NewStore(w.store.write, w.store.read)
+	}
+	checker := service.NewChecker(w.dailyData, store, w.parser, now, rand.Text)
 	return dailyworker.New(checker, w.cfg.Daily.Worker, now, w.logger)
 }

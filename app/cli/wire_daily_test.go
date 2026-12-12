@@ -72,7 +72,7 @@ func dailyAPI(t *testing.T, restURL string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &wiring{db: db, marketData: md}
+	w := &wiring{store: liteStorage(db), marketData: md}
 	w.cfg.Stream.Config = streamservice.DefaultConfig()
 	if w.dailyData, err = marketdata.NewDaily(md, marketdata.DefaultDailyConfig()); err != nil {
 		t.Fatal(err)

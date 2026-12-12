@@ -33,7 +33,7 @@ func TestStoredRuleThatNoLongerCompilesIsSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	w := &wiring{db: db, metrics: metrics.New(), logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	w := &wiring{store: liteStorage(db), metrics: metrics.New(), logger: slog.New(slog.NewJSONHandler(&logs, nil))}
 	w.cfg.Stream.Config = streamservice.DefaultConfig()
 	for _, wire := range []func(*wiring) error{wireStream, wireRules} {
 		if err := wire(w); err != nil {
