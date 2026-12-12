@@ -86,11 +86,13 @@ func (c *fakeClock) waiting() bool {
 	return len(c.timers) > 0
 }
 
-func newSmallFeed() (*feed, *fakeClock) {
+func newSmallFeed() (*feed, *fakeClock) { return newChunkedFeed(1024) }
+
+func newChunkedFeed(chunkBytes int) (*feed, *fakeClock) {
 	clock := newFakeClock()
 	return &feed{
 		log: New(Config{
-			ChunkBytes: 1024, LogBytes: testLogBytes,
+			ChunkBytes: chunkBytes, LogBytes: testLogBytes,
 			Grace: testGrace, WriteDeadline: testDeadline, Clock: clock,
 		}),
 		fireNo: map[uint32]uint64{},
@@ -236,17 +238,23 @@ func TestChunkIsNotRecycledDuringCopy(t *testing.T) {
 			t.Fatal(err)
 		}
 		wg.Go(func() {
+			last := uint64(0)
 			for {
-				out, _, _, err := c.Next(ctx, make([]byte, 0, 2048))
+				out, recv, _, err := c.Next(ctx, make([]byte, 0, 2048))
 				if err != nil {
 					return
 				}
-				for _, frame := range strings.SplitAfter(strings.TrimSuffix(string(out), "\n\n"), "\n\n") {
+				for i, frame := range strings.SplitAfter(strings.TrimSuffix(string(out), "\n\n"), "\n\n") {
 					var seq uint64
 					if _, err := fmt.Sscanf(frame, "id: %d\n", &seq); err != nil || strings.TrimSuffix(frame, "\n\n")+"\n\n" != wantFrame(seq, "u1") {
 						t.Errorf("broken frame %q", frame)
 						return
 					}
+					if seq <= last || recv[i] != recvOf(seq) {
+						t.Errorf("seq %d after %d, recv %d", seq, last, recv[i])
+						return
+					}
+					last = seq
 				}
 			}
 		})
@@ -376,14 +384,15 @@ func TestCloseReleasesAppendAndCursors(t *testing.T) {
 		frames += uint64(len(recv))
 		holder.Commit()
 	}
-	if frames != f.log.Head() {
-		t.Fatalf("%d frames before the end, head %d", frames, f.log.Head())
+	if s := f.log.Stats(); frames != s.Head || s.Head+s.Dropped != 1000 {
+		t.Fatalf("%d frames before the end, stats %+v", frames, s)
 	}
 }
 
 // client is a reader of the randomized test and its model of what is owed to it.
 type client struct {
 	log    *Log
+	clock  *fakeClock
 	rng    *rand.Rand
 	plan   []string
 	owner  string
@@ -425,7 +434,7 @@ func (c *client) owed(n int) []uint64 {
 }
 
 func (c *client) read(ctx context.Context, cur ports.Cursor) error {
-	out, recv, resync, err := cur.Next(ctx, make([]byte, 0, c.rng.IntN(6000)))
+	out, recv, resync, err := cur.Next(ctx, make([]byte, 0, c.rng.IntN(6000)>>c.rng.IntN(6)))
 	if err != nil {
 		return fmt.Errorf("after seq %d, head %d: %w", c.last, c.log.Head(), err)
 	}
@@ -439,18 +448,33 @@ func (c *client) read(ctx context.Context, cur ports.Cursor) error {
 	}
 	seqs := c.owed(len(recv))
 	var want strings.Builder
+	wantRecv := make([]int64, 0, len(seqs))
 	for _, seq := range seqs {
 		want.WriteString(wantFrame(seq, c.plan[seq-1]))
+		wantRecv = append(wantRecv, recvOf(seq))
 	}
-	if len(seqs) != len(recv) || string(out) != want.String() {
-		return fmt.Errorf("after seq %d: got\n%s\nwant\n%s", c.last, out, want.String())
+	if !slices.Equal(recv, wantRecv) || string(out) != want.String() {
+		return fmt.Errorf("after seq %d: got recv %v\n%s\nwant %v\n%s", c.last, recv, out, wantRecv, want.String())
 	}
 	c.last = seqs[len(seqs)-1]
 	return nil
 }
 
-// run reads until nothing is owed any more. It dies now and then: either it
-// closes the cursor, or it abandons it like a connection that hangs in a write.
+// hang returns shortly after the write deadline, while Append is giving up on
+// this client and evicting. Time stands still once nothing is left to append.
+func (c *client) hang(ctx context.Context) {
+	until := c.clock.Now().Add(testDeadline)
+	for c.clock.Now().Before(until) && c.log.Head() < uint64(len(c.plan)) && ctx.Err() == nil {
+		runtime.Gosched()
+	}
+	for range c.rng.IntN(100) {
+		runtime.Gosched()
+	}
+}
+
+// run reads until nothing is owed any more. Now and then it closes the cursor,
+// abandons it like a connection that hangs in a write, or hangs and then goes on
+// with the same cursor.
 func (c *client) run(ctx context.Context) error {
 	cur := c.open()
 	defer func() { cur.Close() }()
@@ -469,6 +493,9 @@ func (c *client) run(ctx context.Context) error {
 			cur = c.reopen(ctx)
 		case 1:
 			cur = c.reopen(ctx)
+		case 2:
+			c.hang(ctx)
+			fallthrough
 		default:
 			cur.Commit()
 			c.committed = c.last
@@ -487,14 +514,16 @@ func TestEveryReaderGetsItsFiringsOrAResync(t *testing.T) {
 		for i := range plan {
 			plan[i] = fmt.Sprintf("u%d", rng.IntN(6))
 		}
-		f, clock := newSmallFeed()
+		// Several firings of one owner in a chunk, so that a client that hung may
+		// go on in the very chunk being evicted.
+		f, clock := newChunkedFeed(4096)
 		for i := range 6 {
 			f.log.Owner(fmt.Sprintf("u%d", i))
 		}
 		clients := make([]*client, 0, 12)
 		for i := range cap(clients) {
 			c := &client{
-				log: f.log, rng: rand.New(rand.NewPCG(round, uint64(i)+2)), plan: plan,
+				log: f.log, clock: clock, rng: rand.New(rand.NewPCG(round, uint64(i)+2)), plan: plan,
 				withID: i >= 3, slow: i%2 == 0,
 			}
 			if i < 10 { // u0 to u2 belong to the clients without Last-Event-ID, the last two see all

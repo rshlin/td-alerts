@@ -79,6 +79,7 @@ type JournalStats struct {
 	FireNoErrors uint64 `json:"fire_no_errors"` // repeats and gaps in the fire_no of a slot
 	LogBytes     int64  `json:"log_bytes"`      // memory held by the log
 	Evicted      uint64 `json:"evicted"`        // firings no longer in the log
+	Dropped      uint64 `json:"dropped"`        // firings that came too late to be stored: the log was closed
 	Resyncs      uint64 `json:"resyncs"`        // resync events handed to cursors
 	BlockedNs    int64  `json:"blocked_ns"`     // how long Append has waited for cursors
 	// GraceHolders counts owners without a connection and stalled cursors, within

@@ -86,6 +86,7 @@ type Log struct {
 	memory     atomic.Int64 // what LogBytes limits; written by Append
 	blockedNs  atomic.Int64
 	violations atomic.Uint64
+	dropped    atomic.Uint64
 
 	// The rest belongs to the goroutine that calls Append.
 	tail        *chunk // nil = the next firing starts a chunk
@@ -148,6 +149,7 @@ func (l *Log) Stats() ports.JournalStats {
 		FireNoErrors: l.violations.Load(),
 		LogBytes:     l.memory.Load(),
 		Evicted:      l.evicted.Load(),
+		Dropped:      l.dropped.Load(),
 		Resyncs:      l.resyncs.Load(),
 		BlockedNs:    l.blockedNs.Load(),
 	}
@@ -170,8 +172,8 @@ func (l *Log) Stats() ports.JournalStats {
 }
 
 // Close makes Append return, also one that is waiting for a cursor, and drops
-// the firings not stored yet. Cursors deliver what the log holds, then their
-// Next returns ErrClosed.
+// the firings not stored yet, counted in Stats. Cursors deliver what the log
+// holds, then their Next returns ErrClosed.
 func (l *Log) Close() error {
 	l.once.Do(func() { close(l.done) })
 	return nil
@@ -211,6 +213,7 @@ func (l *Log) owner(name string) uint32 {
 // Append implements ports.Journal.
 func (l *Log) Append(b *domain.FiringBatch, emitNS int64) {
 	if l.closed() {
+		l.dropped.Add(uint64(len(b.Metas)))
 		return
 	}
 	l.suffix = append(l.suffix[:0], `,"emit_ns":`...)
@@ -228,6 +231,7 @@ func (l *Log) Append(b *domain.FiringBatch, emitNS int64) {
 			l.tail = nil
 		}
 		if (l.tail == nil || o.index.full()) && !l.makeRoom(seq, size, o) {
+			l.dropped.Add(uint64(len(b.Metas) - i))
 			return
 		}
 		seq++
@@ -297,6 +301,7 @@ func (l *Log) store(seq uint64, m *domain.FiringMeta, payload []byte) {
 type owner struct {
 	committed atomic.Uint64 // the highest position its cursors have committed
 	lost      atomic.Uint64 // the latest evicted seq of this owner; written under Log.mu
+	_         [128]byte
 	cursors   cursorSet
 	open      int       // cursors, under Log.mu
 	idleSince time.Time // when open became 0, under Log.mu
