@@ -3,7 +3,8 @@
 //
 // A run starts when it has been requested and -connections clients are connected. -runs
 // runs are requested from the beginning, and POST /run requests one more. A client that
-// is early waits. GET /params gives the flood.Config, whose Replay repeats the ticks.
+// is early waits. GET /params gives the flood.Config, whose Replay repeats the ticks, and
+// GET /run the start and the lag of the latest run.
 package main
 
 import (

@@ -17,6 +17,8 @@ import (
 type external struct {
 	url    string
 	config flood.Config
+
+	start, maxLag int64 // ns; set by run
 }
 
 // connectTo asks the flood for its parameters and points the settings at it. format is
@@ -82,8 +84,36 @@ func (x *external) run(ctx context.Context, a *api, s *schedule) error {
 		done := now.Ticks >= uint64(x.config.Ticks)
 		s.reached(int(now.Ticks), done)
 		if done {
-			return nil
+			return x.readSchedule(ctx)
 		}
 		time.Sleep(time.Millisecond)
 	}
+}
+
+// readSchedule asks the flood when its run began and how late it has been. Both
+// processes must use the same clock.
+func (x *external) readSchedule(ctx context.Context) error {
+	var status struct {
+		StartNS  int64 `json:"start_ns"`
+		MaxLagNS int64 `json:"max_lag_ns"`
+		Done     bool  `json:"done"`
+	}
+	for !status.Done {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, x.url+"/run", http.NoBody)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		err = json.NewDecoder(resp.Body).Decode(&status)
+		_ = resp.Body.Close()
+		if err != nil {
+			return fmt.Errorf("schedule of the flood: %w", err)
+		}
+		time.Sleep(time.Millisecond) // the last message is evaluated, so it is about to end
+	}
+	x.start, x.maxLag = status.StartNS, status.MaxLagNS
+	return nil
 }

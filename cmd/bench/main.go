@@ -43,8 +43,8 @@ type options struct {
 	seed           uint64
 	floodURL, feed string
 
-	cpuProfile string
-	json       bool
+	profile string
+	json    bool
 }
 
 func parseOptions() (options, error) {
@@ -75,9 +75,9 @@ func parseOptions() (options, error) {
 	flag.DurationVar(&o.grace, "grace", 0, "run with this GRACE")
 	flag.DurationVar(&o.writeDeadline, "write-deadline", 0, "run with this WRITE_DEADLINE")
 	flag.Uint64Var(&o.seed, "seed", 1, "seed of the flood, the rules and the cuts")
-	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections, -skew, -late and -duplicates, and due to receipt is not measured")
+	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections, -skew, -late and -duplicates")
 	flag.StringVar(&o.feed, "feed", "ws", "format of the feed from -flood-url: ws, ndjson or sse")
-	flag.StringVar(&o.cpuProfile, "cpuprofile", "", "write a CPU profile of the flood to this file")
+	flag.StringVar(&o.profile, "profile", "", "write a profile of the flood, given as `kind=file`, where kind is cpu, mutex, block, allocs or trace")
 	flag.BoolVar(&o.json, "json", false, "print the report as JSON")
 	flag.Parse()
 	switch {

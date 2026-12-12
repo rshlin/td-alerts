@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ type bench struct {
 	longestPause time.Duration // without a tick evaluated or an alert fired, during the flood
 	peakLogBytes int64
 	logLimit     int64
+	collections  uint32        // of garbage during the flood
 	pauseLimit   time.Duration // with a stuck client
 }
 
@@ -89,8 +91,7 @@ func run(o options) (*report, error) {
 			return nil, err
 		}
 		cfg = remote.config
-		// The schedule of the flood is not known here, so there is no rate to measure by.
-		o.ticks, o.symbols, o.rate, o.connections, o.skew = cfg.Ticks, cfg.Symbols, 0, cfg.Parts, cfg.Skew
+		o.ticks, o.symbols, o.rate, o.connections, o.skew = cfg.Ticks, cfg.Symbols, cfg.Rate, cfg.Parts, cfg.Skew
 	}
 	if o.pairs > 0 && o.connections > 1 {
 		return nil, errors.New("-pairs: the order of two symbols is defined only with one connection")
@@ -288,17 +289,20 @@ func (b *bench) flood(ctx context.Context, spawn func(*sync.WaitGroup, func() er
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	if b.cpuProfile != "" {
-		f, err := os.Create(b.cpuProfile)
+	if b.profile != "" {
+		stop, err := startProfile(b.profile)
 		if err != nil {
 			return err
 		}
-		defer func() { _ = f.Close() }()
-		if err := pprof.StartCPUProfile(f); err != nil {
-			return err
-		}
-		defer pprof.StopCPUProfile()
+		defer stop()
 	}
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	defer func() {
+		var after runtime.MemStats
+		runtime.ReadMemStats(&after)
+		b.collections = after.NumGC - before.NumGC
+	}()
 
 	for range changers {
 		spawn(&b.callers, func() error { return b.schedule.work(ctx) })

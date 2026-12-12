@@ -27,7 +27,8 @@ type report struct {
 	TickToReceiptNS app.Quantiles `json:"tick_to_receipt_ns"`
 	// From the moment a tick was due: all waiting is in it. Only with a rate.
 	DueToReceiptNS *app.Quantiles `json:"due_to_receipt_ns,omitempty"`
-	MaxLagNS       *int64         `json:"max_lag_ns,omitempty"` // of the engine's reads behind the schedule
+	MaxLagNS       *int64         `json:"max_lag_ns,omitempty"` // of the engine's reads, or of the writes of cmd/flood, behind the schedule
+	Collections    uint32         `json:"collections"`          // of garbage during the flood
 	Expected       int            `json:"expected"`
 	Received       int            `json:"received"`
 	Duplicates     int            `json:"duplicates"`
@@ -61,7 +62,7 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 		RuleChanges: b.api.changes.Load(), IngestBlockedNS: b.stats.IngestBlockedNS,
 		TickToFlushNS: b.stats.TickToFlushNS, PeakRSS: b.peakRSS,
 		LongestPauseNS: int64(b.longestPause), LogBlockedNS: b.stats.Journal.BlockedNs,
-		PeakLogBytes: b.peakLogBytes, LogEvicted: b.stats.Journal.Evicted,
+		Collections: b.collections, PeakLogBytes: b.peakLogBytes, LogEvicted: b.stats.Journal.Evicted,
 	}
 	if r.PeakLogBytes > b.logLimit {
 		r.problem("the log took %d bytes, its limit is %d", r.PeakLogBytes, b.logLimit)
@@ -114,6 +115,10 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 		places = generator.Places()
 	}
 	start := b.start.Load()
+	scheduled := start
+	if b.remote != nil {
+		scheduled = b.remote.start
+	}
 	var fromRead, fromDue app.HDR
 	var lastAt int64
 	var got []oracle.Fire
@@ -144,7 +149,7 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 				continue // n may be that of the other symbol
 			}
 			if place := places[at.symbol]; f.n-1 < uint64(len(place)) {
-				due := start + int64(generator.DueAfter(int(place[f.n-1])))
+				due := scheduled + int64(generator.DueAfter(int(place[f.n-1])))
 				fromDue.Record(f.at - due)
 			}
 		}
@@ -156,6 +161,9 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 	r.TickToReceiptNS = fromRead.Quantiles()
 	if b.rate > 0 {
 		due, lag := fromDue.Quantiles(), int64(0)
+		if b.remote != nil {
+			lag = b.remote.maxLag
+		}
 		for _, f := range b.feeds {
 			lag = max(lag, f.maxLag.Load())
 		}
@@ -241,7 +249,7 @@ func (r *report) print(w io.Writer, asJSON bool) error {
 	}
 	due := "(only with -rate)"
 	if r.DueToReceiptNS != nil {
-		due = fmt.Sprintf("%s; reads at most %v behind schedule", line(*r.DueToReceiptNS), us(*r.MaxLagNS))
+		due = fmt.Sprintf("%s; feed at most %v behind schedule", line(*r.DueToReceiptNS), us(*r.MaxLagNS))
 	}
 	stuck := "none"
 	if s := r.Stuck; s != nil {
@@ -266,6 +274,7 @@ stuck client     %s
 engine           longest pause %v
 log              at most %.1f MiB, %d alerts evicted, waited %v for clients
 peak RSS         %d MiB, of which prepared feed %d MiB
+collections      %d
 %s
 `,
 		r.Ticks, r.TicksPerSecond, time.Duration(r.IngestBlockedNS).Round(time.Millisecond),
@@ -273,7 +282,7 @@ peak RSS         %d MiB, of which prepared feed %d MiB
 		r.AlertsPerSecond, line(r.TickToFlushNS), line(r.TickToReceiptNS), due,
 		r.Expected, r.Received, r.Duplicates, r.Missing, r.Unexpected, r.Misrouted,
 		r.RuleChanges, r.Reconnects, r.Resyncs, stuck, time.Duration(r.LongestPauseNS).Round(time.Millisecond),
-		float64(r.PeakLogBytes)/(1<<20), r.LogEvicted, time.Duration(r.LogBlockedNS).Round(time.Millisecond), r.PeakRSS>>20, r.PreparedFeed>>20, result)
+		float64(r.PeakLogBytes)/(1<<20), r.LogEvicted, time.Duration(r.LogBlockedNS).Round(time.Millisecond), r.PeakRSS>>20, r.PreparedFeed>>20, r.Collections, result)
 	for _, p := range r.Problems {
 		if err == nil {
 			_, err = fmt.Fprintln(w, "-", p)

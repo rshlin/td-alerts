@@ -31,6 +31,13 @@ type result struct {
 	Seconds float64
 }
 
+// runStatus answers GET /run.
+type runStatus struct {
+	StartNS  int64 `json:"start_ns"` // when the first message of the latest run was due, 0 = no run yet
+	Done     bool  `json:"done"`
+	MaxLagNS int64 `json:"max_lag_ns"` // of its writes behind the schedule of -rate, known when it is done
+}
+
 // server starts a run when one is requested and enough connections wait for it.
 type server struct {
 	config flood.Config // Parts is the number of connections
@@ -39,6 +46,7 @@ type server struct {
 	mu        sync.Mutex
 	requested int         // runs
 	waiting   []chan part // connections, the oldest first
+	latest    *run        // nil = none
 }
 
 func newServer(cfg flood.Config, runs int, report func(result)) *server {
@@ -58,6 +66,10 @@ func (s *server) handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(s.config)
 	})
+	mux.HandleFunc("GET /run", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.status())
+	})
 	mux.HandleFunc("POST /run", func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -74,6 +86,7 @@ type run struct {
 	mu    sync.Mutex
 	left  int
 	lost  int
+	lag   time.Duration
 }
 
 // part is what one connection sends in a run.
@@ -108,6 +121,7 @@ func (s *server) startLocked() {
 	for s.requested > 0 && len(s.waiting) >= n {
 		s.requested--
 		r := &run{start: time.Now(), left: n}
+		s.latest = r
 		for i, started := range s.waiting[:n] {
 			started <- part{r, i}
 		}
@@ -115,9 +129,22 @@ func (s *server) startLocked() {
 	}
 }
 
-func (s *server) finish(r *run, err error) {
+func (s *server) status() runStatus {
+	s.mu.Lock()
+	r := s.latest
+	s.mu.Unlock()
+	if r == nil {
+		return runStatus{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return runStatus{StartNS: r.start.UnixNano(), Done: r.left == 0, MaxLagNS: int64(r.lag)}
+}
+
+func (s *server) finish(r *run, lag time.Duration, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lag = max(r.lag, lag)
 	if err != nil {
 		slog.Warn("connection lost", "err", err)
 		r.lost++
@@ -131,7 +158,7 @@ func (s *server) finish(r *run, err error) {
 // lines itself.
 type encode func(dst, lines []byte) []byte
 
-func (s *server) send(p part, write func([]byte) error, format encode) error {
+func (s *server) send(p part, write func([]byte) error, format encode) (lag time.Duration, err error) {
 	cfg := s.config
 	cfg.Part = p.index
 	g := flood.New(cfg)
@@ -143,11 +170,11 @@ func (s *server) send(p part, write func([]byte) error, format encode) error {
 		if n > 0 {
 			out = format(out[:0], lines[:n])
 			if err := write(out); err != nil {
-				return err
+				return g.MaxLag(), err
 			}
 		}
 		if done {
-			return nil
+			return g.MaxLag(), nil
 		}
 	}
 }
@@ -162,12 +189,13 @@ func (s *server) serveHTTP(w http.ResponseWriter, r *http.Request, contentType s
 	if !ok {
 		return
 	}
-	s.finish(p.run, s.send(p, func(b []byte) error {
+	lag, err := s.send(p, func(b []byte) error {
 		if _, err := w.Write(b); err != nil {
 			return err
 		}
 		return flush()
-	}, format))
+	}, format)
+	s.finish(p.run, lag, err)
 }
 
 func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
@@ -202,13 +230,13 @@ func (s *server) serveWS(w http.ResponseWriter, r *http.Request) {
 		_, err := conn.Write(b)
 		return err
 	}
-	err = s.send(p, write, appendFrames)
+	lag, err := s.send(p, write, appendFrames)
 	if err == nil {
 		err = write(framing.AppendFrame(nil, framing.OpClose, binary.BigEndian.AppendUint16(nil, normalClosure), false))
 		_ = conn.SetReadDeadline(time.Now().Add(closeTimeout))
 		<-gone
 	}
-	s.finish(p.run, err)
+	s.finish(p.run, lag, err)
 }
 
 func appendFrames(dst, lines []byte) []byte {
