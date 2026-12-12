@@ -122,7 +122,7 @@
 .td .note { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; justify-items: start; gap: .5rem; font-weight: 400; color: rgb(var(--foreground)); }
 .td-ask { position: absolute; inset: 0; z-index: 3; display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; padding: 1rem; background: rgb(var(--scrim) / .5); }
 .td-dialog { display: grid; gap: 1rem; width: min(28rem, 100%); max-height: 100%; overflow: auto; padding: 1.5rem; border-radius: var(--radius-dialog); background: rgb(var(--card)); }
-.td-dialog h2 { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; }
+.td-dialog h2, .td .td-clamp { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; }
 .td-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
 .td-flash { position: absolute; left: 50%; bottom: 1.5rem; z-index: 9; display: grid; gap: .5rem; translate: -50% 0; }
 .td-flash > div { padding: .625rem 1.25rem; border-radius: 100px; background: rgb(var(--foreground)); color: rgb(var(--background)); font-weight: 500; white-space: nowrap; }
@@ -141,7 +141,8 @@
 .td-cond { position: relative; display: grid; gap: .625rem; }
 .td-side { display: flex; flex-wrap: wrap; gap: .625rem; align-items: end; }
 .td-side > :is(select, input).input { flex: 1 1 8.5rem; width: auto; min-width: 0; }
-.td-side > .td-op.input { flex: 1 1 9.5rem; }
+.td-side > :is(.td-op, input, select:has(+ .td-op), select:has(+ input)).input { flex: 1 1 9.5rem; } /* the two rows of a price condition share their columns */
+.td-form, .td-form .field { grid-template-columns: minmax(0, 1fr); }
 .td-side > .td-grow.input { flex-basis: 13rem; }
 .td-side > .td-full, .td-side > .td-full.input { flex: 1 0 100%; }
 .td-param { position: relative; flex: 0 1 8rem; }

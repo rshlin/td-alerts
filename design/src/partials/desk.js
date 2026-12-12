@@ -134,7 +134,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
   // Only operands: the engine also puts service values there (feed_time) and the texts of a news alert.
   const isOperand = (k) => k === 'price' || (!k.startsWith('news') && (/^[^(]+\(.+\)$/.test(k) || k.includes('.')));
   function valueRows(values, rule) {
-    const keys = Object.keys(values || {}).filter(isOperand), limits = rule ? operands(rule.condition).filter((o) => 'value' in o).map((o) => o.value) : [];
+    const keys = Object.keys(values || {}).filter(isOperand), limits = [...keys.map((k) => values[k]), ...(rule ? operands(rule.condition).filter((o) => 'value' in o).map((o) => o.value) : [])];
     // A value rounded to the very threshold it passed would contradict the rule.
     const exact = (v) => (typeof v === 'number' && limits.some((x) => x !== v && shown(x) === shown(v)) ? v.toLocaleString('en-US', { maximumSignificantDigits: 15 }) : shown(v));
     const rows = keys.map((k) => [keyText(k), exact(values[k])]);
@@ -211,17 +211,29 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     if (now) view.scrollTop += now.getBoundingClientRect().top - was; // rows stay where the trader is reading them
     if (focus) byKey(focus)?.focus({ preventScroll: true });
   }
-  const byKey = (k) => page.querySelector(`[data-key="${CSS.escape(k)}"]`);
+  // An alert may have joined a group since: then its group's row stands for it.
+  const byKey = (k) => page.querySelector(`[data-key="${CSS.escape(k)}"]`) || [...page.querySelectorAll('.td-alert')].find((n) => n.ids.includes(k));
   // A repaint between press and release would swallow the click, so one that comes from polling waits for the release.
   const repaint = () => { if (pressed) owed = true; else paint(); };
   const freshen = () => { if (pressed) owedDrawer = true; else freshenDrawer(); };
-  app.addEventListener('pointerdown', () => { pressed = true; });
-  for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => { if (pressed) setTimeout(() => {
-    pressed = false;
-    if (!alive()) return;
-    if (owed) { owed = false; paint(); }
-    if (owedDrawer) { owedDrawer = false; freshenDrawer(); }
-  }); });
+  // A release may never come (a context menu or another window takes it), so the wait ends by itself.
+  const afterPress = [];
+  let pressTimer = null;
+  function release() {
+    clearTimeout(pressTimer);
+    if (pressed) setTimeout(() => {
+      pressed = false;
+      if (!alive()) return;
+      for (const f of afterPress.splice(0)) f();
+      if (owed) { owed = false; paint(); }
+      if (owedDrawer) { owedDrawer = false; freshenDrawer(); }
+    });
+  }
+  app.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.ctrlKey) return;
+    pressed = true; clearTimeout(pressTimer); pressTimer = setTimeout(release, 1500);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'contextmenu', 'blur']) addEventListener(ev, release);
   function liveBadge() {
     if (S.down && S.lastOk) return [el('span', { class: 'badge', 'data-tone': 'warning' }, `Not live since ${since(S.lastOk)}`)];
     if (S.down) return [el('span', { class: 'badge', 'data-tone': 'warning' }, 'Not connected')];
@@ -246,6 +258,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     const out = [heading(empty ? null : newRule())];
     if (S.down) out.push(note('warning', `No answer from the engine since ${since(S.lastOk)}. What you see may be out of date; missed alerts will appear once it is back.`));
     else if (S.feed) out.push(note('warning', 'Prices are not arriving now, so intraday rules cannot fire. Daily rules are not affected.'));
+    if (S.twins > 1) out.push(note('warning', `The connection sent your rule more than once: ${S.twins} identical rules are being watched, and each one fires. Delete the ones you do not need.`, link('Dismiss', () => { S.twins = 0; paint(); })));
     if (empty) return [...out, emptyDesk()];
     out.push(
       el('div', { class: 'cells td-stats' },
@@ -280,7 +293,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
   }
   const valueLine = ([k, v]) => el('small', { class: 'td-kv' }, el('span', {}, k), el('span', { class: 'num' }, v));
   function alertRow(a, key = a.alert_id) {
-    const [first] = valueRows(a.values);
+    const [first] = valueRows(a.values, ruleOf(a.rule_id));
     const row = el('button', { type: 'button', class: 'td-row td-alert', 'data-key': key, 'data-new': S.fresh.has(a.alert_id), onclick: () => openAlert(a.alert_id) },
       el('span', { class: 'ticker', title: a.symbol }, a.symbol),
       el('span', { class: 'td-main' }, el('b', {}, isNews(a) ? 'New press release' : ruleTitle(a.rule_id)), isNews(a) ? el('small', {}, a.values.title) : first ? valueLine(first) : null),
@@ -289,7 +302,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     return row;
   }
   function bundleRow(b) {
-    const key = `bundle-${b.at(-1).alert_id}`, open = S.open.has(key), [first] = valueRows(b[0].values);
+    const key = `bundle-${b.at(-1).alert_id}`, open = S.open.has(key), [first] = valueRows(b[0].values, ruleOf(b[0].rule_id));
     const head = el('button', { type: 'button', class: 'td-row td-alert', 'data-key': key, 'aria-expanded': String(open), 'data-new': b.some((a) => S.fresh.has(a.alert_id)), onclick: () => { if (open) S.open.delete(key); else S.open.add(key); paint(); } },
       el('span', { class: 'ticker', title: b[0].symbol }, b[0].symbol),
       el('span', { class: 'td-main' }, el('b', {}, ruleTitle(b[0].rule_id)), el('small', {}, `Fired ${b.length} times, ${open ? 'hide' : 'show all'}`, first ? ['. Latest ', el('span', { class: 'num' }, first[1])] : null)),
@@ -301,20 +314,21 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
   function alertsPanel() {
     const all = S.alerts.filter((a) => hit(a.symbol, ruleTitle(a.rule_id), isNews(a) ? a.values.title : ''));
     const unread = all.filter((a) => S.fresh.has(a.alert_id)).length;
-    const head = el('div', { class: 'td-panel-head' }, el('h2', { class: 'cell-title' }, 'Fired'), unread ? el('span', { class: 'badge', 'data-tone': 'accent' }, `${unread} new`) : null, unread > 1 ? link('Mark as seen', () => { markSeen(all.map((a) => a.alert_id)); paint(); byKey('new-rule')?.focus({ preventScroll: true }); }, { 'data-key': 'seen' }) : null, el('span', { class: 'td-dim td-zone' }, `Times in ${zone()}`));
+    const head = el('div', { class: 'td-panel-head' }, el('h2', { class: 'cell-title' }, 'Fired'), unread ? el('span', { class: 'badge', 'data-tone': 'accent' }, `${unread} new`) : null, unread ? link('Mark as seen', () => { markSeen(all.map((a) => a.alert_id)); paint(); byKey('new-rule')?.focus({ preventScroll: true }); }, { 'data-key': 'seen' }) : null, el('span', { class: 'td-dim td-zone' }, `Times in ${zone()}`));
     const rows = bundles(all), hidden = S.fresh.size - unread;
     const outside = S.query && hidden > 0 ? el('p', { class: 'td-outside' }, `${plural(hidden, 'new alert')} outside this search. `, link('Clear search', () => { clearSearch(); paint(); }, { 'data-key': 'clear-search' })) : null;
     let body;
     if (!S.alerts.length) body = el('div', { class: 'td-none' }, el('p', { class: 'cell-title' }, 'Nothing has fired yet'), el('p', { class: 'td-dim' }, `${plural(S.rules.length, 'rule')} being watched.`));
     else if (!all.length) body = el('div', { class: 'td-none' }, el('p', { class: 'td-dim' }, `No alerts match “${search.value}”.`));
     else body = el('ul', { class: 'td-list' }, ...rows.slice(0, S.limit).map((b) => (b.length > 1 ? bundleRow(b) : el('li', {}, alertRow(b[0])))));
-    const more = rows.length > S.limit ? el('div', { class: 'td-more' }, link(`Show more (${rows.slice(S.limit).flat().length})`, () => { S.limit += 24; paint(); }, { 'data-key': 'more' })) : null;
+    const below = rows.slice(S.limit).flat(), belowNew = below.filter((a) => S.fresh.has(a.alert_id)).length;
+    const more = rows.length > S.limit ? el('div', { class: 'td-more' }, link(`Show more (${below.length}${belowNew ? `, ${belowNew} new` : ''})`, () => { const at = S.limit; S.limit += 24; paint(); page.querySelector('.td-list').children[at]?.querySelector('button').focus({ preventScroll: true }); }, { 'data-key': 'more' })) : null;
     return el('section', { class: 'cell td-panel', 'aria-label': 'Alerts' }, head, outside, body, more);
   }
   const badge = (r) => (classOf(r.condition) === 'daily' ? el('span', { class: 'badge' }, 'Daily') : el('span', { class: 'badge', 'data-tone': 'accent' }, 'Intraday'));
   const tickers = (symbols, max = 3) => el('span', { class: 'td-tickers' }, ...symbols.slice(0, max).map((s) => el('span', { class: 'ticker', title: s }, s)), symbols.length > max ? el('span', { class: 'td-dim' }, `+${symbols.length - max}`) : null);
   function rulesPanel() {
-    const all = [...S.rules].reverse().filter((r) => hit(titleOf(r), ...r.symbols));
+    const all = [...S.rules].reverse().filter((r) => hit(titleOf(r), condText(r.condition), ...r.symbols));
     const head = el('div', { class: 'td-panel-head' }, el('h2', { class: 'cell-title' }, 'Watching'), el('span', { class: 'td-dim' }, S.query ? `${all.length} of ${plural(S.rules.length, 'rule')}` : plural(S.rules.length, 'rule')));
     let body;
     if (!S.rules.length) body = el('div', { class: 'td-none' }, el('p', { class: 'cell-title' }, 'No rules are watching'), el('p', { class: 'td-dim' }, 'Past alerts stay. Nothing new can fire until you add a rule.'), newRule('btn-outline btn-sm'));
@@ -328,7 +342,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
             el('span', { class: 'td-line' }, tickers(r.symbols), badge(r), added ? el('span', { class: 'badge', 'data-tone': 'success' }, 'New') : null),
             el('span', { class: 'td-main' }, el('b', {}, rowTitle(r)), r.name ? el('small', {}, condText(r.condition)) : null),
             el('span', { class: 'td-dim' }, fired.length ? `Fired ${plural(fired.length, 'time')}, last ${firedAt(fired[0])}` : 'Not fired yet')),
-          added && canTest(r) ? el('div', { class: 'td-after' }, link('Backtest it', () => { openRule(r.rule_id); runBacktest(); })) : null);
+          added && canTest(r) ? el('div', { class: 'td-after' }, link('Backtest it', () => { openRule(r.rule_id); runBacktest(); }, { 'data-key': 'backtest-it' })) : null);
       }));
     }
     return el('section', { class: 'cell td-panel', 'aria-label': 'Rules' }, head, body);
@@ -347,11 +361,12 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
   }
   function enter(user) {
     store.set('user', user);
-    Object.assign(S, { user, rules: [], alerts: [], fresh: new Set(), loaded: false, down: null, lastOk: null, feed: '', query: '', limit: 12, added: null, gone: new Set(), open: new Set(), draft: null });
+    Object.assign(S, { user, rules: [], alerts: [], fresh: new Set(), loaded: false, down: null, lastOk: null, feed: '', query: '', limit: 12, added: null, gone: new Set(), open: new Set(), draft: null, twins: 0 });
     clearTimeout(seenTimer); seenTimer = null; busy = null; beat = 0;
     search.value = '';
     S.names = saved('names') || {};
     S.seen = saved('seen') || '';
+    S.seenIds = saved('seenIds') || [];
     generation += 1;
     paint(); start();
   }
@@ -368,7 +383,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     const add = list.filter((a) => !known.has(a.alert_id));
     if (add.length) S.alerts = [...S.alerts, ...add].sort((a, b) => (a.detected_at < b.detected_at ? 1 : a.detected_at > b.detected_at ? -1 : 0));
     if (!S.seen) seenUpTo(S.alerts[0]?.detected_at || '1970'); // only a first visit in this browser has nothing "new since last time"
-    for (const a of add) if (a.detected_at > S.seen) S.fresh.add(a.alert_id);
+    for (const a of add) if (a.detected_at > S.seen && !S.seenIds.includes(a.alert_id)) S.fresh.add(a.alert_id);
     return add.length > 0;
   }
   function seenUpTo(t) { if (t > S.seen) { S.seen = t; save('seen', t); } }
@@ -378,6 +393,8 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     const oldest = S.alerts.findLast((a) => S.fresh.has(a.alert_id));
     const upTo = oldest ? S.alerts.find((a) => a.detected_at < oldest.detected_at) : S.alerts[0];
     if (upTo) seenUpTo(upTo.detected_at);
+    S.seenIds = S.alerts.filter((a) => a.detected_at > S.seen && !S.fresh.has(a.alert_id)).map((a) => a.alert_id);
+    save('seenIds', S.seenIds);
   }
   function newOnShow() {
     if (S.drawer || !document.hasFocus() || document.hidden) return [];
@@ -408,7 +425,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       const since = S.alerts[0] ? new Date(Date.parse(S.alerts[0].detected_at) - overlapMs).toISOString() : '';
       const slow = !S.loaded || beat % 10 === 0;
       if (slow) api.ready().then((feed) => { if (gen === generation && feed !== S.feed) { S.feed = feed; if (S.loaded) repaint(); } }, () => {});
-      let [alerts, rules] = await Promise.all([api.listAlerts(user, S.loaded ? since : ''), slow || S.drawer?.F?.unknown ? api.listRules(user) : null]);
+      let [alerts, rules] = await Promise.all([api.listAlerts(user, S.loaded ? since : ''), slow || (S.drawer?.F || S.draft)?.unknown ? api.listRules(user) : null]);
       if (gen !== generation) return;
       // An alert of a rule not known here: read the rules again before calling the rule deleted.
       const ids = new Set((rules || S.rules).map((x) => x.rule_id));
@@ -433,7 +450,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     if (changed || night || was !== `${S.loaded}|${S.down}`) repaint();
     if (changed || night) freshen();
     if (read) layer.querySelector('.td-ask')?.settle?.();
-    S.drawer?.F?.arrived?.();
+    (S.drawer?.F || S.draft)?.arrived?.();
     watchFocus();
   }
   function start() { stop(); timer = ticker(pollMs, () => { if (!alive()) return stop(); tick(); }); return tick(); }
@@ -506,8 +523,9 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     openDrawer('alert', { id, back, hadRule: !!r }, 'Alert').append(...[
       back ? link('← Back to the rule', () => backTo(back), { class: 'link td-start' }) : null,
       el('div', { class: 'td-line' }, el('span', { class: 'ticker' }, a.symbol), r ? badge(r) : null),
-      el('h2', { class: 'page-title' }, news ? 'New press release' : r ? r.name || `${a.symbol} ${condText(r.condition)}` : ruleTitle(a.rule_id)),
+      el('h2', { class: 'page-title td-clamp' }, news ? 'New press release' : r ? r.name || `${a.symbol} ${condText(r.condition)}` : ruleTitle(a.rule_id)),
       news ? el('p', { class: 'td-news' }, href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, a.values.title) : a.values.title) : null,
+      r && !r.name && !news && (r.condition.all || r.condition.any)?.some((x) => x.all || x.any) ? tree(r.condition) : null,
       r ? (r.name || news) && el('p', {}, `${a.symbol} ${condText(r.condition)}`) : el('p', { class: 'td-dim' }, 'The rule was deleted, so its condition is no longer known. Its alerts stay.'),
       values.length ? el('h3', { class: 'cell-title' }, 'Values when it fired') : null,
       values.length ? pairs(values.map(([k, v]) => [k, v, v !== 'no value'])) : null,
@@ -553,7 +571,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       d.firedKey = key;
       firedBox.replaceChildren(el('div', { class: 'td-panel-head' }, el('h3', { class: 'cell-title' }, 'Its alerts'), fired.length ? el('span', { class: 'td-dim td-zone' }, `Times in ${zone()}`) : ''),
         fired.length ? el('ul', { class: 'td-list' }, ...fired.slice(0, d.allFired ? Infinity : 8).map((a) => el('li', {}, el('button', { type: 'button', class: 'td-row td-alert', 'data-key': a.alert_id, onclick: () => openAlert(a.alert_id, d) },
-          el('span', { class: 'ticker', title: a.symbol }, a.symbol), el('span', { class: 'td-main' }, isNews(a) ? el('b', {}, a.values.title) : valueRows(a.values).slice(0, 2).map(valueLine)), el('time', {}, firedAt(a))))))
+          el('span', { class: 'ticker', title: a.symbol }, a.symbol), el('span', { class: 'td-main' }, isNews(a) ? el('b', {}, a.values.title) : valueRows(a.values, r).slice(0, 2).map(valueLine)), el('time', {}, firedAt(a))))))
           : el('p', { class: 'td-dim' }, 'Not fired yet.'),
         fired.length > 8 && !d.allFired ? link(`Show ${fired.length - 8} earlier`, () => { d.allFired = true; d.paintFired(); }) : '');
       if (focus === 'more') firedBox.querySelectorAll('.td-alert')[8]?.focus({ preventScroll: true });
@@ -677,7 +695,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     const c = rule?.condition;
     const kept = !rule && S.draft;
     const F = kept || { symbols: rule ? [...rule.symbols] : [], name: rule?.name || '', join: c?.any ? 'any' : 'all', rows: c ? (c.all || c.any || [c]).map((x) => ({ left: toSide(x.left), op: x.op, right: toSide(x.right) })) : [blankRow()], errors: {}, tried: false, sending: false, failed: '', unknown: null, oddAt: 0 };
-    S.draft = null;
+    if (!rule) S.draft = null;
     const body = openDrawer('form', { F }, 'New rule', true);
     const left = el('form', { class: 'td-form', id: 'td-form', novalidate: true, onsubmit: (e) => { e.preventDefault(); submit(); } });
     const reads = el('div', { class: 'td-reads-text', 'aria-live': 'polite' });
@@ -688,7 +706,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     body.append(left, right);
     const content = () => JSON.stringify([F.symbols, F.join, F.rows]);
     if (example) F.example = content();
-    F.dirty = () => !F.done && (F.symbols.length > 0 || F.name.trim() !== '' || JSON.stringify(F.rows) !== JSON.stringify([blankRow()]));
+    F.dirty = () => !F.done && F.example !== content() && (F.symbols.length > 0 || F.name.trim() !== '' || JSON.stringify(F.rows) !== JSON.stringify([blankRow()]));
 
     const build = () => {
       const rows = F.rows.map((r) => ({ left: fromSide(r.left), op: r.op, right: fromSide(r.right) }));
@@ -743,7 +761,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       let found = [], active = -1;
       const clean = (t) => (/^eval:/i.test(t) ? `EVAL:${t.slice(5)}` : t.toUpperCase());
       const take = (raw) => {
-        for (const part of raw.split(/^\s*eval:/i.test(raw) ? /[,;\n]+/ : /[,;\s]+/)) {
+        for (const part of raw.replace(/\s*\/\s*/g, '/').split(/^\s*eval:/i.test(raw) ? /[,;\n]+/ : /[,;\s]+/)) {
           const v = clean(part.trim());
           if (!v || F.symbols.includes(v)) continue;
           F.symbols.push(v);
@@ -759,7 +777,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       const input = el('input', {
         id: 'td-symbol', 'data-f': 'symbols', class: 'td-symbol', autocomplete: 'off', role: 'combobox', 'aria-controls': 'td-menu', 'aria-expanded': 'false', placeholder: F.symbols.length ? 'Add another' : 'EUR/USD, BTC/USD, AAPL', 'aria-invalid': F.errors.symbols ? 'true' : null,
         oninput: () => suggest(), onclick: () => suggest(),
-        onblur: () => { hide(); F.pending(pressed); },
+        onblur: () => { hide(); if (document.hasFocus()) F.pending(pressed); }, // a switch of windows is not the end of typing
         onpaste: (e) => { const t = e.clipboardData.getData('text'); if (/[,;\s]/.test(t.trim())) { e.preventDefault(); add(t); } },
         onkeydown: (e) => {
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -777,20 +795,20 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
         if (!input.value.trim()) return;
         take(input.value);
         const show = () => { if (!input.isConnected) return; dropName(); left.querySelector('.td-symbols').replaceWith(symbolField()); paintReads(); };
-        if (wait) addEventListener('pointerup', () => setTimeout(show), { once: true }); else show();
+        if (wait) afterPress.push(show); else show();
       };
       function hide() { menu.hidden = true; active = -1; input.setAttribute('aria-expanded', 'false'); }
       function mark() { [...menu.children].forEach((n, i) => { n.toggleAttribute('data-active', i === active); n.setAttribute('aria-selected', String(i === active)); }); input.setAttribute('aria-activedescendant', active >= 0 ? `td-opt-${active}` : ''); }
       function suggest() {
         const q = input.value.trim().toLowerCase();
-        found = SYMBOLS.filter(([k, n]) => !F.symbols.includes(k) && (!q || k.toLowerCase().includes(q) || n.toLowerCase().includes(q))).slice(0, 6);
+        found = SYMBOLS.filter(([k, n]) => !F.symbols.includes(k) && (!q || k.toLowerCase().includes(q) || k.replace('/', '').toLowerCase().includes(q) || n.toLowerCase().includes(q))).slice(0, 6);
         active = -1;
         menu.replaceChildren(...found.map(([k, n, t], i) => el('button', { type: 'button', role: 'option', id: `td-opt-${i}`, tabindex: '-1', onmousedown: (e) => { e.preventDefault(); input.value = ''; add(k); } }, el('span', { class: 'ticker' }, k), el('span', { class: 'td-main' }, n), el('span', { class: 'td-dim' }, t))));
         menu.hidden = !found.length; input.setAttribute('aria-expanded', String(!menu.hidden));
       }
       const odd = F.symbols.filter((s) => !listed(s));
       if (F.oddAt === Infinity) F.oddAt = Date.now();
-      const meant = odd.map((s) => [s, SYMBOLS.find(([k, n]) => !F.symbols.includes(k) && n.split(' ')[0].toUpperCase() === s)?.[0]]).filter(([, k]) => k);
+      const meant = odd.map((s) => [s, SYMBOLS.find(([k, n]) => !F.symbols.includes(k) && (n.split(' ')[0].toUpperCase() === s || k.replace('/', '') === s))?.[0]]).filter(([, k]) => k);
       return el('div', { class: 'field td-symbols' }, el('label', { for: 'td-symbol' }, 'Symbols'),
         el('div', { class: 'td-pop' }, el('div', { class: 'input input-group input-chips', 'data-bad': !!F.errors.symbols },
           ...F.symbols.map((s) => el('span', { class: 'ticker td-chip', title: s }, el('span', {}, s), el('button', { type: 'button', 'aria-label': `Remove ${s}`, onclick: () => { F.symbols = F.symbols.filter((x) => x !== s); redraw('symbols'); } }, '×'))), input), menu),
@@ -848,6 +866,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       const crossings = F.rows.filter((r) => r.op.startsWith('crosses')).length, daily = cls === 'daily';
       const holds = F.join === 'any' ? crossings < F.rows.length : !crossings; // it may be true from the start
       if (holds) out.push(daily ? 'If this is already true on the latest candle, it fires right after you create it.' : 'If this is already true, it fires on the next tick.');
+      if (daily && crossings && !holds) out.push('If it crossed on the latest closed candle, it fires right after you create it.');
       if (crossings > 1 && F.join === 'all') out.push(`${crossings > 2 ? 'All' : 'Both'} crossings must happen on the same ${daily ? 'daily candle' : 'tick'}. For one of them “is above” or “is below” is usually what you want.`);
       if (daily) out.push(sides().some((x) => x.kind === 'price') ? 'Price means the close of the latest closed daily candle. Today’s open candle is not used.' : 'Today’s open candle is not used.');
       if (F.rows.some((r) => ['left', 'right'].some((k) => r[k].kind === 'field' && isSurprise(r[k].field)))) out.push('It does not report every release: if the next report also passes the threshold, there is no second alert.');
@@ -859,7 +878,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       try { rule = build(); cls = classOf(rule.condition); } catch { /* a side is still being typed */ }
       const mixed = cls === 'mixed';
       const words = F.rows.map((r) => {
-        const side = (s) => (s.kind === 'value' && badNumber(s.value) ? '…' : s.kind === 'field' && !s.field ? '…' : operandText(fromSide(s)));
+        const side = (s) => (s.kind === 'value' && badNumber(s.value) ? '…' : s.kind === 'field' && !s.field ? '…' : operandText(fromSide(s)).replaceAll('NaN', '…'));
         return `${side(r.left)} ${opText(r.op)} ${side(r.right)}`;
       }).join(F.join === 'all' ? ' and ' : ' or ');
       left.inert = F.sending; // what is on its way cannot be changed
@@ -868,8 +887,8 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
         const rows = F.rows.filter((r) => ['left', 'right'].some((k) => r[k].kind === 'indicator' && r[k].interval !== '1day'));
         const daily = F.rows.filter((r) => ['left', 'right'].some((k) => r[k].kind === 'field' || (r[k].kind === 'indicator' && r[k].interval === '1day')));
         return note('warning', el('p', { class: 'td-strong' }, 'One rule cannot hold both'), el('p', {}, 'An indicator on minutes or hours is checked on ticks; a 1 day indicator or a fundamental is checked once a day.'),
-          btn('Use 1 day everywhere', () => { for (const r of rows) for (const k of ['left', 'right']) if (r[k].kind === 'indicator') r[k].interval = '1day'; redraw(); }, 'btn-outline btn-sm'),
-          daily.length < F.rows.length ? btn(`Remove the daily condition${daily.length > 1 ? 's' : ''}`, () => { F.rows = F.rows.filter((r) => !daily.includes(r)); redraw(); }, 'btn-outline btn-sm') : null);
+          btn('Use 1 day everywhere', () => { for (const r of rows) for (const k of ['left', 'right']) if (r[k].kind === 'indicator') r[k].interval = '1day'; redraw('add'); }, 'btn-outline btn-sm'),
+          daily.length < F.rows.length ? btn(`Remove the daily condition${daily.length > 1 ? 's' : ''}`, () => { F.rows = F.rows.filter((r) => !daily.includes(r)); redraw('add'); }, 'btn-outline btn-sm') : null);
       };
       reads.replaceChildren(...[el('h3', { class: 'cell-title' }, 'Your rule'),
         el('p', { class: 'td-said' }, `${F.symbols.join(', ') || '…'} ${words}`, mixed ? '' : `, ${pace(cls)}.`),
@@ -892,9 +911,11 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       if (rules) takeRules(rules);
       F.done = true; F.unknown = null; S.added = id; edits += 1; beat = 0;
       if (S.draft === F) S.draft = null;
-      if (S.drawer?.F === F) closeDrawer();
-      clearSearch(); // the new rule is on show whatever was searched for
-      paint(); byKey(`rule-${id}`)?.focus({ preventScroll: true }); say('Rule created. It is being watched.');
+      const mine = S.drawer?.F === F;
+      S.twins = rules && F.sent ? rules.filter((r) => !F.sent.before.has(r.rule_id) && same(r, F.sent.rule)).length : 0;
+      if (mine) { closeDrawer(); clearSearch(); } // the new rule is on show whatever was searched for
+      paint(); if (mine) byKey(`rule-${id}`)?.focus({ preventScroll: true });
+      say('Rule created. It is being watched.');
     }
     // After a request without an answer: the rule it would have made, if it is in the list by now.
     const found = (rules) => F.unknown && rules.find((r) => !F.unknown.before.has(r.rule_id) && same(r, F.unknown.rule));
@@ -910,6 +931,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     const firstBad = () => left.querySelector('input[aria-invalid=true]')?.focus();
     async function submit() {
       if (F.sending || F.done) return;
+      const gen = generation, user = S.user;
       F.pending?.(); F.tried = true; F.failed = ''; F.errors = check();
       if (Object.keys(F.errors).length) { redraw(); firstBad(); return; }
       if (create.disabled) return;
@@ -919,23 +941,26 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
       let rules = null;
       try {
         if (F.unknown) { // an earlier try may have gone through: look before sending anything
-          rules = await api.listRules(S.user);
+          rules = await api.listRules(user);
+          if (gen !== generation) return;
           F.sending = false;
           if (arrived(rules)) return;
           F.sending = true;
         }
         F.unknown ||= { before: new Set((rules || S.rules).map((r) => r.rule_id)), rule };
-        F.unknown.rule = rule;
-        const { rule_id: id } = await api.createRule(S.user, rule);
-        try { rules = await api.listRules(S.user); } catch { rules = [...S.rules, { rule_id: id, name: rule.name || '', symbols: rule.symbols, condition: rule.condition }]; }
+        F.unknown.rule = rule; F.sent = F.unknown;
+        const { rule_id: id } = await api.createRule(user, rule);
+        try { rules = await api.listRules(user); } catch { rules = [...S.rules, { rule_id: id, name: rule.name || '', symbols: rule.symbols, condition: rule.condition }]; }
+        if (gen !== generation) return;
         F.sending = false;
         return done(id, rules);
       } catch (e) {
+        if (gen !== generation) return; // another user's desk by now
         F.sending = false;
         if (e.status === 400) { F.unknown = null; place(e.message); }
         else if (e.status) { if (e.status < 500) F.unknown = null; F.failed = `The engine could not create the rule: ${e.message}. Nothing you entered is lost; try again.`; }
         else {
-          try { if (arrived(await api.listRules(S.user))) return; F.failed = 'The engine did not answer, and the rule is not in your list yet. This page keeps checking; if it does not appear, try again.'; }
+          try { const now = await api.listRules(user); if (gen !== generation || arrived(now)) return; F.failed = 'The engine did not answer, and the rule is not in your list yet. This page keeps checking; if it does not appear, try again.'; }
           catch { F.failed = 'The engine does not answer, so it is not known yet whether the rule was created. This page checks as soon as the engine is back.'; }
         }
         F.tried = false;
@@ -948,7 +973,7 @@ window.createDesk = function createDesk(root, api, { store = memoryStore(), poll
     S.drawer.submit = submit;
   }
 
-  const ready = S.user ? (S.names = saved('names') || {}, S.seen = saved('seen') || '', paint(), start()) : (paint(), Promise.resolve());
+  const ready = S.user ? (S.names = saved('names') || {}, S.seen = saved('seen') || '', S.seenIds = saved('seenIds') || [], paint(), start()) : (paint(), Promise.resolve());
   return { ready, state: S, tick, openAlert, openRule, openForm, askDelete, runBacktest, submit: () => S.drawer?.submit?.(), search: (q) => { search.value = q; S.query = q.toLowerCase(); paint(); }, stop };
 };
 
