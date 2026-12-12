@@ -12,11 +12,11 @@ cd "$(dirname "$0")/.."
 row=${1:?row} rate=${2:?rate}
 shift 2
 
-flood=(-symbols 100) bench=(-rules 10000)
+flood=(-symbols 100) bench=(-rules 10000) unlimited=8000000
 case $row in
   ws100) ;;
-  skew) flood=(-symbols 100 -skew 0.9) bench=(-rules 100000) ;;
-  storm) bench=(-rules 10000 -storm) ;;
+  skew) flood=(-symbols 100 -skew 0.9) bench=(-rules 100000) unlimited=300000 ;;
+  storm) bench=(-rules 10000 -storm) unlimited=6000000 ;;
   few) flood=(-symbols 8) bench=(-rules 1000) ;;
   many) flood=(-symbols 5000) bench=(-rules 10000) ;;
   quiet) bench=(-rules 10000 -reachable 0.01) ;;
@@ -27,9 +27,13 @@ case $row in
 esac
 
 seconds=${SECONDS_LONG:-8}
-ticks=${TICKS:-8000000}
+ticks=${TICKS:-$unlimited}
 if [[ $rate -gt 0 ]]; then ticks=$((rate * seconds)); fi
 port=${PORT:-19100}
+if curl -s "http://127.0.0.1:$port/params" >/dev/null; then
+  echo "port $port is in use: another run would disturb this one, and share its flood" >&2
+  exit 1
+fi
 
 if [[ -z ${BENCH:-} ]]; then go build -o bin/bench ./cmd/bench; BENCH=bin/bench; fi
 if [[ -z ${FLOOD:-} ]]; then go build -o bin/flood ./cmd/flood; FLOOD=bin/flood; fi
