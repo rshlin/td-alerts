@@ -44,9 +44,10 @@ func run() error {
 	return s.Run(ctx)
 }
 
-// limitMemory keeps garbage from doubling the memory that the log and the history fill
-// for good, but leaves as much again: a limit close to what is live would keep the
-// garbage collector running all the time.
+// limitMemory sets a ceiling for everything besides the log and the history, which stay
+// live once they are full. It leaves as much again as they take, and 1 GiB: a limit close
+// to what is live would keep the garbage collector running all the time. With the default
+// GOGC it acts only when more than about 512 MiB of other memory is live.
 func limitMemory(s app.Settings) (bytes int64) {
 	const tick, other = 24, 1 << 30
 	bytes = 2*int64(s.LogBytes+s.HistoryBudget*tick) + other

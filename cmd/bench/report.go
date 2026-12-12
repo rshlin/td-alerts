@@ -168,6 +168,9 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 func (b *bench) reportStuck(r *report) {
 	s := b.stuck
 	r.Stuck = &stuckReport{Received: len(s.fires), Dropped: s.dropped, Resyncs: s.resyncs}
+	if b.longestPause > b.pauseLimit {
+		r.problem("the engine paused for %v with a stuck client, want at most %v", b.longestPause, b.pauseLimit)
+	}
 	if s.dropped != 1 || s.resyncs != 1 {
 		r.problem("the stuck client was disconnected %d times and got %d resyncs, want 1 and 1", s.dropped, s.resyncs)
 	}

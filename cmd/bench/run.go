@@ -46,6 +46,7 @@ type bench struct {
 	longestPause time.Duration // without a tick evaluated or an alert fired, during the flood
 	peakLogBytes int64
 	logLimit     int64
+	pauseLimit   time.Duration // with a stuck client
 }
 
 // run returns an error if something broke the run off. What went wrong in a completed
@@ -94,7 +95,8 @@ func run(o options) (*report, error) {
 	generator := flood.New(cfg)
 	b := &bench{
 		options: o, remote: remote, rules: planRules(o, generator.Symbols()), logLimit: int64(settings.LogBytes),
-		policies: oracle.Policies{DropStale: settings.DropStale, DropDuplicates: settings.DropDuplicates},
+		pauseLimit: settings.WriteDeadline + time.Second,
+		policies:   oracle.Policies{DropStale: settings.DropStale, DropDuplicates: settings.DropDuplicates},
 	}
 
 	if b.service, err = service.New(settings); err != nil {
@@ -161,7 +163,7 @@ func (b *bench) run() error {
 		spawn(&streams, func() error { return b.stuck.run(ctx) })
 	}
 	if b.lossyClient {
-		spawn(new(sync.WaitGroup), func() error { return b.abandonPage(ctx) })
+		spawn(&streams, func() error { return b.abandonPage(ctx, serveCtx) })
 	}
 	finished := make(chan struct{})
 	go func() {
@@ -192,8 +194,9 @@ func (b *bench) run() error {
 	return err
 }
 
-// abandonPage reads a sampled stream for about a second, then only keeps it open.
-func (b *bench) abandonPage(ctx context.Context) error {
+// abandonPage reads a sampled stream for about a second, then only keeps it open until
+// serving is done.
+func (b *bench) abandonPage(ctx, serving context.Context) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.api.base+"/alerts/stream?lossy=1", http.NoBody)
 	if err != nil {
 		return err
@@ -203,8 +206,13 @@ func (b *bench) abandonPage(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
-	<-ctx.Done()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("lossy stream: %s", resp.Status)
+	}
+	if n, err := io.CopyN(io.Discard, resp.Body, 64<<10); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("lossy stream: ended after %d bytes, or the run was too short: %w", n, err)
+	}
+	<-serving.Done()
 	return nil
 }
 
