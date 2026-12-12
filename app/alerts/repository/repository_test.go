@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -107,7 +108,7 @@ func TestInsertKeepsDetectedAtInCommitOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].ID != "earlier-stamp" && got[1].ID != "earlier-stamp" {
+	if len(got) != 2 || !slices.ContainsFunc(got, func(a domain.Alert) bool { return a.ID == "earlier-stamp" }) {
 		t.Fatalf("poll since %v = %+v, want both alerts", since, got)
 	}
 	for _, a := range got {
