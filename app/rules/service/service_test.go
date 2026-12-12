@@ -166,3 +166,20 @@ func TestDeleteIsScopedByUser(t *testing.T) {
 		t.Errorf("second delete = %v, want not found", err)
 	}
 }
+
+func TestGetIsScopedByUser(t *testing.T) {
+	svc, _, _, _ := newService(t)
+	ctx := context.Background()
+	id, err := svc.Create(ctx, "u1", "", []string{"A"}, json.RawMessage(price))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.Get(ctx, "u1", id); err != nil || got.ID != id || got.UserID != "u1" {
+		t.Errorf("Get = %+v, %v; want the rule", got, err)
+	}
+	for _, tt := range []struct{ user, id string }{{"u2", id}, {"u1", "nope"}} {
+		if _, err := svc.Get(ctx, tt.user, tt.id); !errors.Is(err, apperr.NotFound) {
+			t.Errorf("Get(%s, %s) = %v, want not found", tt.user, tt.id, err)
+		}
+	}
+}
