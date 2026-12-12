@@ -7,25 +7,12 @@ import (
 	"td-alerts/internal/domain"
 )
 
-const anySymbol = "*"
-
 // message holds a batch with its pool or a command. Ticks and commands share one
 // channel per shard: a command takes effect after the ticks queued before it.
 type message struct {
 	batch *domain.Batch
 	pool  *domain.BatchPool // gets batch back
 	cmd   *domain.Command
-}
-
-func shardOf(hash uint64, shards int) int { return int(hash % uint64(shards)) }
-
-// shardsOf returns the range of shards that evaluate rules on symbol.
-func shardsOf(symbol string, shards int) (from, to int) {
-	if symbol == anySymbol {
-		return 0, shards
-	}
-	i := shardOf(domain.HashSymbol([]byte(symbol)), shards)
-	return i, i + 1
 }
 
 // router hands the decoded ticks of one connection to the shards. It belongs to the
@@ -62,12 +49,12 @@ func (r *router) begin() {
 // scatter copies the ticks of src, received at recv, into the batches of their shards
 // and sends the full ones.
 func (r *router) scatter(src *domain.Batch, recv int64) {
-	forward := r.forward
+	forward, placement := r.forward, &r.engine.placement
 	r.ticks += len(src.Ticks)
 	for i := range src.Ticks {
 		t := &src.Ticks[i]
 		t.Recv = recv
-		r.fill(shardOf(t.SymHash, len(r.filled)), src, i)
+		r.fill(placement.of(t.SymHash), src, i)
 		if forward == nil {
 			continue
 		}

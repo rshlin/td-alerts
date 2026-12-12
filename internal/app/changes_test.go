@@ -36,7 +36,7 @@ func stuckEngine(t *testing.T, s Settings) (e *Engine, release, shutdown func())
 	stuck := map[int]bool{}
 	for i := 0; len(stuck) < s.Shards; i++ {
 		symbol := fmt.Sprintf("S%d", i)
-		stuck[shardOf(domain.HashSymbol([]byte(symbol)), s.Shards)] = true
+		stuck[e.placement.of(domain.HashSymbol([]byte(symbol)))] = true
 		for n := range 4 * firingBatches {
 			feed.WriteString(price(symbol, n+1, 99+2*float64(n%2)) + "\n")
 		}

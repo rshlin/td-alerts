@@ -44,6 +44,7 @@ type Engine struct {
 	store      ports.RuleStore
 	newDecoder func() ports.Decoder
 	shards     []*shard
+	placement  placement
 	sequencer  *workQueue[*domain.FiringBatch]
 
 	ready   chan struct{} // closed when the stored rules are in effect
@@ -89,6 +90,7 @@ func NewEngine(s Settings, d Deps) *Engine {
 		dispatched:    make(chan struct{}),
 		subscriptions: subscriptions{rules: map[subscription]int{}},
 	}
+	e.placement.shards, e.placement.byHash = s.Shards, s.ShardBy == "hash"
 	// It has room for all batches, so put never blocks: a shard waits for the sequencer only
 	// when it takes an empty batch from free.
 	e.sequencer = newWorkQueue(s.Shards*firingBatches, e.appendFirings)
@@ -258,7 +260,7 @@ func (e *Engine) create(rules []*domain.Rule) (finish func() ([]domain.RuleAck, 
 	for _, given := range rules {
 		r := *given // a shard reads the rule for as long as it lives
 		r.OwnerIdx = e.journal.Owner(r.Owner)
-		for i, to := shardsOf(r.Symbol, len(cmds)); i < to; i++ {
+		for i, to := e.placement.ofRules(r.Symbol); i < to; i++ {
 			if cmds[i] == nil {
 				cmds[i] = &domain.Command{Kind: domain.CmdAdd}
 			}
@@ -279,7 +281,7 @@ func (e *Engine) create(rules []*domain.Rule) (finish func() ([]domain.RuleAck, 
 	keys := make([]ruleKey, len(rules))
 	for i, r := range rules {
 		keys[i] = ruleKey{owner: r.Owner, symbol: r.Symbol, generation: generation}
-		if sub, ok := subscriptionOf(r, len(e.shards)); ok {
+		if sub, ok := subscriptionOf(r, &e.placement); ok {
 			keys[i].subscription = &sub
 			needed = append(needed, sub)
 		}
@@ -339,7 +341,7 @@ func (e *Engine) undo(rules []*domain.Rule, generation uint64) error {
 func (e *Engine) deleteLocked(symbols map[string]string) (finish func() ([]domain.RuleAck, error), err error) {
 	cmds := make([]*domain.Command, len(e.shards))
 	for id, symbol := range symbols {
-		for i, to := shardsOf(symbol, len(cmds)); i < to; i++ {
+		for i, to := e.placement.ofRules(symbol); i < to; i++ {
 			if cmds[i] == nil {
 				cmds[i] = &domain.Command{Kind: domain.CmdDelete}
 			}

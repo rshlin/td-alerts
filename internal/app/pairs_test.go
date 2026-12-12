@@ -52,9 +52,6 @@ func TestPairAcrossShardsMatchesSingleShard(t *testing.T) {
 		if i%4 == 0 {
 			r.All = []domain.Condition{{Series: specs[rng.IntN(3)], Above: i%8 == 0, Level: a.Price(flood.Steps / 2)}}
 		}
-		if from, _ := shardsOf(a.Name, 4); from != shardOf(domain.HashSymbol([]byte(b.Name)), 4) {
-			apart++
-		}
 		rules[i], expected[i] = r, oracle.Rule{Rule: *r, SeriesFromStart: true}
 	}
 
@@ -72,6 +69,12 @@ func TestPairAcrossShardsMatchesSingleShard(t *testing.T) {
 		shutdown()
 		if s := e.Stats(); s.Ticks != uint64(cfg.Ticks) || (s.ForeignTicks > 0) != (shards > 1) {
 			t.Errorf("%d shards: %+v", shards, s)
+		}
+		apart = 0
+		for _, r := range rules {
+			if _, ok := subscriptionOf(r, &e.placement); ok {
+				apart++
+			}
 		}
 		got := fires(t, log)
 		slices.SortFunc(got, func(a, b oracle.Fire) int {
@@ -95,17 +98,17 @@ func TestPairAcrossShardsMatchesSingleShard(t *testing.T) {
 // TestTicksAreForwardedWhilePairsNeedThem uses pairs with two primary symbols of one
 // shard and an other symbol of a different one.
 func TestTicksAreForwardedWhilePairsNeedThem(t *testing.T) {
+	log := firelog.New(firelog.Config{})
+	e, shutdown := start(t, testSettings(), log)
 	byShard := map[int][]string{}
 	for i := range 20 {
 		name := fmt.Sprintf("S%d", i)
-		from, _ := shardsOf(name, 4)
+		from, _ := e.placement.ofRules(name)
 		byShard[from] = append(byShard[from], name)
 	}
 	shards := slices.Sorted(maps.Keys(byShard))
 	primaries, other := byShard[shards[0]], byShard[shards[1]][0]
 
-	log := firelog.New(firelog.Config{})
-	e, shutdown := start(t, testSettings(), log)
 	pair := func(id, primary string) *domain.Rule {
 		r := every(id, primary, 0)
 		r.Pair = &domain.PairSpec{OtherSymbol: other}

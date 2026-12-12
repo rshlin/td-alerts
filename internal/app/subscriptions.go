@@ -14,13 +14,13 @@ type subscription struct {
 
 // subscriptionOf returns what r, a live rule, needs. ok is false if its shard gets all
 // its ticks anyway.
-func subscriptionOf(r *domain.Rule, shards int) (s subscription, ok bool) {
+func subscriptionOf(r *domain.Rule, p *placement) (s subscription, ok bool) {
 	if r.Pair == nil {
 		return s, false
 	}
 	s.hash = domain.HashSymbol([]byte(r.Pair.OtherSymbol))
-	s.shard, _ = shardsOf(r.Symbol, shards)
-	return s, shardOf(s.hash, shards) != s.shard
+	s.shard, _ = p.ofRules(r.Symbol)
+	return s, p.of(s.hash) != s.shard
 }
 
 // subscriptions counts the live rules per subscription. Engine.mu guards everything but

@@ -362,7 +362,7 @@ func TestWildcardSlotsAreLimited(t *testing.T) {
 	var perShard [2]int
 	for i := 0; perShard != [2]int{2, 2}; i++ {
 		symbol := fmt.Sprintf("S%d", i)
-		if at := &perShard[shardOf(domain.HashSymbol([]byte(symbol)), 2)]; *at < 2 {
+		if at := &perShard[e.placement.of(domain.HashSymbol([]byte(symbol)))]; *at < 2 {
 			*at++
 			feed.WriteString(price(symbol, 1, 99) + "\n")
 		}

@@ -18,6 +18,8 @@ case $row in
   skew) flood=(-symbols 100 -skew 0.9) bench=(-rules 100000) unlimited=300000 ;;
   storm) bench=(-rules 10000 -storm) unlimited=6000000 ;;
   few) flood=(-symbols 8) bench=(-rules 1000) ;;
+  few-heavy) flood=(-symbols 8) bench=(-rules 100000) unlimited=3000000 ;;
+  few-connections) flood=(-symbols 8 -connections 8) bench=(-rules 1000) unlimited=16000000 ;;
   many) flood=(-symbols 5000) bench=(-rules 10000) ;;
   quiet) bench=(-rules 10000 -reachable 0.01) ;;
   connections) flood=(-symbols 100 -connections 8) ;;

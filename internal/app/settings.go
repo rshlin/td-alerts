@@ -22,6 +22,7 @@ import (
 type Settings struct {
 	HTTPAddr   string // HTTP_ADDR=127.0.0.1:8080
 	Shards     int    // SHARDS=4
+	ShardBy    string // SHARD_BY=first_seen|hash: symbols get the shards in turn, or by their hash
 	BatchTicks int    // BATCH_TICKS=256: ticks per batch sent to a shard
 	FiringCap  int    // FIRING_CAP=256: firings per batch sent to the sequencer
 	// INLINE_LIMIT=64: a read with at most this many ticks, and a batch with at most this many
@@ -77,6 +78,7 @@ func LoadSettings() (Settings, error) {
 	s := Settings{
 		HTTPAddr:           env.text("HTTP_ADDR", "127.0.0.1:8080"),
 		Shards:             env.positive("SHARDS", 4),
+		ShardBy:            env.oneOf("SHARD_BY", "first_seen", "hash"),
 		BatchTicks:         env.positive("BATCH_TICKS", 256),
 		FiringCap:          env.positive("FIRING_CAP", 256),
 		InlineLimit:        env.notNegative("INLINE_LIMIT", 64),
