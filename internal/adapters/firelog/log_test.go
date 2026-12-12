@@ -324,17 +324,43 @@ func TestAppendAndNextDoesNotAllocate(t *testing.T) {
 	}
 }
 
+// Every eviction looks at all open cursors.
 func BenchmarkAppend(b *testing.B) {
 	const firings = 128
-	log := New(Config{LogBytes: 256 << 20})
-	batch := stormBatch(log, firings)
-	for log.Stats().Evicted == 0 { // the steady state: every chunk is a recycled one
-		fireAgain(batch)
-		log.Append(batch, emitNS)
+	for _, c := range []struct {
+		name    string
+		cursors int
+		owner   string // prefix; those of stormBatch start with u
+	}{{"cursors=0", 0, ""}, {"cursors=1000/silent", 1000, "silent"}, {"cursors=1000/reading", 1000, "u"}} {
+		b.Run(c.name, func(b *testing.B) {
+			log := New(Config{LogBytes: 64 << 20})
+			batch := stormBatch(log, firings)
+			var readers sync.WaitGroup
+			for i := range c.cursors {
+				cursor := log.Open(fmt.Sprintf("%s%d", c.owner, i%firings), 0, false)
+				readers.Go(func() {
+					ctx, cancel := context.WithCancel(b.Context()) // as every stream has its own
+					defer cancel()
+					dst := make([]byte, 0, 64<<10)
+					for {
+						if _, _, _, err := cursor.Next(ctx, dst); err != nil {
+							return
+						}
+						cursor.Commit()
+					}
+				})
+			}
+			for log.Stats().Evicted == 0 { // the steady state: every chunk is a recycled one
+				fireAgain(batch)
+				log.Append(batch, emitNS)
+			}
+			for b.Loop() {
+				fireAgain(batch)
+				log.Append(batch, emitNS)
+			}
+			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*firings), "ns/firing")
+			_ = log.Close()
+			readers.Wait()
+		})
 	}
-	for b.Loop() {
-		fireAgain(batch)
-		log.Append(batch, emitNS)
-	}
-	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*firings), "ns/firing")
 }

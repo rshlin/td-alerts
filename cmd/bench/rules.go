@@ -22,6 +22,9 @@ import (
 const (
 	window     = 60 * time.Second // of the series with a time window
 	meanVolume = 512              // that a tick of the flood adds to day_volume
+
+	silentOwner = "silent"
+	silentRules = 100
 )
 
 // benchRule is a rule and its life.
@@ -62,6 +65,14 @@ func planRules(o options, symbols []flood.Symbol) []*benchRule {
 		w := p.add(p.anySymbol(addAt == 0 && i%4 == 0), addAt)
 		if o.churn > 0 && i%4 >= 2 {
 			w.deleteAt = p.tick(addAt)
+		}
+	}
+	if o.silentClient {
+		for range silentRules {
+			s := &symbols[p.rng.IntN(len(symbols))]
+			p.add(domain.Rule{
+				Symbol: s.Name, Level: s.Price(2 * flood.Steps), Mode: domain.CrossAny, Rearm: domain.Every,
+			}, 0).Owner = silentOwner
 		}
 	}
 	return p.rules

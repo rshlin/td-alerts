@@ -37,9 +37,21 @@ type report struct {
 	RuleChanges    int64          `json:"rule_changes"` // that took effect during the flood
 	Reconnects     int            `json:"reconnects"`
 	Resyncs        int            `json:"resyncs"`
+	LongestPauseNS int64          `json:"longest_pause_ns"` // of the engine during the flood, within 0.1 s
+	LogBlockedNS   int64          `json:"log_blocked_ns"`   // how long the log has waited for clients
+	PeakLogBytes   int64          `json:"peak_log_bytes"`
+	LogEvicted     uint64         `json:"log_evicted"`
+	Stuck          *stuckReport   `json:"stuck,omitempty"`
 	PeakRSS        int64          `json:"peak_rss"`      // of the engine, the clients and the prepared feed
 	PreparedFeed   int64          `json:"prepared_feed"` // bytes
 	Problems       []string       `json:"problems"`
+}
+
+// stuckReport is what happened to the client of -stuck-client.
+type stuckReport struct {
+	Received int `json:"received"`
+	Dropped  int `json:"dropped"` // connections that the server has closed
+	Resyncs  int `json:"resyncs"`
 }
 
 // report compares what the subscribers have received with what the oracle expects.
@@ -48,6 +60,11 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 		Ticks: b.ticks, StaleTicks: b.stats.Stale, DuplicateTicks: b.stats.Duplicates,
 		RuleChanges: b.api.changes.Load(), IngestBlockedNS: b.stats.IngestBlockedNS,
 		TickToFlushNS: b.stats.TickToFlushNS, PeakRSS: b.peakRSS,
+		LongestPauseNS: int64(b.longestPause), LogBlockedNS: b.stats.Journal.BlockedNs,
+		PeakLogBytes: b.peakLogBytes, LogEvicted: b.stats.Journal.Evicted,
+	}
+	if r.PeakLogBytes > b.logLimit {
+		r.problem("the log took %d bytes, its limit is %d", r.PeakLogBytes, b.logLimit)
 	}
 	if b.stall != "" {
 		r.problem("%s", b.stall)
@@ -59,6 +76,9 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 		r.PreparedFeed += int64(len(f.prepared))
 	}
 	got := b.collect(r, generator)
+	if b.stuck != nil {
+		b.reportStuck(r)
+	}
 
 	if done := int(b.api.done.Load()); done < b.api.wanted {
 		r.problem("%d rule changes were not acknowledged: the alerts cannot be checked", b.api.wanted-done)
@@ -144,6 +164,28 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 	return got
 }
 
+// reportStuck checks what the stuck client got. The oracle cannot: a part is missing.
+func (b *bench) reportStuck(r *report) {
+	s := b.stuck
+	r.Stuck = &stuckReport{Received: len(s.fires), Dropped: s.dropped, Resyncs: s.resyncs}
+	if s.dropped != 1 || s.resyncs != 1 {
+		r.problem("the stuck client was disconnected %d times and got %d resyncs, want 1 and 1", s.dropped, s.resyncs)
+	}
+	if s.disorder > 0 {
+		r.problem("the stuck client: %d alerts out of order: %q", s.disorder, s.samples)
+	}
+	owned := map[string]bool{}
+	for _, rule := range b.rules {
+		owned[rule.ID] = rule.Owner == s.owner
+	}
+	for _, at := range s.slots {
+		if !owned[at.rule] {
+			r.problem("the stuck client got alerts of rule %s, which is not of %s", at.rule, s.owner)
+			return
+		}
+	}
+}
+
 // check asks the oracle.
 func (r *report) check(planned []*benchRule, policies oracle.Policies, generator *flood.Generator, got []oracle.Fire) error {
 	rules := make([]oracle.Rule, 0, len(planned))
@@ -195,6 +237,10 @@ func (r *report) print(w io.Writer, asJSON bool) error {
 	if r.DueToReceiptNS != nil {
 		due = fmt.Sprintf("%s; reads at most %v behind schedule", line(*r.DueToReceiptNS), us(*r.MaxLagNS))
 	}
+	stuck := "none"
+	if s := r.Stuck; s != nil {
+		stuck = fmt.Sprintf("%d alerts received, disconnected %d times, %d resyncs", s.Received, s.Dropped, s.Resyncs)
+	}
 	result := "CLEAN"
 	if len(r.Problems) > 0 {
 		result = "FAILED"
@@ -210,6 +256,9 @@ expected         %d
 received         %d: duplicates %d, missing %d, unexpected %d, of another owner %d
 rule changes     %d during the flood
 clients          %d reconnects, %d resyncs
+stuck client     %s
+engine           longest pause %v
+log              at most %.1f MiB, %d alerts evicted, waited %v for clients
 peak RSS         %d MiB, of which prepared feed %d MiB
 %s
 `,
@@ -217,7 +266,8 @@ peak RSS         %d MiB, of which prepared feed %d MiB
 		r.StaleTicks, r.DuplicateTicks,
 		r.AlertsPerSecond, line(r.TickToFlushNS), line(r.TickToReceiptNS), due,
 		r.Expected, r.Received, r.Duplicates, r.Missing, r.Unexpected, r.Misrouted,
-		r.RuleChanges, r.Reconnects, r.Resyncs, r.PeakRSS>>20, r.PreparedFeed>>20, result)
+		r.RuleChanges, r.Reconnects, r.Resyncs, stuck, time.Duration(r.LongestPauseNS).Round(time.Millisecond),
+		float64(r.PeakLogBytes)/(1<<20), r.LogEvicted, time.Duration(r.LogBlockedNS).Round(time.Millisecond), r.PeakRSS>>20, r.PreparedFeed>>20, result)
 	for _, p := range r.Problems {
 		if err == nil {
 			_, err = fmt.Fprintln(w, "-", p)
