@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"io/fs"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -15,12 +16,32 @@ import (
 	"td-alerts/internal/flood"
 )
 
+// readSources opens whatever the binary may be built from. go test reuses a cached result
+// only while the files that the test has opened are the same, and it does not see those
+// of a go build.
+func readSources(t *testing.T) {
+	t.Helper()
+	for _, root := range []string{"../../go.mod", "../../go.sum", "../../cmd", "../../internal"} {
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			_, err = os.ReadFile(path)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestBinaryMatchesOracle runs the real td-alerts, from its environment to its exit code.
 func TestBinaryMatchesOracle(t *testing.T) {
 	cfg := flood.Config{Seed: 5, Symbols: 50, Ticks: 100_000, GapProb: 0.05, TSStep: 40 * time.Millisecond, Parts: 1}
 	source := httptest.NewServer(newServer(cfg, 0, func(result) {}).handler())
 	defer source.Close()
 
+	readSources(t)
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "td-alerts")
 	if out, err := exec.Command("go", "build", "-o", binary, "td-alerts/cmd/td-alerts").CombinedOutput(); err != nil {

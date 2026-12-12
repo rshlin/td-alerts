@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"td-alerts/internal/app"
@@ -14,16 +15,13 @@ func TestFloodGetsNoSecretsOfTheLiveFeed(t *testing.T) {
 		_, _ = w.Write([]byte(`{"Ticks":1,"Symbols":1,"Parts":1}`))
 	}))
 	defer server.Close()
-	s := app.Settings{
-		Feed: "ws", FeedURL: "wss://feed.example/?apikey=s3cret", FeedHeader: "X-Api-Key: s3cret",
-		FeedSubscribe: "s3cret", FeedHeartbeat: "s3cret",
-	}
+	key := app.NewSecret("s3cret")
+	s := app.Settings{Feed: "ws", FeedURL: key, FeedHeader: key, FeedSubscribe: key, FeedHeartbeat: key}
 	if _, err := connectTo(server.URL, "ws", &s); err != nil {
 		t.Fatal(err)
 	}
-	if want := "ws" + server.URL[len("http"):] + "/ws"; string(s.FeedURL) != want ||
-		s.FeedHeader != "" || s.FeedSubscribe != "" || s.FeedHeartbeat != "" {
-		t.Errorf("url %q, header %q, subscribe %q, heartbeat %q",
-			string(s.FeedURL), string(s.FeedHeader), string(s.FeedSubscribe), string(s.FeedHeartbeat))
+	got := []string{s.FeedURL.Reveal(), s.FeedHeader.Reveal(), s.FeedSubscribe.Reveal(), s.FeedHeartbeat.Reveal()}
+	if want := []string{"ws" + server.URL[len("http"):] + "/ws", "", "", ""}; !slices.Equal(got, want) {
+		t.Errorf("url, header, subscribe, heartbeat: %q, want %q", got, want)
 	}
 }

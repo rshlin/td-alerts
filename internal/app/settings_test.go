@@ -26,11 +26,18 @@ func TestPrintedSettingsHideTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var log strings.Builder
-	slog.New(slog.NewTextHandler(&log, nil)).Info("", "settings", s, "url", s.FeedURL)
-	slog.New(slog.NewJSONHandler(&log, nil)).Info("", "settings", s, "url", s.FeedURL)
-	printed := fmt.Sprintf("%v %+v %#v %s %q %x", s, &s, s, s.FeedURL, s.FeedHeader, s.FeedSubscribe)
-	for _, text := range []string{string(asJSON), log.String(), printed} {
+	var printed strings.Builder
+	printed.Write(asJSON)
+	slog.New(slog.NewTextHandler(&printed, nil)).Info("", "settings", s, "url", s.FeedURL)
+	slog.New(slog.NewJSONHandler(&printed, nil)).Info("", "settings", s, "url", s.FeedURL)
+	// fmt calls no methods for %p and %w, and none on what an unexported field holds.
+	unexported := struct{ settings Settings }{s}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%x", "%d", "%p", "%w"} {
+		for _, value := range []any{s, &s, s.FeedURL, &s.FeedURL, unexported, &unexported} {
+			_, _ = fmt.Fprintf(&printed, "\n"+verb+": "+verb, value, value)
+		}
+	}
+	for text := range strings.Lines(printed.String()) {
 		if strings.Contains(text, "s3cret") || strings.Contains(text, fmt.Sprintf("%x", "s3cret")) {
 			t.Errorf("the key is in %s", text)
 		}

@@ -60,11 +60,11 @@ func LoadSettings() (Settings, error) {
 		FiringCap:          env.positive("FIRING_CAP", 256),
 		ReadBuffer:         env.positive("READ_BUFFER", 512<<10),
 		Feed:               env.oneOf("FEED", "none", "ws", "http"),
-		FeedURL:            Secret(env.text("FEED_URL", "")),
-		FeedHeader:         Secret(env.text("FEED_HEADER", "")),
+		FeedURL:            NewSecret(env.text("FEED_URL", "")),
+		FeedHeader:         NewSecret(env.text("FEED_HEADER", "")),
 		FeedConnections:    env.positive("FEED_CONNECTIONS", 1),
-		FeedSubscribe:      Secret(env.text("FEED_SUBSCRIBE", "")),
-		FeedHeartbeat:      Secret(env.text("FEED_HEARTBEAT", "")),
+		FeedSubscribe:      NewSecret(env.text("FEED_SUBSCRIBE", "")),
+		FeedHeartbeat:      NewSecret(env.text("FEED_HEARTBEAT", "")),
 		FeedHeartbeatEvery: env.duration("FEED_HEARTBEAT_EVERY", 10*time.Second),
 		Decoder:            env.oneOf("DECODER", "scan", "stdjson"),
 		SymbolKey:          env.oneOf("SYMBOL_KEY", "symbol", "symbol_exchange"),
@@ -84,12 +84,12 @@ func LoadSettings() (Settings, error) {
 	switch s.Feed {
 	case "ws":
 		s.Framing = env.oneOf("FRAMING", "websocket")
-		env.checkURL("FEED_URL", string(s.FeedURL), "ws", "wss")
+		env.checkURL("FEED_URL", s.FeedURL.Reveal(), "ws", "wss")
 	case "http":
 		s.Framing = env.oneOf("FRAMING", "ndjson", "sse")
-		env.checkURL("FEED_URL", string(s.FeedURL), "http", "https")
+		env.checkURL("FEED_URL", s.FeedURL.Reveal(), "http", "https")
 	}
-	if _, _, ok := splitHeader(string(s.FeedHeader)); !ok && s.FeedHeader != "" {
+	if _, _, ok := splitHeader(s.FeedHeader.Reveal()); !ok && s.FeedHeader != (Secret{}) {
 		env.fail("FEED_HEADER", `must look like "Name: value", without spaces in the name and on one line`)
 	}
 	return s, errors.Join(env.errs...)

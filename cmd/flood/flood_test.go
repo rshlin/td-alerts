@@ -84,11 +84,12 @@ func TestFeedMatchesOracle(t *testing.T) {
 			}
 			settings.HTTPAddr, settings.RulesDB = "127.0.0.1:0", filepath.Join(t.TempDir(), "rules.db")
 			settings.Feed, settings.Framing, settings.FeedConnections = tt.feed, tt.framing, tt.connections
-			settings.FeedURL = app.Secret(source.URL + tt.path)
+			settings.FeedURL = app.NewSecret(source.URL + tt.path)
 			if tt.feed == "ws" {
-				settings.FeedURL = app.Secret("ws" + strings.TrimPrefix(source.URL, "http") + tt.path)
+				settings.FeedURL = app.NewSecret("ws" + strings.TrimPrefix(source.URL, "http") + tt.path)
 			}
-			settings.FeedSubscribe, settings.FeedHeartbeat, settings.FeedHeartbeatEvery = "hello", "beat", time.Millisecond
+			settings.FeedSubscribe, settings.FeedHeartbeat = app.NewSecret("hello"), app.NewSecret("beat")
+			settings.FeedHeartbeatEvery = time.Millisecond
 			s, err := service.New(settings)
 			if err != nil {
 				t.Fatal(err)

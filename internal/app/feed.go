@@ -35,7 +35,8 @@ type feedCounters struct {
 // shards are behind: ingest_blocked_ns and queue_depth tell the two apart.
 type feedActivity struct {
 	lastBytes atomic.Int64 // time of the latest read that gave any, at first of NewEngine, ns
-	_         [cacheLine - 8]byte
+	notices   notices      // used only by the goroutine of the connection
+	_         [cacheLine]byte
 }
 
 // init makes the silence of every connection count from now on.
@@ -94,16 +95,16 @@ func (e *Engine) RunFeed(ctx context.Context) {
 
 func (s *Settings) feed() (ports.Transport, ports.Framing) {
 	header := http.Header{}
-	if name, value, ok := splitHeader(string(s.FeedHeader)); ok {
+	if name, value, ok := splitHeader(s.FeedHeader.Reveal()); ok {
 		header.Set(name, value)
 	}
 	if s.Feed == "ws" {
 		return ws.New(ws.Config{
-			URL: string(s.FeedURL), Header: header, Subscribe: string(s.FeedSubscribe),
-			Heartbeat: string(s.FeedHeartbeat), HeartbeatEvery: s.FeedHeartbeatEvery,
+			URL: s.FeedURL.Reveal(), Header: header, Subscribe: s.FeedSubscribe.Reveal(),
+			Heartbeat: s.FeedHeartbeat.Reveal(), HeartbeatEvery: s.FeedHeartbeatEvery,
 		}), framing.WebSocket()
 	}
-	t := httpstream.New(httpstream.Config{URL: string(s.FeedURL), Header: header})
+	t := httpstream.New(httpstream.Config{URL: s.FeedURL.Reveal(), Header: header})
 	if s.Framing == "sse" {
 		return t, framing.SSE()
 	}
@@ -150,5 +151,5 @@ func (e *Engine) connect(ctx context.Context, t ports.Transport, f ports.Framing
 	}
 	e.feed.connected.Add(1)
 	defer e.feed.connected.Add(-1)
-	return e.ingest(ctx, activeConn{conn, a}, f)
+	return e.ingest(ctx, activeConn{conn, a}, f, &a.notices)
 }
