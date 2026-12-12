@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>td-alerts</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f7; --panel: #fff; --line: #d5d9e0; --text: #14171c; --dim: #59616e;
+  --accent: #1a56c4; --on-accent: #fff; --good: #11703a; --bad: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101317; --panel: #1a1e24; --line: #343b45; --text: #f1f3f6; --dim: #a3acb9;
+    --accent: #8ab4ff; --on-accent: #0d1a30; --good: #66d695; --bad: #ff8a80;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; padding: 1rem; min-height: 100vh; display: flex; flex-direction: column; gap: 1rem;
+  background: var(--bg); color: var(--text); font: 1.125rem/1.4 system-ui, sans-serif;
+}
+header { display: flex; align-items: baseline; gap: 1rem; }
+h1 { margin: 0; font-size: 1.5rem; }
+h2 { margin: 0 0 .5rem; font-size: 1.25rem; }
+.dim { color: var(--dim); }
+.good { color: var(--good); }
+.bad { color: var(--bad); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: .5rem; padding: .75rem 1rem; }
+#tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr)); gap: .75rem; }
+#tiles .value { font-size: 2.25rem; font-weight: 650; line-height: 1.2; white-space: nowrap; }
+#tiles .note { min-height: 1.4em; font-size: 1rem; }
+table, #tiles { font-variant-numeric: tabular-nums; }
+main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 27rem; gap: 1rem; }
+#feed { display: flex; flex-direction: column; }
+.scroll { flex: 1 1 22rem; height: 22rem; overflow: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .25rem .75rem .25rem 0; text-align: left; white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--panel); color: var(--dim); font-weight: 500; }
+td { border-top: 1px solid var(--line); }
+.number { text-align: right; }
+form { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+label { display: grid; gap: .25rem; color: var(--dim); }
+input, select, button {
+  width: 100%; padding: .5rem; font: inherit; color: var(--text);
+  background: var(--bg); border: 1px solid var(--dim); border-radius: .375rem;
+}
+button { cursor: pointer; }
+form button { grid-column: 1 / -1; background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+#message { min-height: 1.4em; margin: .5rem 0; overflow-wrap: anywhere; }
+#rules { margin: 0; padding: 0; list-style: none; }
+#rules li { display: grid; grid-template-columns: 1fr auto; gap: 0 .75rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); }
+#rules span { overflow-wrap: anywhere; }
+#rules button { grid-row: 1 / 3; grid-column: 2; }
+@media (max-width: 60rem) { main { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>td-alerts</h1>
+  <span id="status" role="status" class="dim">connecting</span>
+</header>
+<section id="tiles" aria-label="Engine statistics"></section>
+<main>
+  <section id="feed" class="panel">
+    <h2>Latest alerts <span class="dim">(a sample of the stream)</span></h2>
+    <div class="scroll" tabindex="0" aria-label="Latest alerts">
+      <table>
+        <thead><tr>
+          <th class="number">Seq</th><th>Symbol</th><th>Direction</th><th class="number">Price</th>
+          <th>Rule</th><th class="number">Firing no.</th><th>Tick time</th>
+        </tr></thead>
+        <tbody id="alerts"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="panel">
+    <h2>New rule</h2>
+    <form id="create">
+      <label>Symbol, or * for all <input name="symbol" required autocomplete="off" spellcheck="false"></label>
+      <label>Level <input name="level" type="number" step="any" required></label>
+      <label>Last price <select name="mode">
+        <option value="crosses">crosses</option>
+        <option value="crosses_up">crosses up</option>
+        <option value="crosses_down">crosses down</option>
+        <option value="is_above">is above</option>
+        <option value="is_below">is below</option>
+      </select></label>
+      <label>Fires <select name="rearm">
+        <option value="every">every time</option>
+        <option value="once">once</option>
+        <option value="cooldown">with a cooldown</option>
+      </select></label>
+      <label id="cooldown" hidden>Cooldown, seconds <input name="cooldown" type="number" min="0.001" step="any" value="10" required disabled></label>
+      <button>Create rule</button>
+    </form>
+    <p id="message" role="status"></p>
+    <h2>Rules created here</h2>
+    <ul id="rules"></ul>
+  </section>
+</main>
+<script>
+"use strict";
+
+const OWNER = "demo"; // owns the rules created here, so that they survive a reload
+const MAX_ROWS = 50;
+const DRAW_MS = 100;
+const STATS_MS = 1000;
+const CONNECT_MS = 1000;
+
+const $ = (id) => document.getElementById(id);
+
+function element(tag, className = "", text = "") {
+  const e = document.createElement(tag);
+  e.className = className;
+  e.textContent = text;
+  return e;
+}
+
+// Statistics
+
+const integer = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 4 });
+
+function duration(ns) {
+  for (const [unit, size] of [["s", 1e9], ["ms", 1e6], ["µs", 1e3]]) {
+    if (ns >= size) return `${Number((ns / size).toPrecision(3))} ${unit}`;
+  }
+  return `${ns} ns`;
+}
+
+const latency = (q) => (s) => s.tick_to_flush_ns?.max > 0 ? duration(s.tick_to_flush_ns[q]) : undefined;
+const mustBeZero = (n) => n === 0 ? "good" : "bad";
+
+// Each value gets the statistics and the growth per second of a counter. A tile
+// without a value is hidden.
+const tiles = [
+  { label: "Ticks / s", value: (s, rate) => compact.format(rate((s) => s.ticks)), note: (s) => `${integer.format(s.ticks)} in total` },
+  { label: "Alerts / s", value: (s, rate) => compact.format(rate((s) => s.firings)), note: (s) => `${integer.format(s.firings)} in total` },
+  { label: "Tick to flush, p50", value: latency("p50"), note: () => "since the start" },
+  { label: "Tick to flush, p99", value: latency("p99"), note: () => "since the start" },
+  { label: "Tick to flush, p99.9", value: latency("p999"), note: () => "since the start" },
+  { label: "Symbols", value: (s) => s.symbols && integer.format(s.symbols) },
+  { label: "Rule slots", value: (s) => s.slots && integer.format(s.slots), note: () => "rule × symbol" },
+  { label: "Queue depth", value: (s) => s.queue_depth && integer.format(Math.max(0, ...s.queue_depth)), note: (s) => `by shard: ${s.queue_depth.join(" ")}` },
+  { label: "Feed held back", value: (s) => duration(s.ingest_blocked_ns), note: (s, rate) => `${duration(Math.round(rate((s) => s.ingest_blocked_ns)))} in the last second` },
+  { label: "Journal", value: (s) => s.journal?.log_bytes === undefined ? undefined : `${compact.format(s.journal.log_bytes / 2 ** 20)} MiB` },
+  { label: "fire_no errors", value: (s) => s.journal?.fire_no_errors, look: (s) => mustBeZero(s.journal.fire_no_errors), note: () => "lost or repeated" },
+  { label: "Resyncs", value: (s) => s.journal?.resyncs, look: (s) => mustBeZero(s.journal.resyncs), note: () => "clients that lost alerts" },
+];
+for (const tile of tiles) {
+  tile.box = element("div", "panel");
+  tile.box.hidden = true;
+  tile.valueBox = element("div", "value");
+  tile.noteBox = element("div", "note dim");
+  tile.box.append(element("div", "dim", tile.label), tile.valueBox, tile.noteBox);
+  $("tiles").append(tile.box);
+}
+
+let previous = null; // { stats, at }
+
+function showStats(stats) {
+  const at = performance.now();
+  // A counter that fell belongs to a restarted engine.
+  const rate = (counter) => {
+    const grown = previous ? counter(stats) - counter(previous.stats) : 0;
+    return grown > 0 ? grown * 1000 / (at - previous.at) : 0;
+  };
+  for (const tile of tiles) {
+    const value = tile.value(stats, rate);
+    tile.box.hidden = value === undefined;
+    if (tile.box.hidden) continue;
+    tile.valueBox.textContent = value;
+    tile.valueBox.className = `value ${tile.look?.(stats) ?? ""}`;
+    tile.noteBox.textContent = tile.note?.(stats, rate) ?? "";
+  }
+  previous = { stats, at };
+}
+
+let polling = false;
+
+async function poll() {
+  if (polling || document.hidden) return;
+  polling = true;
+  try {
+    const reply = await fetch("/stats", { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    if (!reply.ok) throw new Error(`/stats: ${reply.status}`);
+    showStats(await reply.json());
+    $("status").textContent = "live";
+    $("status").className = "good";
+  } catch {
+    $("status").textContent = "no connection to the engine, retrying";
+    $("status").className = "bad";
+  }
+  polling = false;
+}
+
+// Alerts
+
+// Sample keeps the newest alerts of one stream. Receiving one must stay cheap at any
+// rate, so an alert is parsed only if it is still here when the page is drawn.
+class Sample {
+  constructor() {
+    this.source = null;
+    this.close();
+  }
+
+  open(url) {
+    if (this.source) return;
+    const source = new EventSource(url);
+    this.source = source;
+    source.onmessage = (event) => {
+      this.waiting[this.next] = event;
+      this.next = (this.next + 1) % MAX_ROWS;
+    };
+    // EventSource would reconnect by itself, but with Last-Event-ID, which asks for
+    // everything missed.
+    source.onerror = () => { if (this.source === source) this.close(); };
+  }
+
+  close() {
+    this.source?.close();
+    this.source = null;
+    this.waiting = [];
+    this.next = 0;
+    this.newest = null; // sequence number, null until this connection has sent an alert
+  }
+
+  // take returns the alerts that came since the last call, the oldest first.
+  take() {
+    const events = [...this.waiting.slice(this.next), ...this.waiting.slice(0, this.next)];
+    this.waiting = [];
+    this.next = 0;
+    if (events.length > 0) this.newest = Number(events.at(-1).lastEventId);
+    return events.map((event) => ({ ...JSON.parse(event.data), seq: event.lastEventId }));
+  }
+}
+
+const everything = new Sample();
+// In a flood the sample above hardly ever holds an alert of a rule created here.
+const own = new Sample();
+
+// A stream of an owner starts where the owner's last one ended. After a pause that would
+// replay old alerts and count them as slow ones in the latency of the engine. So this one
+// starts at an alert that has just come.
+function connect() {
+  if (document.hidden) return;
+  everything.open("/alerts/stream?lossy=1");
+  if (everything.newest !== null) {
+    own.open(`/alerts/stream?owner=${OWNER}&lossy=1&last_event_id=${everything.newest - 1}`);
+  }
+}
+
+function seriesText(series) {
+  if (series.kind === "last") return "price";
+  const size = series.n ?? `${series.window_ms / 1000} s`;
+  return `${series.kind}(${size}${series.base ? `, ${series.base}` : ""})`;
+}
+
+const conditionText = (rule) => `${seriesText(rule.series)} ${rule.mode.replace("_", " ")} ${Number(rule.level.toPrecision(8))}`;
+const arrow = (alert) => alert.dir === "up" ? "▲ up" : "▼ down";
+
+const rows = [];
+let latest = [];
+
+function drawAlerts() {
+  const fresh = everything.take();
+  if (fresh.length === 0) return;
+  latest = [...fresh.reverse(), ...latest].slice(0, MAX_ROWS);
+  while (rows.length < latest.length) {
+    const row = element("tr");
+    for (const look of ["number", "", "", "number", "", "number", ""]) row.append(element("td", look));
+    $("alerts").append(row);
+    rows.push(row);
+  }
+  latest.forEach((alert, i) => {
+    const texts = [
+      alert.seq, alert.symbol, arrow(alert), alert.price, conditionText(alert), alert.fire_no,
+      new Date(alert.tick_ts / 1e6).toISOString().slice(11, 23),
+    ];
+    texts.forEach((text, column) => { rows[i].cells[column].textContent = text; });
+    rows[i].cells[2].className = alert.dir === "up" ? "good" : "bad";
+  });
+}
+
+// Rules
+
+const lastAlerts = new Map(); // text by rule ID
+const alertBoxes = new Map(); // element by rule ID
+
+function drawOwn() {
+  for (const alert of own.take()) {
+    lastAlerts.set(alert.rule_id, `${arrow(alert)} ${alert.symbol} at ${alert.price}, firing no. ${alert.fire_no}`);
+    const box = alertBoxes.get(alert.rule_id);
+    if (box) box.textContent = lastAlerts.get(alert.rule_id);
+  }
+}
+
+async function call(method, path, body) {
+  const reply = await fetch(path, { method, body: body && JSON.stringify(body) });
+  const answer = await reply.json();
+  if (!reply.ok) throw new Error(answer.error);
+  return answer.rules;
+}
+
+function say(text, look = "dim") {
+  $("message").textContent = text;
+  $("message").className = look;
+}
+
+async function showRules() {
+  const rules = await call("GET", `/rules?owner=${OWNER}`);
+  alertBoxes.clear();
+  $("rules").replaceChildren(...rules.map((rule) => {
+    const item = element("li");
+    const rearm = rule.rearm === "cooldown" ? `cooldown ${rule.cooldown_ms / 1000} s` : rule.rearm;
+    const remove = element("button", "", "Delete");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Delete the rule on ${rule.symbol}, ${conditionText(rule)}`);
+    remove.onclick = () => deleteRule(rule, remove);
+    const alertBox = element("span", "dim", lastAlerts.get(rule.id) ?? "no alert since the page was opened");
+    alertBoxes.set(rule.id, alertBox);
+    item.append(element("span", "", `${rule.symbol}: ${conditionText(rule)}, ${rearm}`), alertBox, remove);
+    return item;
+  }));
+}
+
+async function deleteRule(rule, button) {
+  button.disabled = true;
+  try {
+    await call("DELETE", `/rules/${encodeURIComponent(rule.id)}?owner=${OWNER}`);
+    say(`Deleted the rule on ${rule.symbol}.`);
+    await showRules();
+  } catch (err) {
+    say(err.message, "bad");
+    button.disabled = false;
+  }
+}
+
+const form = $("create");
+
+form.elements.rearm.onchange = () => {
+  const used = form.elements.rearm.value === "cooldown";
+  $("cooldown").hidden = !used;
+  form.elements.cooldown.disabled = !used;
+};
+
+form.onsubmit = async (event) => {
+  event.preventDefault();
+  const { symbol, level, mode, rearm, cooldown } = form.elements;
+  const rule = {
+    owner: OWNER, symbol: symbol.value.trim(), series: { kind: "last" },
+    mode: mode.value, level: level.valueAsNumber, rearm: rearm.value,
+  };
+  if (rule.rearm === "cooldown") rule.cooldown_ms = Math.round(cooldown.valueAsNumber * 1000);
+  const button = form.querySelector("button");
+  button.disabled = true;
+  try {
+    const sent = performance.now();
+    const [ack] = await call("POST", "/rules", rule);
+    const took = `Live after ${Math.ceil(performance.now() - sent)} ms`;
+    say(ack.baseline === null ? `${took}.` : `${took}, the price was ${ack.baseline}.`, "good");
+    await showRules();
+  } catch (err) {
+    say(err.message, "bad");
+  }
+  button.disabled = false;
+};
+
+// A hidden page costs the engine nothing.
+document.onvisibilitychange = () => {
+  if (document.hidden) {
+    everything.close();
+    own.close();
+  }
+  previous = null;
+  connect();
+  poll();
+};
+
+connect();
+poll();
+setInterval(connect, CONNECT_MS);
+setInterval(poll, STATS_MS);
+setInterval(() => { drawAlerts(); drawOwn(); }, DRAW_MS);
+form.reset();
+showRules().catch((err) => say(err.message, "bad"));
+</script>
+</body>
+</html>
