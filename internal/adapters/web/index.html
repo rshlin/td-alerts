@@ -82,24 +82,39 @@ form button { grid-column: 1 / -1; background: var(--accent); color: var(--on-ac
     <h2>New rule</h2>
     <form id="create">
       <label>Symbol, or * for all <input name="symbol" required autocomplete="off" spellcheck="false"></label>
-      <label>Level <input name="level" type="number" step="any" required></label>
-      <label>Last price <select name="mode">
+      <label>Series <select name="kind">
+        <option value="last">last price</option>
+        <option value="pct_change">change in %</option>
+        <option value="sma">simple average</option>
+        <option value="ema">exponential average</option>
+        <option value="volume_sum">volume sum</option>
+      </select></label>
+      <label data-for="sma ema">Number of ticks <input name="n" type="number" min="1" value="20" required></label>
+      <label data-for="pct_change volume_sum">Window, seconds <input name="window" type="number" min="0.001" step="any" value="60" required></label>
+      <label data-for="pct_change">Compared with <select name="base">
+        <option value="min">lowest in window</option>
+        <option value="max">highest in window</option>
+        <option value="first">first in window</option>
+        <option value="exact">price at its start</option>
+      </select></label>
+      <label>Condition <select name="mode">
         <option value="crosses">crosses</option>
         <option value="crosses_up">crosses up</option>
         <option value="crosses_down">crosses down</option>
         <option value="is_above">is above</option>
         <option value="is_below">is below</option>
       </select></label>
+      <label>Level <input name="level" type="number" step="any" required></label>
       <label>Fires <select name="rearm">
         <option value="every">every time</option>
         <option value="once">once</option>
         <option value="cooldown">with a cooldown</option>
       </select></label>
-      <label id="cooldown" hidden>Cooldown, seconds <input name="cooldown" type="number" min="0.001" step="any" value="10" required disabled></label>
+      <label data-for="cooldown">Cooldown, seconds <input name="cooldown" type="number" min="0.001" step="any" value="10" required></label>
       <button>Create rule</button>
     </form>
     <p id="message" role="status"></p>
-    <h2>Rules created here</h2>
+    <h2>Rules of owner demo</h2>
     <ul id="rules"></ul>
   </section>
 </main>
@@ -107,9 +122,9 @@ form button { grid-column: 1 / -1; background: var(--accent); color: var(--on-ac
 "use strict";
 
 const OWNER = "demo"; // owns the rules created here, so that they survive a reload
-const MAX_ROWS = 50;
+const MAX_ROWS = 200;
 const DRAW_MS = 100;
-const STATS_MS = 1000;
+const STATS_MS = 500;
 const CONNECT_MS = 1000;
 
 const $ = (id) => document.getElementById(id);
@@ -147,7 +162,7 @@ const tiles = [
   { label: "Symbols", value: (s) => s.symbols && integer.format(s.symbols) },
   { label: "Rule slots", value: (s) => s.slots && integer.format(s.slots), note: () => "rule × symbol" },
   { label: "Queue depth", value: (s) => s.queue_depth && integer.format(Math.max(0, ...s.queue_depth)), note: (s) => `by shard: ${s.queue_depth.join(" ")}` },
-  { label: "Feed held back", value: (s) => duration(s.ingest_blocked_ns), note: (s, rate) => `${duration(Math.round(rate((s) => s.ingest_blocked_ns)))} in the last second` },
+  { label: "Feed held back", value: (s) => duration(s.ingest_blocked_ns), note: (s, rate) => `${duration(Math.round(rate((s) => s.ingest_blocked_ns)))} per second` },
   { label: "Journal", value: (s) => s.journal?.log_bytes === undefined ? undefined : `${compact.format(s.journal.log_bytes / 2 ** 20)} MiB` },
   { label: "fire_no errors", value: (s) => s.journal?.fire_no_errors, look: (s) => mustBeZero(s.journal.fire_no_errors), note: () => "lost or repeated" },
   { label: "Resyncs", value: (s) => s.journal?.resyncs, look: (s) => mustBeZero(s.journal.resyncs), note: () => "clients that lost alerts" },
@@ -343,27 +358,39 @@ async function deleteRule(rule, button) {
 
 const form = $("create");
 
-form.elements.rearm.onchange = () => {
-  const used = form.elements.rearm.value === "cooldown";
-  $("cooldown").hidden = !used;
-  form.elements.cooldown.disabled = !used;
-};
+// A field that the chosen series or rearm does not use is hidden and not sent.
+function showFields() {
+  const chosen = [form.elements.kind.value, form.elements.rearm.value];
+  for (const label of form.querySelectorAll("[data-for]")) {
+    const used = label.dataset.for.split(" ").some((name) => chosen.includes(name));
+    label.hidden = !used;
+    label.querySelector("input, select").disabled = !used;
+  }
+}
+form.onchange = showFields;
+
+const milliseconds = (input) => input.disabled ? undefined : Math.round(input.valueAsNumber * 1000);
 
 form.onsubmit = async (event) => {
   event.preventDefault();
-  const { symbol, level, mode, rearm, cooldown } = form.elements;
+  const { symbol, kind, n, window, base, mode, level, rearm, cooldown } = form.elements;
   const rule = {
-    owner: OWNER, symbol: symbol.value.trim(), series: { kind: "last" },
-    mode: mode.value, level: level.valueAsNumber, rearm: rearm.value,
+    owner: OWNER, symbol: symbol.value.trim(),
+    series: {
+      kind: kind.value,
+      n: n.disabled ? undefined : n.valueAsNumber,
+      window_ms: milliseconds(window),
+      base: base.disabled ? undefined : base.value,
+    },
+    mode: mode.value, level: level.valueAsNumber, rearm: rearm.value, cooldown_ms: milliseconds(cooldown),
   };
-  if (rule.rearm === "cooldown") rule.cooldown_ms = Math.round(cooldown.valueAsNumber * 1000);
   const button = form.querySelector("button");
   button.disabled = true;
   try {
     const sent = performance.now();
     const [ack] = await call("POST", "/rules", rule);
     const took = `Live after ${Math.ceil(performance.now() - sent)} ms`;
-    say(ack.baseline === null ? `${took}.` : `${took}, the price was ${ack.baseline}.`, "good");
+    say(ack.baseline === null ? `${took}.` : `${took}, the value was ${ack.baseline}.`, "good");
     await showRules();
   } catch (err) {
     say(err.message, "bad");
@@ -388,6 +415,7 @@ setInterval(connect, CONNECT_MS);
 setInterval(poll, STATS_MS);
 setInterval(() => { drawAlerts(); drawOwn(); }, DRAW_MS);
 form.reset();
+showFields();
 showRules().catch((err) => say(err.message, "bad"));
 </script>
 </body>
