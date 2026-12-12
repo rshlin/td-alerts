@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
-	"time"
 
 	"td-alerts/internal/domain"
 	"td-alerts/internal/ports"
@@ -34,19 +33,42 @@ func (c *change) finish(r reply) {
 	close(c.done)
 }
 
-// answer sends the reply of c, or 503 if it takes longer than AckTimeout.
-func (a *api) answer(w http.ResponseWriter, r *http.Request, c *change) {
-	timeout := time.NewTimer(a.AckTimeout)
-	defer timeout.Stop()
-	var out reply
-	select {
-	case <-c.done:
-		out = c.reply
-	case <-timeout.C:
-		out = newReply(http.StatusServiceUnavailable, errorJSON(fmt.Errorf("not confirmed within %v, the change is still pending", a.AckTimeout)))
-	case <-r.Context().Done():
+// serve answers with the change that find returns, or else with the one that start begins
+// or joins. A new change needs one of the MaxPending places and gives it back, with
+// release, when it is finished. Without a place or a reply in AckTimeout the answer is 503.
+func (a *api) serve(w http.ResponseWriter, r *http.Request, body digest, find func() *change, start func() (c *change, started bool)) {
+	// The end of the request is no reason to leave without an answer: the client may have
+	// closed only its sending side, and net/http would send it 200.
+	ctx, cancel := context.WithTimeout(r.Context(), a.AckTimeout)
+	defer cancel()
+	c := find()
+	if c == nil {
+		select {
+		case a.pending <- struct{}{}:
+		case <-ctx.Done():
+			send(w, errorReply(fmt.Errorf("%w: too many unfinished rule changes", ports.ErrUnavailable)))
+			return
+		}
+		var started bool
+		if c, started = start(); !started {
+			a.release()
+		}
+	}
+	if c.body != body {
+		writeError(w, http.StatusConflict, errors.New("the Idempotency-Key was used with a different body"))
 		return
 	}
+	select {
+	case <-c.done:
+		send(w, c.reply)
+	case <-ctx.Done():
+		send(w, newReply(http.StatusServiceUnavailable, errorJSON(errors.New("not confirmed in time, the change is still pending"))))
+	}
+}
+
+func (a *api) release() { <-a.pending }
+
+func send(w http.ResponseWriter, out reply) {
 	if out.status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
 	}
@@ -65,7 +87,7 @@ func errorReply(err error) reply {
 }
 
 // keyedChanges finds the change of an Idempotency-Key. It keeps all unfinished changes,
-// whose number the engine limits, and the latest finished ones within max and maxBytes.
+// whose number MaxPending limits, and the latest finished ones within max and maxBytes.
 // The newest one is kept whatever its size: without it a retry would create its rules again.
 type keyedChanges struct {
 	max, maxBytes int
@@ -85,14 +107,20 @@ func newKeyedChanges(limit, maxBytes int) *keyedChanges {
 	return &keyedChanges{max: limit, maxBytes: maxBytes, byKey: map[digest]*change{}}
 }
 
-// do returns the change of key and starts it with create if there is none. ok is false
-// if key was used with another body. A change that has created nothing is forgotten, so
-// that the request can be repeated.
-func (k *keyedChanges) do(key, body digest, create func() (r reply, created bool)) (c *change, ok bool) {
+// get returns nil if there is no change of key.
+func (k *keyedChanges) get(key digest) *change {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.byKey[key]
+}
+
+// do returns the change of key and starts it with create if there is none. A change that
+// has created nothing is forgotten, so that the request can be repeated.
+func (k *keyedChanges) do(key, body digest, create func() (r reply, created bool)) (c *change, started bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if c := k.byKey[key]; c != nil {
-		return c, c.body == body
+		return c, false
 	}
 	c = newChange()
 	c.body = body
@@ -117,7 +145,8 @@ func (k *keyedChanges) do(key, body digest, create func() (r reply, created bool
 	return c, true
 }
 
-// create reports whether the rules are live. If not, they are not stored either.
+// create reports whether the rules are live. If not, they are not stored either, unless
+// the store fails to remove them.
 func (a *api) create(ctx context.Context, rules []*domain.Rule) (r reply, created bool) {
 	// Rules stored earlier could be loaded by the starting engine and then added again.
 	if err := a.Rules.Ready(ctx); err != nil {
@@ -137,11 +166,15 @@ func (a *api) create(ctx context.Context, rules []*domain.Rule) (r reply, create
 	}()
 
 	if err := a.Store.Put(ctx, rules); err != nil {
+		slog.Error("create rules", "err", err) // the client may have stopped waiting
 		return errorReply(err), false
 	}
 	acks, err := a.Rules.CreateRules(ctx, rules)
 	if err != nil {
-		return errorReply(errors.Join(err, a.unstore(ctx, rules))), false
+		if failed := a.unstore(ctx, rules); failed != nil {
+			return newReply(http.StatusInternalServerError, errorJSON(errors.Join(err, failed))), false
+		}
+		return errorReply(err), false
 	}
 	byID := make(map[string]*domain.RuleAck, len(acks))
 	for i := range acks {
@@ -175,28 +208,35 @@ func (a *api) unstore(ctx context.Context, rules []*domain.Rule) error {
 		return nil
 	}
 	err := fmt.Errorf("%d of %d refused rules are still stored: %w", failed, len(rules), first)
-	slog.Error("create rules", "err", err) // the client may have stopped waiting
+	slog.Error("create rules", "err", err)
 	return err
 }
 
+func (a *api) deletion(key ruleKey) *change {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.deleting[key]
+}
+
 // startDelete returns the running deletion of the rule or starts one.
-func (a *api) startDelete(ctx context.Context, key ruleKey) *change {
+func (a *api) startDelete(ctx context.Context, key ruleKey) (c *change, started bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if c := a.deleting[key]; c != nil {
-		return c
+		return c, false
 	}
-	c := newChange()
+	c = newChange()
 	a.deleting[key] = c
 	_, creating := a.creating[key]
 	go func() {
+		defer a.release()
 		r := a.delete(ctx, key, creating)
 		a.mu.Lock()
 		delete(a.deleting, key)
 		a.mu.Unlock()
 		c.finish(r)
 	}()
-	return c
+	return c, true
 }
 
 // delete removes the rule from the engine first and from the store once every shard has
@@ -214,6 +254,9 @@ func (a *api) delete(ctx context.Context, key ruleKey, creating bool) reply {
 	}
 	if err == nil {
 		err = a.Store.Delete(ctx, key.owner, key.id)
+		if err != nil && !errors.Is(err, ports.ErrRuleNotFound) {
+			slog.Error("delete a rule", "err", err)
+		}
 	}
 	if err != nil {
 		return errorReply(err)
