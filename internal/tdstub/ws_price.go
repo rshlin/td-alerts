@@ -98,10 +98,18 @@ func tickAt(in *wsInstrument, at time.Time, shift, maxLate time.Duration) (int64
 	}
 	b := in.series.bar(m.Add(-shift))
 	f := float64(at.Sub(m)) / float64(time.Minute)
-	f = math.Min(f, 1)
+	f = math.Min(f, 1) // a minute's last ticks settle on its close, the value the REST bar carries
 	noise := float64(wsHash(in.Symbol, at.UnixMilli()/250)%2001)/1000 - 1
-	p := b.Open + (b.Close-b.Open)*f + noise*(b.High-b.Low)*0.3
+	p := b.Open + (b.Close-b.Open)*f + noise*(b.High-b.Low)*0.3*(1-f)
 	p = math.Max(b.Low, math.Min(b.High, p)) * in.factor
 	scale := math.Pow10(in.series.Decimals)
 	return m.Unix(), math.Round(p*scale) / scale
+}
+
+// closeTick is the closing tick of the minute starting at m: the close of that minute's bar, exactly as
+// the REST half serves it.
+func closeTick(in *wsInstrument, m time.Time, shift time.Duration) (int64, float64) {
+	b := in.series.bar(m.Add(-shift))
+	scale := math.Pow10(in.series.Decimals)
+	return m.Unix(), math.Round(b.Close*in.factor*scale) / scale
 }
