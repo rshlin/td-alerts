@@ -2,6 +2,8 @@
 // once. The engine runs in this process and reads the feed from memory, but its rules
 // and its alerts go over HTTP on the loopback interface. The environment variables of
 // cmd/td-alerts apply, except for those of the feed, the address and the rule store.
+// With -flood-url the feed comes from a cmd/flood process instead, which must have been
+// started with -runs 0 and decides about the ticks.
 // The exit code is 1 if anything is wrong.
 package main
 
@@ -47,7 +49,9 @@ type options struct {
 
 	clients, reconnects int
 
-	seed       uint64
+	seed           uint64
+	floodURL, feed string
+
 	cpuProfile string
 	json       bool
 }
@@ -67,6 +71,8 @@ func parseOptions() (options, error) {
 	flag.IntVar(&o.clients, "clients", 4, "alert streams; the rules are divided between their owners")
 	flag.IntVar(&o.reconnects, "reconnects", 0, "connections of clients to cut during the flood")
 	flag.Uint64Var(&o.seed, "seed", 1, "seed of the flood, the rules and the cuts")
+	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections and -skew")
+	flag.StringVar(&o.feed, "feed", "ws", "format of the feed from -flood-url: ws, ndjson or sse")
 	flag.StringVar(&o.cpuProfile, "cpuprofile", "", "write a CPU profile of the flood to this file")
 	flag.BoolVar(&o.json, "json", false, "print the report as JSON")
 	flag.Parse()
@@ -120,8 +126,16 @@ func run(o options) (*report, error) {
 		Seed: o.seed, Symbols: o.symbols, Ticks: o.ticks, Rate: o.rate,
 		Skew: o.skew, GapProb: gapProb, TSStep: tsStep,
 	}
+	var remote *external
+	if o.floodURL != "" {
+		if remote, err = connectTo(o.floodURL, o.feed, &settings); err != nil {
+			return nil, err
+		}
+		cfg = remote.config
+		o.ticks, o.symbols, o.rate, o.connections, o.skew = cfg.Ticks, cfg.Symbols, cfg.Rate, cfg.Parts, cfg.Skew
+	}
 	generator := flood.New(cfg)
-	b := &bench{options: o, rules: planRules(o, generator.Symbols())}
+	b := &bench{options: o, remote: remote, rules: planRules(o, generator.Symbols())}
 
 	if b.service, err = service.New(settings); err != nil {
 		return nil, err
@@ -139,8 +153,10 @@ func run(o options) (*report, error) {
 	}
 	sortOps(ops)
 	b.schedule = newSchedule(ops)
-	if b.feeds, err = newFeeds(cfg, o.connections, b.schedule); err != nil {
-		return nil, err
+	if remote == nil {
+		if b.feeds, err = newFeeds(cfg, o.connections, b.schedule); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := b.run(); err != nil {
@@ -157,6 +173,7 @@ type bench struct {
 	subscribers []*subscriber
 	schedule    *schedule
 	feeds       []*feed
+	remote      *external // nil = the feeds are in this process
 
 	start, evaluated time.Time // of the flood: its begin, and when all ticks were evaluated
 	stats            app.Stats
@@ -191,6 +208,8 @@ func (b *bench) run() error {
 	}
 	// The service ends the streams only when they have delivered the whole journal,
 	// so this also brings to light what it sends beyond the expected number.
+	// A connection that the client has opened but never used holds up the shutdown.
+	b.api.client.CloseIdleConnections()
 	shutDown()
 	serving.Wait()
 	streams.Wait()
@@ -234,6 +253,9 @@ func (b *bench) flood(ctx context.Context, spawn func(*sync.WaitGroup, func() er
 			}
 			return b.service.Engine.Ingest(ctx, conn, framing.NDJSON())
 		})
+	}
+	if b.remote != nil {
+		spawn(&feeds, func() error { return b.remote.run(ctx, b.api, b.schedule) })
 	}
 	feeds.Wait()
 	b.api.feedEnded.Store(true)
