@@ -42,12 +42,13 @@ free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1
 stub_pid=""
 server_pid=""
 state=""
+# The trap runs under set -e: every step ends in || true, or a stopped server's status 143 would exit
+# the script before the container is stopped.
 cleanup() {
-	[ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null && wait "$server_pid" 2>/dev/null
-	[ -n "$stub_pid" ] && kill "$stub_pid" 2>/dev/null && wait "$stub_pid" 2>/dev/null
+	if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; fi
+	if [ -n "$stub_pid" ]; then kill "$stub_pid" 2>/dev/null || true; wait "$stub_pid" 2>/dev/null || true; fi
 	docker stop "$container" >/dev/null 2>&1 || true
-	[ -n "$state" ] && rm -f "$state"
-	return 0
+	if [ -n "$state" ]; then rm -f "$state" || true; fi
 }
 trap cleanup EXIT
 
