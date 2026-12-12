@@ -54,6 +54,7 @@ type Limiter struct {
 }
 
 type waiter struct {
+	tag     string
 	prio    domain.Priority
 	cost    int
 	granted bool
@@ -69,11 +70,11 @@ func NewLimiter(budget, reserve int, clock Clock) *Limiter {
 
 // Acquire waits until cost credits are available for the priority and takes them. A cancelled context
 // stops the wait and takes nothing.
-func (l *Limiter) Acquire(ctx context.Context, prio domain.Priority, cost int) (Ticket, error) {
+func (l *Limiter) Acquire(ctx context.Context, tag string, prio domain.Priority, cost int) (Ticket, error) {
 	if err := ctx.Err(); err != nil {
 		return Ticket{}, err
 	}
-	w := &waiter{prio: prio, cost: cost, ready: make(chan struct{})}
+	w := &waiter{tag: tag, prio: prio, cost: cost, ready: make(chan struct{})}
 	l.mu.Lock()
 	l.queue = append(l.queue, w)
 	l.dispatchLocked()
@@ -136,6 +137,19 @@ func (l *Limiter) Remaining() int {
 	defer l.mu.Unlock()
 	l.rollLocked()
 	return l.budget - l.granted
+}
+
+// Raise gives the waiters with the tag at least the priority. It has no effect on a waiter that is
+// already granted. It lets a caller with a higher priority join an in-flight call that still waits.
+func (l *Limiter) Raise(tag string, prio domain.Priority) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, w := range l.queue {
+		if w.tag == tag && prio < w.prio {
+			w.prio = prio
+		}
+	}
+	l.dispatchLocked()
 }
 
 // Waiting is the number of requests that wait for credits.

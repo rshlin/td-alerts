@@ -8,14 +8,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"td-alerts/app/marketdata/client"
 	"td-alerts/app/marketdata/domain"
+	"td-alerts/app/platform/apperr"
 )
-
-type key string
-
-func (k key) Reveal() string { return string(k) }
 
 type seen struct {
 	mu    sync.Mutex
@@ -40,7 +38,7 @@ func newServer(t *testing.T, handler http.HandlerFunc) (*client.Client, *seen) {
 		handler(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := client.New(client.Config{BaseURL: srv.URL + "/", APIKey: key("k3y")}, nil)
+	c, err := client.New(client.Config{BaseURL: srv.URL + "/", APIKey: "k3y", Timeout: time.Second}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +99,7 @@ func TestCreditHeadersAreParsed(t *testing.T) {
 	}
 }
 
-func TestFailureKinds(t *testing.T) {
+func TestFailureReasons(t *testing.T) {
 	tests := []struct {
 		name   string
 		status int
@@ -133,7 +131,7 @@ func TestFailureKinds(t *testing.T) {
 			})
 			_, err := c.Fetch(context.Background(), domain.Request{Endpoint: "time_series"})
 			if !errors.Is(err, tt.want) {
-				t.Fatalf("err %v, want kind %v", err, tt.want.Kind)
+				t.Fatalf("err %v, want kind %v", err, tt.want.Reason)
 			}
 			var de *domain.Error
 			errors.As(err, &de)
@@ -151,7 +149,7 @@ func TestNetworkErrorIsUnavailableAndHidesTheURL(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	url := srv.URL
 	srv.Close()
-	c, err := client.New(client.Config{BaseURL: url, APIKey: key("k3y")}, nil)
+	c, err := client.New(client.Config{BaseURL: url, APIKey: "k3y", Timeout: time.Second}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,11 +163,21 @@ func TestNetworkErrorIsUnavailableAndHidesTheURL(t *testing.T) {
 }
 
 func TestConfigValidateReportsEveryProblem(t *testing.T) {
-	err := client.Config{BaseURL: "api", APIKey: key(" ")}.Validate()
+	err := client.Config{BaseURL: "api", APIKey: " ", Timeout: time.Second}.Validate()
 	if err == nil || !strings.Contains(err.Error(), "REST_URL") || !strings.Contains(err.Error(), "API_KEY") {
 		t.Fatalf("err %v", err)
 	}
-	if err := (client.Config{BaseURL: "http://x", APIKey: key("k")}).Validate(); err != nil {
+	if err := (client.Config{BaseURL: "http://x", APIKey: "k", Timeout: time.Second}).Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFailuresMapToApperrKinds(t *testing.T) {
+	for status, want := range map[int]apperr.Kind{404: apperr.NotFound, 400: apperr.Invalid, 401: apperr.Unavailable, 429: apperr.Unavailable, 503: apperr.Unavailable} {
+		c, _ := newServer(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+		_, err := c.Fetch(context.Background(), domain.Request{Endpoint: "price"})
+		if !errors.Is(err, want) {
+			t.Errorf("status %d: %v is not %v", status, err, want)
+		}
 	}
 }

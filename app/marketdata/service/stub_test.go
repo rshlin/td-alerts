@@ -18,10 +18,6 @@ import (
 	"td-alerts/internal/tdstub"
 )
 
-type apiKey string
-
-func (k apiKey) Reveal() string { return string(k) }
-
 // stubClient starts the stub with a small credit window and a client for it.
 func stubClient(t *testing.T, limit int, now func() time.Time) (*client.Client, *httptest.Server) {
 	t.Helper()
@@ -42,7 +38,7 @@ func stubClient(t *testing.T, limit int, now func() time.Time) (*client.Client, 
 	}
 	srv := httptest.NewServer(stub.Handler())
 	t.Cleanup(srv.Close)
-	c, err := client.New(client.Config{BaseURL: srv.URL, APIKey: apiKey("test")}, nil)
+	c, err := client.New(client.Config{BaseURL: srv.URL, APIKey: "test", Timeout: 5 * time.Second}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +82,7 @@ func TestClientAndServiceAgainstTheStub(t *testing.T) {
 
 func TestBadKeyAgainstTheStubIsNotCached(t *testing.T) {
 	_, srv := stubClient(t, 5, nil)
-	c, err := client.New(client.Config{BaseURL: srv.URL, APIKey: apiKey("x")}, &http.Client{Transport: stripAuth{http.DefaultTransport}})
+	c, err := client.New(client.Config{BaseURL: srv.URL, APIKey: "x", Timeout: 5 * time.Second}, &http.Client{Transport: stripAuth{http.DefaultTransport}})
 	if err != nil {
 		t.Fatal(err)
 	}

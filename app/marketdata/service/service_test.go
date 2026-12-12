@@ -168,7 +168,7 @@ func TestCancelledCallerStopsWaitingForCredits(t *testing.T) {
 
 func TestRateLimitedCallRetriesInTheNextMinute(t *testing.T) {
 	fc := newFakeClock()
-	f := &fakeFetcher{script: []error{&domain.Error{Kind: domain.KindRateLimited, Status: 429, Credits: domain.NoCredits}}}
+	f := &fakeFetcher{script: []error{&domain.Error{Reason: domain.ReasonRateLimited, Status: 429, Credits: domain.NoCredits}}}
 	s := newService(t, 8, f, fc)
 	done := make(chan error, 1)
 	go func() { _, err := s.Get(context.Background(), req("quote", "A", domain.Backtest)); done <- err }()
@@ -186,7 +186,7 @@ func TestRateLimitedCallRetriesInTheNextMinute(t *testing.T) {
 }
 
 func TestTransientFailuresRetryThenGiveUp(t *testing.T) {
-	unavailable := &domain.Error{Kind: domain.KindUnavailable, Status: 503, Credits: domain.NoCredits}
+	unavailable := &domain.Error{Reason: domain.ReasonUnavailable, Status: 503, Credits: domain.NoCredits}
 	f := &fakeFetcher{script: []error{unavailable, unavailable}}
 	s := newService(t, 50, f, newFakeClock())
 	if _, err := s.Get(context.Background(), req("quote", "A", domain.Daily)); err != nil {
@@ -209,7 +209,7 @@ func TestTransientFailuresRetryThenGiveUp(t *testing.T) {
 
 func TestNoDataIsCachedForADayButUnauthorizedIsNot(t *testing.T) {
 	fc := newFakeClock()
-	noData := &domain.Error{Kind: domain.KindNoData, Status: 404, Credits: domain.NoCredits}
+	noData := &domain.Error{Reason: domain.ReasonNoData, Status: 404, Credits: domain.NoCredits}
 	f := &fakeFetcher{script: []error{noData, noData}}
 	s := newService(t, 50, f, fc)
 	r := req("earnings", "ZZZ", domain.Daily)
@@ -229,7 +229,7 @@ func TestNoDataIsCachedForADayButUnauthorizedIsNot(t *testing.T) {
 		t.Fatalf("%d calls after a day, want 2", f.calls.Load())
 	}
 
-	unauthorized := &domain.Error{Kind: domain.KindUnauthorized, Status: 401, Credits: domain.NoCredits}
+	unauthorized := &domain.Error{Reason: domain.ReasonUnauthorized, Status: 401, Credits: domain.NoCredits}
 	g := &fakeFetcher{script: []error{unauthorized, unauthorized}}
 	s = newService(t, 50, g, newFakeClock())
 	for range 2 {
@@ -261,5 +261,29 @@ func TestEndpointCostIsCharged(t *testing.T) {
 	}
 	if got := s.Limiter().Remaining(); got != 5 {
 		t.Fatalf("remaining %d, want 10-4-1", got)
+	}
+}
+
+func TestJoiningWithHigherPriorityRaisesTheWaitingCall(t *testing.T) {
+	fc := newFakeClock()
+	f := &fakeFetcher{}
+	s := newService(t, 1, f, fc)
+	if _, err := s.Get(context.Background(), req("quote", "A", domain.Daily)); err != nil {
+		t.Fatal(err)
+	}
+	var newsDone, dailyDone atomic.Bool
+	go func() { _, _ = s.Get(context.Background(), req("quote", "N", domain.News)); newsDone.Store(true) }()
+	eventually(t, "news waits", func() bool { return s.Limiter().Waiting() == 1 })
+	go func() { _, _ = s.Get(context.Background(), req("quote", "D", domain.Daily)); dailyDone.Store(true) }()
+	eventually(t, "daily waits", func() bool { return s.Limiter().Waiting() == 2 })
+	// A backtest asks for the news call: it now outranks the daily call and takes the next credit.
+	go func() { _, _ = s.Get(context.Background(), req("quote", "N", domain.Backtest)) }()
+	eventually(t, "joined", func() bool { return s.Limiter().Waiting() == 2 })
+	time.Sleep(20 * time.Millisecond)
+	fc.NextMinute()
+	eventually(t, "news call", newsDone.Load)
+	time.Sleep(10 * time.Millisecond)
+	if dailyDone.Load() {
+		t.Fatal("the daily call went first")
 	}
 }

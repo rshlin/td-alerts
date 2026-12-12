@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -19,8 +20,35 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// withKey adds the one required variable.
+func withKey(environ map[string]string) map[string]string {
+	environ["TWELVEDATA_API_KEY"] = "test-key"
+	return environ
+}
+
+func TestMarketDataConfig(t *testing.T) {
+	cfg, err := loadConfig(withKey(map[string]string{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := cfg.MarketData
+	if md.Client.BaseURL != "https://api.twelvedata.com" || md.Credits.CreditsPerMinute != 610 || md.Credits.BackgroundReserve != 0.1 {
+		t.Errorf("defaults: %q %d %v", md.Client.BaseURL, md.Credits.CreditsPerMinute, md.Credits.BackgroundReserve)
+	}
+	if fmt.Sprint(md.Client.APIKey) != "***" || md.Client.APIKey.Reveal() != "test-key" {
+		t.Errorf("key prints %v", md.Client.APIKey)
+	}
+	cfg, err = loadConfig(withKey(map[string]string{"TWELVEDATA_CREDITS_PER_MINUTE": "8", "TWELVEDATA_BACKGROUND_RESERVE": "0.25", "TWELVEDATA_REST_URL": "http://127.0.0.1:9"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MarketData.Credits.CreditsPerMinute != 8 || cfg.MarketData.Credits.Reserve() != 2 || cfg.MarketData.Client.BaseURL != "http://127.0.0.1:9" {
+		t.Errorf("overrides: %+v", cfg.MarketData)
+	}
+}
+
 func TestLoadConfigDefaults(t *testing.T) {
-	cfg, err := loadConfig(map[string]string{})
+	cfg, err := loadConfig(withKey(map[string]string{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +61,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 }
 
 func TestLoadConfigReadsEnvironment(t *testing.T) {
-	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": "0.0.0.0:8080", "LOG_LEVEL": "debug"})
+	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": "0.0.0.0:8080", "LOG_LEVEL": "debug"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +77,10 @@ func TestLoadConfigReportsEveryError(t *testing.T) {
 		want    []string
 	}{
 		{"parse", map[string]string{"LOG_LEVEL": "loud", "HTTP_SHUTDOWN_TIMEOUT": "soon"}, []string{`"loud"`, `"soon"`}},
-		{"validate", map[string]string{"HTTP_MAX_BODY_BYTES": "0", "HTTP_SHUTDOWN_TIMEOUT": "0s"}, []string{"HTTP_MAX_BODY_BYTES", "HTTP_SHUTDOWN_TIMEOUT"}},
+		{"missing key", map[string]string{}, []string{"TWELVEDATA_API_KEY"}},
+		{"marketdata", withKey(map[string]string{"TWELVEDATA_REST_URL": "api", "TWELVEDATA_CREDITS_PER_MINUTE": "0", "TWELVEDATA_BACKGROUND_RESERVE": "2"}),
+			[]string{"TWELVEDATA_REST_URL", "CREDITS_PER_MINUTE", "BACKGROUND_RESERVE"}},
+		{"validate", withKey(map[string]string{"HTTP_MAX_BODY_BYTES": "0", "HTTP_SHUTDOWN_TIMEOUT": "0s"}), []string{"HTTP_MAX_BODY_BYTES", "HTTP_SHUTDOWN_TIMEOUT"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -75,7 +106,7 @@ func TestServeStopsWhenContextIsDone(t *testing.T) {
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": addr})
+	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": addr}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +146,7 @@ func TestServeFailsWhenAddressIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": ln.Addr().String()})
+	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": ln.Addr().String()}))
 	if err != nil {
 		t.Fatal(err)
 	}

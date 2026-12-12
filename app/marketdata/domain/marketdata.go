@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"td-alerts/app/platform/apperr"
 )
 
 // Priority orders requests that wait for credits. A smaller value goes first.
@@ -80,27 +82,42 @@ type Response struct {
 	Credits Credits
 }
 
-// Kind classifies a failure.
-type Kind uint8
+// Reason says why a call failed, finer than an apperr kind: callers branch on it (cache, retry, pause).
+// AppKind maps it to the kind the web layer understands.
+type Reason uint8
 
 // The kinds of failure.
 const (
-	// KindNoData: the API says there is nothing here (unknown symbol, a plan without the endpoint).
+	// ReasonNoData: the API says there is nothing here (unknown symbol, a plan without the endpoint).
 	// The answer is cached for a day.
-	KindNoData Kind = iota + 1
-	// KindUnauthorized: the key is missing or wrong (401). Never cached.
-	KindUnauthorized
-	// KindInvalid: the request itself is wrong (400 and the other 4xx).
-	KindInvalid
-	// KindRateLimited: the minute is out of credits (429).
-	KindRateLimited
-	// KindUnavailable: network error or 5xx; worth a retry.
-	KindUnavailable
+	ReasonNoData Reason = iota + 1
+	// ReasonUnauthorized: the key is missing or wrong (401). Never cached.
+	ReasonUnauthorized
+	// ReasonInvalid: the request itself is wrong (400 and the other 4xx).
+	ReasonInvalid
+	// ReasonRateLimited: the minute is out of credits (429).
+	ReasonRateLimited
+	// ReasonUnavailable: network error or 5xx; worth a retry.
+	ReasonUnavailable
 )
 
-// Error is a failure of a call. Test for a kind with errors.Is(err, domain.ErrNoData).
+// AppKind is the apperr kind of the reason. An unknown symbol is not found; a bad request is invalid;
+// everything else (our key, the API's limits, the network) is a dependency that is unavailable.
+func (r Reason) AppKind() apperr.Kind {
+	switch r {
+	case ReasonNoData:
+		return apperr.NotFound
+	case ReasonInvalid:
+		return apperr.Invalid
+	}
+	return apperr.Unavailable
+}
+
+// Error is a failure of a call. Test for a reason with errors.Is(err, domain.ErrNoData) and for a kind
+// with errors.Is(err, apperr.NotFound). A caller that returns it to the web layer wraps it with
+// apperr.Errorf(reason.AppKind(), ...) because apperr.KindOf reads only *apperr.Error.
 type Error struct {
-	Kind    Kind
+	Reason  Reason
 	Status  int // HTTP status or the code in an error body; 0 for a network error
 	Message string
 	Credits Credits // the budget headers that came with the failure, NoCredits if none
@@ -109,23 +126,23 @@ type Error struct {
 
 // Sentinels for errors.Is.
 var (
-	ErrNoData       = &Error{Kind: KindNoData}
-	ErrUnauthorized = &Error{Kind: KindUnauthorized}
-	ErrInvalid      = &Error{Kind: KindInvalid}
-	ErrRateLimited  = &Error{Kind: KindRateLimited}
-	ErrUnavailable  = &Error{Kind: KindUnavailable}
+	ErrNoData       = &Error{Reason: ReasonNoData}
+	ErrUnauthorized = &Error{Reason: ReasonUnauthorized}
+	ErrInvalid      = &Error{Reason: ReasonInvalid}
+	ErrRateLimited  = &Error{Reason: ReasonRateLimited}
+	ErrUnavailable  = &Error{Reason: ReasonUnavailable}
 )
 
 // Error implements error.
 func (e *Error) Error() string {
-	names := map[Kind]string{
-		KindNoData:       "no data",
-		KindUnauthorized: "unauthorized",
-		KindInvalid:      "invalid request",
-		KindRateLimited:  "rate limited",
-		KindUnavailable:  "unavailable",
+	names := map[Reason]string{
+		ReasonNoData:       "no data",
+		ReasonUnauthorized: "unauthorized",
+		ReasonInvalid:      "invalid request",
+		ReasonRateLimited:  "rate limited",
+		ReasonUnavailable:  "unavailable",
 	}
-	s := "twelvedata: " + names[e.Kind]
+	s := "twelvedata: " + names[e.Reason]
 	if e.Status != 0 {
 		s += fmt.Sprintf(" (%d)", e.Status)
 	}
@@ -141,17 +158,20 @@ func (e *Error) Error() string {
 // Unwrap exposes the cause of a network failure.
 func (e *Error) Unwrap() error { return e.Err }
 
-// Is matches the sentinels by kind.
+// Is matches the sentinels by reason and apperr kinds by AppKind.
 func (e *Error) Is(target error) bool {
+	if k, ok := target.(apperr.Kind); ok {
+		return k == e.Reason.AppKind()
+	}
 	t, ok := target.(*Error)
-	return ok && t.Kind == e.Kind && t.Status == 0 && t.Message == "" && t.Err == nil
+	return ok && t.Reason == e.Reason && t.Status == 0 && t.Message == "" && t.Err == nil
 }
 
-// KindOf returns the kind of err, or 0 when err is not an *Error.
-func KindOf(err error) Kind {
+// ReasonOf returns the reason of err, or 0 when err is not an *Error.
+func ReasonOf(err error) Reason {
 	var e *Error
 	if errors.As(err, &e) {
-		return e.Kind
+		return e.Reason
 	}
 	return 0
 }

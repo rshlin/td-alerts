@@ -15,7 +15,7 @@ func mustAcquire(t *testing.T, l *service.Limiter, p domain.Priority) service.Ti
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	tk, err := l.Acquire(ctx, p, 1)
+	tk, err := l.Acquire(ctx, "", p, 1)
 	if err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
@@ -27,7 +27,7 @@ func start(l *service.Limiter, ctx context.Context, p domain.Priority) (granted 
 	granted = new(atomic.Bool)
 	errc = make(chan error, 1)
 	go func() {
-		_, err := l.Acquire(ctx, p, 1)
+		_, err := l.Acquire(ctx, "", p, 1)
 		if err == nil {
 			granted.Store(true)
 		}
@@ -45,7 +45,7 @@ func TestNeverMoreThanTheBudgetPerMinute(t *testing.T) {
 		var wg sync.WaitGroup
 		for range callers {
 			wg.Go(func() {
-				if _, err := l.Acquire(context.Background(), domain.Backtest, 1); err == nil {
+				if _, err := l.Acquire(context.Background(), "", domain.Backtest, 1); err == nil {
 					grants.Add(1)
 				}
 			})

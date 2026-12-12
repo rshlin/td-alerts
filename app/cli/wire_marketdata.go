@@ -1,6 +1,34 @@
 package cli
 
-// marketDataConfig holds the Twelve Data client settings, read from TWELVEDATA_* variables.
-type marketDataConfig struct{}
+import (
+	"errors"
 
-func wireMarketData(*wiring) error { return nil }
+	"td-alerts/app/marketdata/client"
+	marketdata "td-alerts/app/marketdata/service"
+)
+
+// marketDataConfig holds the Twelve Data settings, read from TWELVEDATA_* variables: the REST client
+// (REST_URL, API_KEY, HTTP_TIMEOUT) and the credit limiter (CREDITS_PER_MINUTE, BACKGROUND_RESERVE,
+// MAX_ATTEMPTS, BACKOFF_BASE, BACKOFF_MAX, NO_DATA_TTL).
+type marketDataConfig struct {
+	Client  client.Config
+	Credits marketdata.Config
+}
+
+// Validate checks the client and the limiter.
+func (c marketDataConfig) Validate() error {
+	return errors.Join(c.Client.Validate(), c.Credits.Validate())
+}
+
+func wireMarketData(w *wiring) error {
+	c, err := client.New(w.cfg.MarketData.Client, nil)
+	if err != nil {
+		return err
+	}
+	svc, err := marketdata.New(w.cfg.MarketData.Credits, c, marketdata.Options{})
+	if err != nil {
+		return err
+	}
+	w.marketData = svc
+	return nil
+}

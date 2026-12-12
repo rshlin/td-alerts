@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 
+	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/server"
 )
 
@@ -41,6 +42,8 @@ type wiring struct {
 	cfg         Config
 	logger      *slog.Logger
 	controllers server.Controllers
+	// marketData is the one door to Twelve Data REST; the daily, news and stream wiring take it.
+	marketData *marketdata.Service
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
 	workers []func(context.Context) error
