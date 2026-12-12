@@ -119,7 +119,7 @@ func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface, o
 	// The access log and recovery log with *gin.Context; let it see the request context.
 	r.ContextWithFallback = true
 
-	r.Use(requestID, accessLog(logger), recovery(logger), unescapePathParams, limitBody(cfg.MaxBodyBytes))
+	r.Use(requestID, accessLog(logger), recovery(logger), unescapePathParams, limitBody(cfg.MaxBodyBytes), rejectUnknownRuleFields)
 	r.NoRoute(noRoute)
 	r.NoMethod(noMethod)
 
