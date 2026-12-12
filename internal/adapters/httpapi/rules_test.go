@@ -50,6 +50,9 @@ func (e *fakeEngine) DeleteRule(_ context.Context, owner, id string) (domain.Rul
 	for i, r := range e.live {
 		if r.Owner == owner && r.ID == id {
 			e.live = append(e.live[:i], e.live[i+1:]...)
+			if r.Symbol == "*" {
+				return domain.RuleAck{RuleID: id, SymbolN: map[string]uint64{"AAPL": 2, "MSFT": 5}}, nil
+			}
 			return domain.RuleAck{RuleID: id, N: 9}, nil
 		}
 	}
@@ -154,7 +157,7 @@ func TestRuleLifecycle(t *testing.T) {
 		t.Fatalf("engine got %+v\nwant %+v", got, want)
 	}
 
-	wantReply := `{"rules":[{"id":"` + ids[0] + `","baseline":101,"n":7},{"id":"` + ids[1] + `","baseline":null,"n":0,"symbol_n":{"MSFT":3}}`
+	wantReply := `{"rules":[{"id":"` + ids[0] + `","baseline":101,"n":7},{"id":"` + ids[1] + `","baseline":null,"n":0,"symbols":1}`
 	wantEnd := `{"id":"` + ids[5] + `","baseline":3,"n":7,"other_n":4}]}` + "\n"
 	if !strings.HasPrefix(reply, wantReply) || !strings.HasSuffix(reply, wantEnd) {
 		t.Fatalf("got %s\nwant %s...%s", reply, wantReply, wantEnd)
@@ -182,6 +185,24 @@ func TestRuleLifecycle(t *testing.T) {
 		rules, _ := listed(t, url, "")
 		if status != step.status || reply != step.reply+"\n" || len(rules) != step.rules || len(engine.live) != step.rules {
 			t.Fatalf("%+v: got %d %s, %d rules stored, %d live", step, status, reply, len(rules), len(engine.live))
+		}
+	}
+}
+
+// A feed can have a million symbols, so an ack names them only to those who ask.
+func TestWildcardAckNamesTheSymbolsOnRequest(t *testing.T) {
+	const rule = `{"owner":"u1","symbol":"*","series":{"kind":"last"},"mode":"crosses","level":1,"rearm":"once"}`
+	for _, tt := range []struct{ query, created, deleted string }{
+		{"", `"symbols":1}]}`, `"symbols":2}]}`},
+		{"&symbol_n=1", `"symbols":1,"symbol_n":{"MSFT":3}}]}`, `"symbols":2,"symbol_n":{"AAPL":2,"MSFT":5}}]}`},
+	} {
+		url, engine := ruleServer(t)
+		if _, reply := call(t, http.MethodPost, url+"/rules?"+tt.query, rule); !strings.HasSuffix(reply, `"n":0,`+tt.created+"\n") {
+			t.Errorf("POST with %q: %s", tt.query, reply)
+		}
+		_, reply := call(t, http.MethodDelete, url+"/rules/"+engine.live[0].ID+"?owner=u1"+tt.query, "")
+		if !strings.HasSuffix(reply, `"n":0,`+tt.deleted+"\n") {
+			t.Errorf("DELETE with %q: %s", tt.query, reply)
 		}
 	}
 }

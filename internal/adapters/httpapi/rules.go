@@ -84,11 +84,23 @@ type ackJSON struct {
 	Baseline *float64          `json:"baseline"`
 	N        uint64            `json:"n"`
 	OtherN   uint64            `json:"other_n,omitempty"`
-	SymbolN  map[string]uint64 `json:"symbol_n,omitempty"`
+	Symbols  *int              `json:"symbols,omitempty"` // only of a wildcard rule
+	SymbolN  map[string]uint64 `json:"symbol_n,omitzero"` // only on request
 }
 
-func encodeAck(ack *domain.RuleAck) ackJSON {
-	out := ackJSON{ID: ack.RuleID, N: ack.N, OtherN: ack.OtherN, SymbolN: ack.SymbolN}
+// wantsSymbolN tells whether the acks shall name every symbol of a wildcard rule. With a
+// million symbols that is tens of megabytes per rule.
+func wantsSymbolN(r *http.Request) bool { return r.URL.Query().Get("symbol_n") == "1" }
+
+func encodeAck(ack *domain.RuleAck, withSymbolN bool) ackJSON {
+	out := ackJSON{ID: ack.RuleID, N: ack.N, OtherN: ack.OtherN}
+	if ack.SymbolN != nil {
+		symbols := len(ack.SymbolN)
+		out.Symbols = &symbols
+		if withSymbolN {
+			out.SymbolN = ack.SymbolN
+		}
+	}
 	if ack.HasBaseline {
 		out.Baseline = &ack.Baseline
 	}
@@ -106,10 +118,10 @@ func (a *api) createRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err)
 		return
 	}
-	ctx := context.WithoutCancel(r.Context())
+	ctx, withSymbolN := context.WithoutCancel(r.Context()), wantsSymbolN(r)
 	create := func() (reply, bool) {
 		defer a.release()
-		return a.create(ctx, rules)
+		return a.create(ctx, rules, withSymbolN)
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" {
@@ -146,7 +158,9 @@ func (a *api) listRules(w http.ResponseWriter, r *http.Request) {
 func (a *api) deleteRule(w http.ResponseWriter, r *http.Request) {
 	key := ruleKey{r.URL.Query().Get("owner"), r.PathValue("id")}
 	a.serve(w, r, digest{}, func() *change { return a.deletion(key) },
-		func() (*change, bool) { return a.startDelete(context.WithoutCancel(r.Context()), key) })
+		func() (*change, bool) {
+			return a.startDelete(context.WithoutCancel(r.Context()), key, wantsSymbolN(r))
+		})
 }
 
 // decodeRules reads one rule or an array of rules. Errors name the index of the
