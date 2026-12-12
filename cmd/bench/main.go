@@ -27,7 +27,8 @@ const (
 
 type options struct {
 	ticks, symbols, rate, connections int
-	skew                              float64
+	skew, late, duplicates            float64
+	dropStale, dropDuplicates         bool
 
 	rules, wildcard, churn int
 	reachable              float64
@@ -49,6 +50,10 @@ func parseOptions() (options, error) {
 	flag.IntVar(&o.rate, "rate", 0, "ticks per second, 0 = unlimited")
 	flag.IntVar(&o.connections, "connections", 1, "feed connections; each symbol stays on one")
 	flag.Float64Var(&o.skew, "skew", 0, "share of the ticks and of the rules on the first symbol, 0 = an equal share")
+	flag.Float64Var(&o.late, "late", 0, "share of the ticks with a timestamp one or two seconds too low")
+	flag.Float64Var(&o.duplicates, "duplicates", 0, "share of the ticks that repeat the previous one of their symbol")
+	flag.BoolVar(&o.dropStale, "drop-stale", false, "run with DROP_STALE=true")
+	flag.BoolVar(&o.dropDuplicates, "drop-duplicates", false, "run with DROP_DUPLICATES=true")
 	flag.IntVar(&o.rules, "rules", 10_000, "rules created before the flood")
 	flag.IntVar(&o.wildcard, "wildcard", 0, "wildcard rules; with -churn half are added and half are deleted during the flood")
 	flag.IntVar(&o.churn, "churn", 500, "rules added and rules deleted during the flood")
@@ -73,6 +78,8 @@ func parseOptions() (options, error) {
 		return o, errors.New("a count must not be negative")
 	case o.skew < 0 || o.skew > 1 || o.reachable < 0 || o.reachable > 1:
 		return o, errors.New("-skew and -reachable must be between 0 and 1")
+	case o.late < 0 || o.duplicates < 0 || o.late+o.duplicates > 1:
+		return o, errors.New("-late and -duplicates must not be negative or exceed 1 together")
 	}
 	return o, nil
 }

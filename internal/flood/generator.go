@@ -27,12 +27,19 @@ const (
 // Config describes a flood. Equal configs give equal floods.
 type Config struct {
 	Seed    uint64
-	Symbols int           // at least 1
-	Ticks   int           // in total, at most math.MaxUint32 if Replay is used
-	Rate    int           // messages per second, 0 = as fast as Fill is called
-	Skew    float64       // share of ticks that go to the first symbol, 0 = an equal share
-	GapProb float64       // chance that a tick jumps by tens of price steps
-	TSStep  time.Duration // event time between two messages; sent in whole seconds
+	Symbols int     // at least 1
+	Ticks   int     // in total, at most math.MaxUint32 if Places is used
+	Rate    int     // messages per second, 0 = as fast as Fill is called
+	Skew    float64 // share of ticks that go to the first symbol, 0 = an equal share
+	GapProb float64 // chance that a tick jumps by tens of price steps
+	// TSStep is the event time between two messages. It is sent in whole seconds, which
+	// must fit into 32 bits if Replay is used.
+	TSStep time.Duration
+
+	// Late and Duplicate are shares of the ticks, together at most 1. A late tick has a
+	// timestamp one or two seconds too low. A duplicate is the previous message of its
+	// symbol with the next n; a symbol that has none yet gets an ordinary tick.
+	Late, Duplicate float64
 
 	// With Parts > 1 Fill writes only every Parts-th symbol, from the one with index
 	// Part on: the feed of one of several connections. Ticks and Rate still count the
@@ -82,7 +89,7 @@ type Generator struct {
 	start   time.Time // when message 0 is due
 	maxLag  time.Duration
 
-	second     int64
+	second     int64 // in secondText
 	secondText []byte
 }
 
@@ -132,16 +139,16 @@ func (g *Generator) Fill(dst []byte) (n int, done bool) {
 func (g *Generator) write(dst []byte, end int) int {
 	out := dst[:0]
 	for g.sent < end && len(dst)-len(out) >= MaxMessage {
-		i, _ := g.walk.next()
+		i, _ := g.walk.next(g.sent)
 		if g.cfg.Parts > 1 && i%g.cfg.Parts != g.cfg.Part {
 			g.sent++
 			continue
 		}
-		if second := g.secondOf(g.sent); second != g.second {
-			g.second = second
-			g.secondText = strconv.AppendInt(g.secondText[:0], second, 10)
-		}
 		s, at := &g.symbols[i], &g.walk.at[i]
+		if at.second != g.second {
+			g.second = at.second
+			g.secondText = strconv.AppendInt(g.secondText[:0], at.second, 10)
+		}
 		out = append(out, s.prefix...)
 		out = append(out, g.secondText...)
 		out = append(out, `,"price":`...)
@@ -190,7 +197,7 @@ func (g *Generator) Places() map[string][]uint32 {
 	bySymbol := make([][]uint32, len(g.symbols))
 	w := newWalk(g.cfg)
 	for message := range g.cfg.Ticks {
-		i, _ := w.next()
+		i, _ := w.next(message)
 		bySymbol[i] = append(bySymbol[i], uint32(message))
 	}
 	places := make(map[string][]uint32, len(g.symbols))
@@ -200,24 +207,21 @@ func (g *Generator) Places() map[string][]uint32 {
 	return places
 }
 
-func (g *Generator) secondOf(message int) int64 {
-	return firstSecond + int64(message)*int64(g.cfg.TSStep)/int64(time.Second)
-}
-
 // Replay yields the ticks of each symbol that a full run of Fill sends, however
 // much of it was sent. A yielded slice is not used again.
 func (g *Generator) Replay() iter.Seq2[string, []oracle.Tick] {
 	return func(yield func(string, []oracle.Tick) bool) {
 		type sent struct {
-			message uint32
-			step    uint16
-			volume  uint16 // added by this tick
+			second uint32
+			step   uint16
+			volume uint16 // added by this tick
 		}
 		bySymbol := make([][]sent, len(g.symbols))
 		w := newWalk(g.cfg)
 		for message := range g.cfg.Ticks {
-			i, added := w.next()
-			bySymbol[i] = append(bySymbol[i], sent{uint32(message), uint16(w.at[i].step), uint16(added)})
+			i, added := w.next(message)
+			at := &w.at[i]
+			bySymbol[i] = append(bySymbol[i], sent{uint32(at.second), uint16(at.step), uint16(added)})
 		}
 		for i := range g.symbols {
 			s := &g.symbols[i]
@@ -226,7 +230,7 @@ func (g *Generator) Replay() iter.Seq2[string, []oracle.Tick] {
 			for k, m := range bySymbol[i] {
 				volume += uint64(m.volume)
 				ticks[k] = oracle.Tick{
-					TS:        g.secondOf(int(m.message)) * int64(time.Second),
+					TS:        int64(m.second) * int64(time.Second),
 					Price:     s.Price(int(m.step)),
 					DayVolume: float64(volume),
 					N:         uint64(k + 1),
@@ -246,12 +250,17 @@ type walk struct {
 	rng        rand.PCG
 	firstShare uint64 // of 2^32
 	gapShare   uint64 // of 2^32
-	at         []position
+	// A draw below duplicates makes a duplicate, any other one below disordered a late
+	// tick; both are parts of 2^32.
+	duplicates, disordered uint64
+	tsStep                 int64
+	at                     []position
 }
 
 type position struct {
 	step      int
 	volume, n uint64
+	second    int64 // the timestamp sent
 }
 
 func newWalk(cfg Config) walk {
@@ -263,6 +272,9 @@ func newWalk(cfg Config) walk {
 		rng:        *rand.NewPCG(cfg.Seed, 0),
 		firstShare: uint64(skew * (1 << 32)),
 		gapShare:   uint64(cfg.GapProb * (1 << 32)),
+		duplicates: uint64(cfg.Duplicate * (1 << 32)),
+		disordered: uint64((cfg.Duplicate + cfg.Late) * (1 << 32)),
+		tsStep:     int64(cfg.TSStep),
 		at:         make([]position, cfg.Symbols),
 	}
 	for i := range w.at {
@@ -273,12 +285,26 @@ func newWalk(cfg Config) walk {
 
 var smallMoves = [8]int{-2, -1, -1, 0, 0, 1, 1, 2}
 
-// next moves one symbol by one tick and returns its index and the traded volume.
-func (w *walk) next() (symbol int, added uint64) {
+// next moves one symbol by one tick, the given message of the flood, and returns its
+// index and the traded volume.
+func (w *walk) next(message int) (symbol int, added uint64) {
 	r := w.rng.Uint64()
 	if r>>32 >= w.firstShare {
 		symbol = 1 + int((r&(1<<32-1))*uint64(len(w.at)-1)>>32)
 	}
+	at := &w.at[symbol]
+	at.n++
+	second := firstSecond + int64(message)*w.tsStep/int64(time.Second)
+	if w.disordered > 0 {
+		r = w.rng.Uint64()
+		switch draw := r >> 32; {
+		case draw < w.duplicates && at.n > 1:
+			return symbol, 0
+		case draw >= w.duplicates && draw < w.disordered:
+			second -= 1 + int64(r&1)
+		}
+	}
+	at.second = second
 	r = w.rng.Uint64()
 	move := smallMoves[r&7]
 	if r>>32 < w.gapShare {
@@ -287,7 +313,6 @@ func (w *walk) next() (symbol int, added uint64) {
 			move = -move
 		}
 	}
-	at := &w.at[symbol]
 	step := at.step + move
 	if step < 0 {
 		step = -step
@@ -297,6 +322,5 @@ func (w *walk) next() (symbol int, added uint64) {
 	added = 1 + r>>10&1023
 	at.step = step
 	at.volume += added
-	at.n++
 	return symbol, added
 }

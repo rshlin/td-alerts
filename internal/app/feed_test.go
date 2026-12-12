@@ -180,8 +180,9 @@ func TestStatsShowASilentFeed(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("bytes have come", 61*time.Second, 0)
+		time.Sleep(30 * time.Second)
 		_ = theirs.Close()
-		time.Sleep(time.Minute)
+		time.Sleep(30 * time.Second)
 		check("disconnected", 121*time.Second, time.Minute)
 		cancel()
 		<-stopped

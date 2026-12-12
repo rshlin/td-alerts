@@ -14,7 +14,10 @@ import (
 )
 
 func TestReplayIsWhatWasSent(t *testing.T) {
-	g := New(Config{Seed: 7, Symbols: 5, Ticks: 20_000, Skew: 0.5, GapProb: 0.01, TSStep: 300 * time.Millisecond})
+	g := New(Config{
+		Seed: 7, Symbols: 5, Ticks: 20_000, Skew: 0.5, GapProb: 0.01, TSStep: 300 * time.Millisecond,
+		Late: 0.1, Duplicate: 0.05,
+	})
 	replay := map[string][]oracle.Tick{}
 	for symbol, ticks := range g.Replay() {
 		replay[symbol] = ticks
@@ -29,7 +32,7 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 
 	places := g.Places()
 	sent := map[string]int{}
-	total, gaps := 0, 0
+	total, gaps, late, duplicates := 0, 0, 0, 0
 	buf := make([]byte, 4*MaxMessage+17)
 	for done := false; !done; {
 		var n int
@@ -72,11 +75,22 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 			if !band[m.Symbol][price] {
 				t.Fatalf("%s: %v is not a price of the symbol", m.Symbol, price)
 			}
+			var previous oracle.Tick
 			if i > 0 {
-				previous := replay[m.Symbol][i-1]
-				if volume <= previous.DayVolume {
-					t.Fatalf("%s: day_volume did not grow", m.Symbol)
-				}
+				previous = replay[m.Symbol][i-1]
+			}
+			steps := firstSecond + int64(total)*3/10 - m.Timestamp
+			switch {
+			case volume == previous.DayVolume && price == previous.Price && want.TS == previous.TS:
+				duplicates++
+			case volume <= previous.DayVolume:
+				t.Fatalf("%s: day_volume did not grow", m.Symbol)
+			case steps == 1 || steps == 2:
+				late++
+			case steps != 0:
+				t.Fatalf("%s is %d s late", line, steps)
+			}
+			if i > 0 {
 				if step := g.Symbols()[0].Price(1) - g.Symbols()[0].Price(0); m.Symbol == g.Symbols()[0].Name &&
 					math.Abs(price-previous.Price) > 10*step {
 					gaps++
@@ -93,6 +107,9 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 	if first < 9_500 || first > 10_500 {
 		t.Errorf("%d ticks of the first symbol, want about half", first)
 	}
+	if late < 1_800 || late > 2_200 || duplicates < 900 || duplicates > 1_100 {
+		t.Errorf("%d late ticks and %d duplicates, want about 2000 and 1000", late, duplicates)
+	}
 	if gaps < 50 || gaps > 150 {
 		t.Errorf("%d gaps in %d ticks, want about 1%%", gaps, first)
 	}
@@ -100,7 +117,10 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 
 func TestPartsSplitTheFloodBySymbol(t *testing.T) {
 	const parts = 3
-	cfg := Config{Seed: 3, Symbols: 7, Ticks: 5_000, Rate: 1_000_000, GapProb: 0.01, TSStep: 300 * time.Millisecond}
+	cfg := Config{
+		Seed: 3, Symbols: 7, Ticks: 5_000, Rate: 1_000_000, GapProb: 0.01, TSStep: 300 * time.Millisecond,
+		Late: 0.1, Duplicate: 0.1,
+	}
 	// bySymbol returns the messages of each symbol in order.
 	bySymbol := func(cfg Config) map[string]string {
 		g := New(cfg)
@@ -159,7 +179,7 @@ func TestFillDoesNotAllocate(t *testing.T) {
 	if race.Enabled {
 		t.Skip("the race detector allocates")
 	}
-	g := New(Config{Symbols: 100, Ticks: math.MaxInt, GapProb: 0.01, TSStep: time.Second})
+	g := New(Config{Symbols: 100, Ticks: math.MaxInt, GapProb: 0.01, TSStep: time.Millisecond, Late: 0.1, Duplicate: 0.1})
 	buf := make([]byte, 64<<10)
 	if n := testing.AllocsPerRun(100, func() { g.Fill(buf) }); n != 0 {
 		t.Errorf("%v allocations per call, want 0", n)

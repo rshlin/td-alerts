@@ -97,13 +97,15 @@ func (r *recorder) Emit(b *domain.FiringBatch) *domain.FiringBatch {
 // naive evaluates rules the way docs/semantics.md words them. Every event, a tick
 // or a command, returns its firings in any order.
 type naive struct {
-	maxSymbols   int
-	historyTicks int
-	symbols      map[string]*naiveSymbol
-	seen         []string
-	rules        map[string]*domain.Rule
-	slots        map[[2]string]*naiveSlot // by rule and symbol
-	stats        domain.ShardStats
+	maxSymbols     int
+	historyTicks   int
+	dropStale      bool
+	dropDuplicates bool
+	symbols        map[string]*naiveSymbol
+	seen           []string
+	rules          map[string]*domain.Rule
+	slots          map[[2]string]*naiveSlot // by rule and symbol
+	stats          domain.ShardStats
 }
 
 type naiveSymbol struct {
@@ -215,6 +217,12 @@ func (e *naive) step(r *domain.Rule, name string, recv int64) []string {
 		r.OwnerIdx, recv, slot.fireNo)}
 }
 
+// content is what makes two ticks of a symbol duplicates.
+func content(t domain.Tick) domain.Tick {
+	t.N, t.Recv, t.LongOff = 0, 0, 0
+	return t
+}
+
 func (e *naive) tick(name string, t domain.Tick) (fired []string) {
 	if t.Flags&domain.FlagForeign != 0 {
 		e.stats.Foreign++
@@ -226,6 +234,17 @@ func (e *naive) tick(name string, t domain.Tick) (fired []string) {
 		e.seen = append(e.seen, name)
 		sym.now = t.TS
 		e.settle()
+	} else {
+		stale, duplicate := t.TS < sym.now, content(t) == content(sym.last)
+		if stale {
+			e.stats.Stale++
+		}
+		if duplicate {
+			e.stats.Duplicates++
+		}
+		if stale && e.dropStale || duplicate && e.dropDuplicates {
+			return nil
+		}
 	}
 	sym.last, sym.now = t, max(sym.now, t.TS)
 	clocked := t
@@ -322,20 +341,25 @@ func TestShardMatchesNaive(t *testing.T) {
 		rng := rand.New(rand.NewPCG(seed, 4))
 		rec := &recorder{t: t, cap: firingCap, slots: map[uint32]string{}}
 		historyTicks := rng.IntN(8)
+		dropStale, dropDuplicates := seed&1 != 0, seed&2 != 0
 		shard := domain.NewShard(domain.ShardConfig{
-			ID: 3, Shards: 4, MaxSymbols: maxSymbols, FiringCap: firingCap, HistoryTicks: historyTicks, Renderer: plainText{},
+			ID: 3, Shards: 4, MaxSymbols: maxSymbols, FiringCap: firingCap, HistoryTicks: historyTicks,
+			DropStale: dropStale, DropDuplicates: dropDuplicates, Renderer: plainText{},
 		}, rec, &domain.FiringBatch{})
 		want := &naive{
-			maxSymbols:   maxSymbols,
-			historyTicks: historyTicks,
-			symbols:      map[string]*naiveSymbol{},
-			rules:        map[string]*domain.Rule{},
-			slots:        map[[2]string]*naiveSlot{},
+			maxSymbols:     maxSymbols,
+			historyTicks:   historyTicks,
+			dropStale:      dropStale,
+			dropDuplicates: dropDuplicates,
+			symbols:        map[string]*naiveSymbol{},
+			rules:          map[string]*domain.Rule{},
+			slots:          map[[2]string]*naiveSlot{},
 		}
 		var (
 			events  [][]string
 			symbols = map[string]string{} // of every rule ID ever used
 			n       = map[string]uint64{}
+			sent    = map[string]domain.Tick{} // the latest tick
 			clock   = int64(rng.IntN(20) - 10)
 			nextID  int
 		)
@@ -426,6 +450,24 @@ func TestShardMatchesNaive(t *testing.T) {
 					case 1, 2, 3, 4, 5:
 						tick.Flags = domain.FlagVolume
 					}
+					if previous, ok := sent[name]; ok && rng.IntN(4) == 0 {
+						previous.Recv = tick.Recv
+						tick = previous
+						switch rng.IntN(12) { // all but one field repeated
+						case 0:
+							tick.TS++
+						case 1:
+							tick.Price++
+						case 2:
+							tick.Bid++
+						case 3:
+							tick.Ask++
+						case 4:
+							tick.DayVolume++
+						case 5:
+							tick.Flags ^= domain.FlagVolume
+						}
+					}
 					if tick.Flags != domain.FlagForeign {
 						n[name]++
 					}
@@ -435,6 +477,9 @@ func TestShardMatchesNaive(t *testing.T) {
 					b.SetSymbol(last, []byte(name))
 					if name == "COLLISION" {
 						last.SymHash = domain.HashSymbol([]byte(named[0]))
+					}
+					if last.Flags != domain.FlagForeign {
+						sent[name] = *last
 					}
 					events = append(events, want.tick(name, *last))
 				}
@@ -473,6 +518,56 @@ func checkAck(t *testing.T, seed uint64, got domain.Ack, want []domain.RuleAck) 
 		if !reflect.DeepEqual(got.Rules[i], want[i]) {
 			t.Fatalf("seed %d: ack %+v, want %+v", seed, got.Rules[i], want[i])
 		}
+	}
+}
+
+// replay applies a feed whose tick 5 repeats tick 4 and whose tick 6 is late. A mean of 3
+// rises through 100 on tick 4 and falls on the repetition, the price falls on 3 and 6.
+func replay(t *testing.T, cfg domain.ShardConfig) ([]string, domain.ShardStats) {
+	t.Helper()
+	rec := &recorder{t: t, cap: 8, slots: map[uint32]string{}}
+	cfg.ID, cfg.FiringCap, cfg.Renderer = 3, 8, plainText{}
+	shard := domain.NewShard(cfg, rec, &domain.FiringBatch{})
+	shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{
+		{ID: "mean", Symbol: "AAPL", Series: domain.SeriesSpec{Kind: domain.KindSMA, N: 3}, Level: 100, Rearm: domain.Every},
+		{ID: "price", Symbol: "AAPL", Mode: domain.CrossDown, Level: 100, Rearm: domain.Every},
+	}})
+	b := ticks("AAPL", 0, 111, 90, 102, 102, 90)
+	for i, ts := range []int64{1, 2, 3, 4, 4, 2} {
+		b.Ticks[i].TS = ts
+	}
+	shard.Apply(b)
+	shard.Flush()
+	return rec.got, shard.Stats()
+}
+
+func TestPoliciesOffCountButKeep(t *testing.T) {
+	got, stats := replay(t, domain.ShardConfig{})
+	want := []string{
+		"price AAPL L=100 ts=3 n=3 up=false no=1 value=90/false owner=0 recv=1 meta=1",
+		"mean AAPL L=100 ts=4 n=4 up=true no=1 value=101/true owner=0 recv=1 meta=1",
+		"mean AAPL L=100 ts=4 n=5 up=false no=2 value=98/true owner=0 recv=1 meta=2",
+		"price AAPL L=100 ts=2 n=6 up=false no=2 value=90/false owner=0 recv=1 meta=2",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if stats.Stale != 1 || stats.Duplicates != 1 {
+		t.Errorf("%+v", stats)
+	}
+}
+
+func TestDuplicateMessageFiresOnceWhenEnabled(t *testing.T) {
+	got, stats := replay(t, domain.ShardConfig{DropStale: true, DropDuplicates: true})
+	want := []string{
+		"price AAPL L=100 ts=3 n=3 up=false no=1 value=90/false owner=0 recv=1 meta=1",
+		"mean AAPL L=100 ts=4 n=4 up=true no=1 value=101/true owner=0 recv=1 meta=1",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if stats.Stale != 1 || stats.Duplicates != 1 {
+		t.Errorf("%+v", stats)
 	}
 }
 

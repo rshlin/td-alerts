@@ -16,6 +16,8 @@ import (
 
 type report struct {
 	Ticks           int     `json:"ticks"`
+	StaleTicks      uint64  `json:"stale_ticks"`
+	DuplicateTicks  uint64  `json:"duplicate_ticks"`
 	TicksPerSecond  float64 `json:"ticks_per_second"`  // until the last one was evaluated, 0 = never
 	AlertsPerSecond float64 `json:"alerts_per_second"` // until the last one was received
 	IngestBlockedNS int64   `json:"ingest_blocked_ns"`
@@ -43,7 +45,8 @@ type report struct {
 // report compares what the subscribers have received with what the oracle expects.
 func (b *bench) report(generator *flood.Generator) (*report, error) {
 	r := &report{
-		Ticks: b.ticks, RuleChanges: b.api.changes.Load(), IngestBlockedNS: b.stats.IngestBlockedNS,
+		Ticks: b.ticks, StaleTicks: b.stats.Stale, DuplicateTicks: b.stats.Duplicates,
+		RuleChanges: b.api.changes.Load(), IngestBlockedNS: b.stats.IngestBlockedNS,
 		TickToFlushNS: b.stats.TickToFlushNS, PeakRSS: b.peakRSS,
 	}
 	if b.stall != "" {
@@ -59,7 +62,7 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 
 	if done := int(b.api.done.Load()); done < b.api.wanted {
 		r.problem("%d rule changes were not acknowledged: the alerts cannot be checked", b.api.wanted-done)
-	} else if err := r.check(b.rules, generator, got); err != nil {
+	} else if err := r.check(b.rules, b.policies, generator, got); err != nil {
 		if b.stall == "" {
 			return nil, err
 		}
@@ -142,14 +145,14 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 }
 
 // check asks the oracle.
-func (r *report) check(planned []*benchRule, generator *flood.Generator, got []oracle.Fire) error {
+func (r *report) check(planned []*benchRule, policies oracle.Policies, generator *flood.Generator, got []oracle.Fire) error {
 	rules := make([]oracle.Rule, 0, len(planned))
 	for _, rule := range planned {
 		if !rule.unseen {
 			rules = append(rules, rule.Rule)
 		}
 	}
-	checked, err := oracle.Check(rules, generator.Replay(), got)
+	checked, err := oracle.Check(rules, policies.Kept(generator.Replay()), got)
 	if err != nil {
 		return fmt.Errorf("oracle: %w", err)
 	}
@@ -197,6 +200,7 @@ func (r *report) print(w io.Writer, asJSON bool) error {
 		result = "FAILED"
 	}
 	_, err := fmt.Fprintf(w, `ticks            %d, %.0f/s, ingest blocked %v
+disorder         %d stale, %d duplicate ticks
 alerts           %.0f/s
 latency
   read to flush    %s
@@ -210,6 +214,7 @@ peak RSS         %d MiB, of which prepared feed %d MiB
 %s
 `,
 		r.Ticks, r.TicksPerSecond, time.Duration(r.IngestBlockedNS).Round(time.Millisecond),
+		r.StaleTicks, r.DuplicateTicks,
 		r.AlertsPerSecond, line(r.TickToFlushNS), line(r.TickToReceiptNS), due,
 		r.Expected, r.Received, r.Duplicates, r.Missing, r.Unexpected, r.Misrouted,
 		r.RuleChanges, r.Reconnects, r.Resyncs, r.PeakRSS>>20, r.PreparedFeed>>20, result)

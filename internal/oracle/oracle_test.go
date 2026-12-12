@@ -76,6 +76,35 @@ func rule(mode domain.Mode, edit ...func(*Rule)) Rule {
 	return r
 }
 
+func TestPoliciesDropTicks(t *testing.T) {
+	tests := []struct {
+		name     string
+		policies Policies
+		ticks    string
+		wantN    []uint64
+	}{
+		{"duplicates", Policies{DropDuplicates: true}, "0@1 111@2 90@3 102@4 102@4 102@4 102@5", []uint64{1, 2, 3, 4, 7}},
+		{"duplicates, volume missing once", Policies{DropDuplicates: true}, "99@1 99@1- 99@1-", []uint64{1, 2}},
+		{"stale", Policies{DropStale: true}, "99@10 101@8 98@9 102@10 99@11", []uint64{1, 4, 5}},
+		{"duplicate of the latest kept tick", Policies{true, true}, "99@10 101@8 99@10 98@10", []uint64{1, 4}},
+		{"duplicate of a late tick", Policies{DropDuplicates: true}, "99@10 101@8 101@8 98@9", []uint64{1, 2, 4}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ticks := map[string][]Tick{"AAPL": path(t, tt.ticks)}
+			var got []uint64
+			for _, kept := range tt.policies.Kept(maps.All(ticks)) {
+				for _, tick := range kept {
+					got = append(got, tick.N)
+				}
+			}
+			if !slices.Equal(got, tt.wantN) {
+				t.Errorf("kept %v, want %v", got, tt.wantN)
+			}
+		})
+	}
+}
+
 func TestSemanticsExamples(t *testing.T) {
 	once := func(r *Rule) { r.Rearm = domain.Once }
 	cooldown10 := func(r *Rule) { r.Rearm, r.Cooldown = domain.Cooldown, 10*second }

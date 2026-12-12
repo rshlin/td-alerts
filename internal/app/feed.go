@@ -29,9 +29,11 @@ type feedCounters struct {
 	activity   []feedActivity // by connection, empty without a feed
 }
 
-// feedActivity is written by the goroutine of one connection.
+// feedActivity belongs to one of the FEED_CONNECTIONS and outlives its reconnects, so a
+// feed that is down is silent too. So is one that the engine does not read because the
+// shards are behind: ingest_blocked_ns and queue_depth tell the two apart.
 type feedActivity struct {
-	lastBytes atomic.Int64 // time of the latest read that gave any, ns
+	lastBytes atomic.Int64 // time of the latest read that gave any, at first of NewEngine, ns
 	_         [cacheLine - 8]byte
 }
 

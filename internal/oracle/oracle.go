@@ -45,6 +45,47 @@ type Rule struct {
 	SeriesFromStart bool
 }
 
+// Policies says which ticks the engine was told to drop: rule 2 in docs/semantics.md.
+type Policies struct{ DropStale, DropDuplicates bool }
+
+// Kept returns ticks without those that p drops: the input of Check for such an engine.
+func (p Policies) Kept(ticks iter.Seq2[string, []Tick]) iter.Seq2[string, []Tick] {
+	if p == (Policies{}) {
+		return ticks
+	}
+	return func(yield func(string, []Tick) bool) {
+		for symbol, sent := range ticks {
+			if !yield(symbol, p.keep(sent)) {
+				return
+			}
+		}
+	}
+}
+
+func (p Policies) keep(sent []Tick) []Tick {
+	type content struct {
+		ts                      int64
+		price, bid, ask, volume float64
+		flags                   uint8
+	}
+	kept := make([]Tick, 0, len(sent))
+	var now int64
+	var previous content
+	for _, t := range sent {
+		c := content{t.TS, t.Price, t.Bid, t.Ask, t.DayVolume, t.Flags}
+		first := len(kept) == 0
+		if !first && (p.DropStale && t.TS < now || p.DropDuplicates && c == previous) {
+			continue
+		}
+		if first || t.TS > now {
+			now = t.TS
+		}
+		previous = c
+		kept = append(kept, t)
+	}
+	return kept
+}
+
 type Fire struct {
 	RuleID, Symbol string
 	FireNo, N      uint64

@@ -1,5 +1,5 @@
-// Package service puts the alert engine behind its HTTP API. cmd/td-alerts serves it and
-// cmd/bench tests the same one.
+// Package service puts the alert engine behind its HTTP API and the demo page.
+// cmd/td-alerts serves it and cmd/bench tests the same one.
 package service
 
 import (
@@ -18,6 +18,7 @@ import (
 	"td-alerts/internal/adapters/httpapi"
 	"td-alerts/internal/adapters/render"
 	"td-alerts/internal/adapters/rulestore"
+	"td-alerts/internal/adapters/web"
 	"td-alerts/internal/app"
 	"td-alerts/internal/ports"
 )
@@ -52,18 +53,21 @@ func New(s app.Settings) (*Service, error) {
 		Journal: journal, Store: store, NewDecoder: newDecoder(s), Renderer: render.New(),
 	})
 	complete, finish := context.WithCancel(context.Background())
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", web.Page)
+	mux.Handle("/", httpapi.New(httpapi.Deps{
+		Rules: engine, Store: store, Journal: journal,
+		Stats:         func() any { return engine.Stats() },
+		RecordLatency: engine.RecordLatency,
+		TSResolution:  int64(s.TSResolution),
+		Complete:      complete,
+	}))
 	return &Service{
 		Engine:   engine,
 		feed:     s.Feed != "none",
 		store:    store,
 		listener: listener,
-		server: httpapi.NewServer(s.HTTPAddr, httpapi.New(httpapi.Deps{
-			Rules: engine, Store: store, Journal: journal,
-			Stats:         func() any { return engine.Stats() },
-			RecordLatency: engine.RecordLatency,
-			TSResolution:  int64(s.TSResolution),
-			Complete:      complete,
-		})),
+		server:   httpapi.NewServer(s.HTTPAddr, mux),
 		complete: finish,
 	}, nil
 }
@@ -71,8 +75,9 @@ func New(s app.Settings) (*Service, error) {
 // Addr returns the address that is being listened on.
 func (s *Service) Addr() string { return s.listener.Addr().String() }
 
-// Run serves, and reads the feed of the settings, until ctx is done. Before it returns, connected clients get every firing
-// of the ticks that were received, unless one of them takes longer than drainTimeout.
+// Run serves, and reads the feed of the settings, until ctx is done. Before it returns,
+// connected clients get every firing of the ticks that were received, unless one of them
+// takes longer than drainTimeout.
 func (s *Service) Run(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()

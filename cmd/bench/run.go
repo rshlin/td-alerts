@@ -18,12 +18,14 @@ import (
 	"td-alerts/internal/adapters/transport/inproc"
 	"td-alerts/internal/app"
 	"td-alerts/internal/flood"
+	"td-alerts/internal/oracle"
 )
 
 var errStalled = errors.New("stalled")
 
 type bench struct {
 	options
+	policies    oracle.Policies // in effect
 	service     *service.Service
 	api         *api
 	rules       []*benchRule
@@ -55,10 +57,12 @@ func run(o options) (*report, error) {
 	}
 	settings.HTTPAddr, settings.RulesDB = "127.0.0.1:0", filepath.Join(dir, "rules.db")
 	settings.Feed = "none"
+	settings.DropStale = settings.DropStale || o.dropStale
+	settings.DropDuplicates = settings.DropDuplicates || o.dropDuplicates
 
 	cfg := flood.Config{
 		Seed: o.seed, Symbols: o.symbols, Ticks: o.ticks, Rate: o.rate,
-		Skew: o.skew, GapProb: gapProb, TSStep: tsStep,
+		Skew: o.skew, GapProb: gapProb, TSStep: tsStep, Late: o.late, Duplicate: o.duplicates,
 	}
 	var remote *external
 	if o.floodURL != "" {
@@ -70,7 +74,10 @@ func run(o options) (*report, error) {
 		o.ticks, o.symbols, o.rate, o.connections, o.skew = cfg.Ticks, cfg.Symbols, 0, cfg.Parts, cfg.Skew
 	}
 	generator := flood.New(cfg)
-	b := &bench{options: o, remote: remote, rules: planRules(o, generator.Symbols())}
+	b := &bench{
+		options: o, remote: remote, rules: planRules(o, generator.Symbols()),
+		policies: oracle.Policies{DropStale: settings.DropStale, DropDuplicates: settings.DropDuplicates},
+	}
 
 	if b.service, err = service.New(settings); err != nil {
 		return nil, err
