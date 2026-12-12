@@ -44,7 +44,7 @@ func (b *Backtester) Backtest(ctx context.Context, userID, ruleID string, days i
 	if err != nil {
 		return nil, fmt.Errorf("backtest: stored rule %s does not parse: %w", ruleID, err)
 	}
-	keys, err := b.dailyKeys(cond)
+	keys, err := dailyKeys(b.parser, cond)
 	if err != nil {
 		return nil, err
 	}
@@ -73,10 +73,10 @@ func (b *Backtester) Backtest(ctx context.Context, userID, ruleID string, days i
 
 // dailyKeys returns the operand keys to load: every key but news, which is false on a candle step.
 // An intraday indicator cannot be computed from daily candles, so it is an error.
-func (b *Backtester) dailyKeys(cond *condition.Condition) ([]condition.OperandKey, error) {
+func dailyKeys(parser *condition.Parser, cond *condition.Condition) ([]condition.OperandKey, error) {
 	var keys []condition.OperandKey
 	for _, k := range cond.Operands() {
-		op, err := b.parser.ParseKey(k)
+		op, err := parser.ParseKey(k)
 		if err != nil {
 			return nil, fmt.Errorf("backtest: operand key %q: %w", k, err)
 		}

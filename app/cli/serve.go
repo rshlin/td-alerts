@@ -68,12 +68,19 @@ type wiring struct {
 	engine *streamservice.Engine
 	// stream applies ticks to the engine and commits every step: eval ticks and the live feed use it.
 	stream *streamservice.Stream
-	// ruleChanged are called after every rule create or delete; the daily and news workers append
-	// their wake-up here.
-	ruleChanged []func()
+	// onRuleChange runs after a rule was created or deleted; the daily (and news) workers add their
+	// wake-up here, so a new rule is checked at once.
+	onRuleChange []func()
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
 	workers []worker
+}
+
+// ruleChanged is the rules service's onChange: it calls every hook in onRuleChange.
+func (w *wiring) ruleChanged() {
+	for _, f := range w.onRuleChange {
+		f()
+	}
 }
 
 // worker is a named long-running function; the name appears in the log when it stops.
