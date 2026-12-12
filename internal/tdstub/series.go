@@ -9,11 +9,19 @@ import (
 // visibleRows returns the rows of a series that the API would serve when the recorded clock reads rec,
 // newest first. Intraday rows appear only once published (1min: 20-56 s after the close). An intraday
 // time series bar that is not complete yet is rebuilt from the 1min bars published so far, so a still
-// open 5min or 1h bar never carries a future close. Intraday indicator rows of such bars are left out.
-// Daily and longer series are served as recorded.
+// open 5min or 1h bar never carries a future close. Indicator rows of such bars are served as recorded.
+// Daily and longer series are not shifted (the public eval cases need the real dates); rows dated after
+// the date of the recorded clock are dropped, and the row of that date is the open bar: it is served
+// whole, so its close may come from later in that day than the recorded clock.
 func (sm *Samples) visibleRows(se *series, rec time.Time) []Row {
 	if !se.intraday {
-		return se.rows
+		day := rec.Truncate(24 * time.Hour)
+		for i, r := range se.rows {
+			if !r.T.After(day) {
+				return se.rows[i:]
+			}
+		}
+		return nil
 	}
 	minutes := sm.series[seriesKey{endpoint: "time_series", symbol: se.key.symbol, interval: "1min"}]
 	out := make([]Row, 0, len(se.rows))
@@ -25,7 +33,16 @@ func (sm *Samples) visibleRows(se *series, rec time.Time) []Row {
 			out = append(out, r)
 			continue
 		}
-		if se.key.endpoint != "time_series" || se.step == time.Minute || minutes == nil {
+		if se.step == time.Minute {
+			continue
+		}
+		if se.key.endpoint != "time_series" {
+			// The real API serves indicator rows of open bars; the engine must discard them. The recorded
+			// row (computed on the bar as it stood at recording time) stands in for a partial-bar value.
+			out = append(out, r)
+			continue
+		}
+		if minutes == nil {
 			continue
 		}
 		if agg, ok := aggregate(minutes, r.T, se.step, rec); ok {

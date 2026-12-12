@@ -317,7 +317,7 @@ func TestOpenBarsAreBuiltFromElapsedMinutes(t *testing.T) {
 	if !reflect.DeepEqual(bar, want) {
 		t.Errorf("open 5min bar %v, want the aggregation %v", bar, want)
 	}
-	// The open 1h bar is built the same way, and indicators of open bars are not served.
+	// The open 1h bar is built the same way, and its indicator row is served too.
 	hour := values(t, get(t, srv, "/time_series?symbol=BTC/USD&interval=1h&timezone=UTC&outputsize=1"))[0]
 	if hour["datetime"] != barStart.Truncate(time.Hour).Format(dateTimeLayout) {
 		t.Errorf("newest 1h bar %v", hour["datetime"])
@@ -326,8 +326,8 @@ func TestOpenBarsAreBuiltFromElapsedMinutes(t *testing.T) {
 		t.Errorf("open 1h close %v is not the close of the newest elapsed minute %v", hour["close"], inBar[0]["close"])
 	}
 	rsi := values(t, get(t, srv, "/rsi?symbol=BTC/USD&interval=5min&timezone=UTC&outputsize=1"))[0]
-	if rsi["datetime"] != barStart.Add(-5*time.Minute).Format(dateTimeLayout) {
-		t.Errorf("newest 5min rsi row %v, want the last closed bar", rsi["datetime"])
+	if rsi["datetime"] != barStart.Format(dateTimeLayout) {
+		t.Errorf("newest 5min rsi row %v, want the open bar %s", rsi["datetime"], barStart)
 	}
 }
 
@@ -605,5 +605,63 @@ func TestFaultInjection(t *testing.T) {
 	do(srv, http.MethodPost, "/_stub/fault", `{"reset":true}`)
 	if rr := do(srv, http.MethodGet, target, ""); rr.Code != 200 {
 		t.Errorf("reset did not clear the failures: %d", rr.Code)
+	}
+}
+
+func TestIndicatorParametersMustMatchTheRecording(t *testing.T) {
+	srv, _ := newServer(t, afterRecording(t), 0)
+	base := "&symbol=AAPL&interval=1day&timezone=UTC&outputsize=1"
+	for _, ok := range []string{"/rsi?time_period=14", "/rsi?series_type=CLOSE", "/macd?fast_period=12&slow_period=26&signal_period=9", "/bbands?sd=2&ma_type=SMA", "/bbands?ma_type=EMA"} {
+		if rr := do(srv, http.MethodGet, ok+base, ""); rr.Code != 200 {
+			t.Errorf("%s: %d %s", ok, rr.Code, rr.Body)
+		}
+	}
+	for _, bad := range []string{"/rsi?time_period=7", "/macd?fast_period=5", "/rsi?series_type=open", "/bbands?sd=3", "/sma?time_period=50"} {
+		if rr := do(srv, http.MethodGet, bad+base, ""); rr.Code != 404 || !strings.Contains(rr.Body.String(), "no recording") {
+			t.Errorf("%s: %d %s, want the no-recording 404", bad, rr.Code, rr.Body)
+		}
+	}
+}
+
+func TestDailyRowsAfterTheClockAreDropped(t *testing.T) {
+	// Recorded clock on 2026-12-08 (a Tuesday): the 08th is the open bar, later days do not exist yet.
+	srv, _ := newServer(t, time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC), 48*time.Hour)
+	for _, target := range []string{
+		"/time_series?symbol=AAPL&interval=1day&timezone=UTC&outputsize=3",
+		"/rsi?symbol=AAPL&interval=1day&timezone=UTC&outputsize=3",
+	} {
+		rows := values(t, get(t, srv, target))
+		if got := rows[0]["datetime"]; got != "2026-12-08" || len(rows) != 3 {
+			t.Errorf("%s: newest %v with %d rows, want 2026-12-08 as the open bar", target, got, len(rows))
+		}
+	}
+}
+
+func TestMissingIntervalIsAnError(t *testing.T) {
+	srv, _ := newServer(t, afterRecording(t), 0)
+	rr := do(srv, http.MethodGet, "/time_series?symbol=AAPL&timezone=UTC", "")
+	if rr.Code != 400 || !strings.Contains(rr.Body.String(), `"status":"error"`) {
+		t.Errorf("%d %s", rr.Code, rr.Body)
+	}
+}
+
+func TestStatsCountRequestsWithoutUTC(t *testing.T) {
+	srv, _ := newServer(t, afterRecording(t), 0)
+	count := func() string {
+		rr := do(srv, http.MethodGet, "/_stub/stats", "")
+		return rr.Body.String()
+	}
+	do(srv, http.MethodGet, "/time_series?symbol=AAPL&interval=1day&timezone=UTC", "")
+	if got := count(); !strings.Contains(got, `":0}`) {
+		t.Errorf("after a UTC request: %s", got)
+	}
+	do(srv, http.MethodGet, "/time_series?symbol=AAPL&interval=1day", "")
+	do(srv, http.MethodGet, "/rsi?symbol=AAPL&interval=1day&timezone=Exchange", "")
+	if got := count(); !strings.Contains(got, `":2}`) {
+		t.Errorf("after two requests without UTC: %s", got)
+	}
+	do(srv, http.MethodPost, "/_stub/fault", `{"reset":true}`)
+	if got := count(); !strings.Contains(got, `":0}`) {
+		t.Errorf("after reset: %s", got)
 	}
 }

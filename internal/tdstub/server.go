@@ -39,6 +39,7 @@ type Server struct {
 	mu     sync.Mutex
 	faults faultState
 	credit creditWindow
+	noTZ   int // series and indicator requests without timezone=UTC
 }
 
 type creditWindow struct {
@@ -68,6 +69,7 @@ func New(cfg Config) (*Server, error) {
 	s.faults = newFaultState()
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("POST /_stub/fault", s.handleFault)
+	s.mux.HandleFunc("GET /_stub/stats", s.handleStats)
 	s.mux.HandleFunc("/", s.handleAPI)
 	return s, nil
 }
@@ -262,9 +264,11 @@ func (s *Server) seriesEndpoint(w http.ResponseWriter, endpoint string, q url.Va
 		s.unknownSymbol(w, endpoint)
 		return
 	}
+	s.countSeriesRequest(get("timezone"))
 	interval := get("interval")
 	if interval == "" {
-		interval = "1min"
+		s.apiError(w, http.StatusBadRequest, "**interval** parameter is missing")
+		return
 	}
 	if !slices.Contains(supportedIntervals, interval) {
 		s.customised(w, s.sm.errs.badInterval, symbolRaw, interval, "13min")
@@ -286,6 +290,13 @@ func (s *Server) seriesEndpoint(w http.ResponseWriter, endpoint string, q url.Va
 	if se == nil {
 		s.apiError(w, http.StatusNotFound, fmt.Sprintf("tdstub: no recording of %s for %s at %s", endpoint, symbolRaw, interval))
 		return
+	}
+	for k, have := range se.params {
+		if want := get(k); want != "" && !strings.EqualFold(want, have) && !sameNumber(want, have) {
+			s.apiError(w, http.StatusNotFound, fmt.Sprintf("tdstub: no recording of %s for %s at %s with %s=%s (recorded: %s)",
+				endpoint, symbolRaw, interval, k, want, have))
+			return
+		}
 	}
 	opts, bad := parseWindow(get)
 	if bad != "" {
@@ -322,6 +333,12 @@ func (s *Server) seriesEndpoint(w http.ResponseWriter, endpoint string, q url.Va
 	}
 	b.WriteString(`],"status":"ok"}`)
 	s.writeBody(w, http.StatusOK, "application/json; charset=utf-8", []byte(b.String()))
+}
+
+func sameNumber(a, b string) bool {
+	x, errA := strconv.ParseFloat(a, 64)
+	y, errB := strconv.ParseFloat(b, 64)
+	return errA == nil && errB == nil && x == y
 }
 
 type window struct {
@@ -391,4 +408,22 @@ func selectRows(rows []Row, offset time.Duration, w window) []Row {
 		slices.Reverse(out)
 	}
 	return out
+}
+
+func (s *Server) countSeriesRequest(timezone string) {
+	if strings.EqualFold(timezone, "UTC") {
+		return
+	}
+	s.mu.Lock()
+	s.noTZ++
+	s.mu.Unlock()
+}
+
+// handleStats answers GET /_stub/stats, so engine tests can assert that every series and indicator
+// request carried timezone=UTC (the count must stay 0).
+func (s *Server) handleStats(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	n := s.noTZ
+	s.mu.Unlock()
+	s.writeBody(w, http.StatusOK, "application/json; charset=utf-8", []byte(`{"series_requests_without_utc_timezone":`+strconv.Itoa(n)+`}`))
 }

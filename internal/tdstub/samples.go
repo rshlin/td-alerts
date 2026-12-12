@@ -38,6 +38,7 @@ type series struct {
 	intraday bool
 	step     time.Duration
 	byTime   map[time.Time]int // index into rows, only for 1min time series
+	params   map[string]string // meta.indicator without its name: what the recording was computed with
 }
 
 type rawKey struct{ endpoint, symbol string }
@@ -189,7 +190,7 @@ func (sm *Samples) addSeries(e indexEntry, symbol string, meta json.RawMessage, 
 	if _, dup := sm.series[key]; dup {
 		return nil
 	}
-	se := &series{key: key, meta: meta, forex: m.Type == "Physical Currency"}
+	se := &series{key: key, meta: meta, forex: m.Type == "Physical Currency", params: indicatorParams(meta)}
 	se.step, se.intraday = intradayStep[key.interval]
 	for _, v := range values {
 		row, err := parseRow(v)
@@ -280,4 +281,20 @@ func parseTime(s string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("unrecognised datetime %q", s)
+}
+
+// indicatorParams reads meta.indicator (time_period, series_type, sd, ma_type...) as lower-case strings.
+func indicatorParams(meta json.RawMessage) map[string]string {
+	var m struct {
+		Indicator map[string]any `json:"indicator"`
+	}
+	_ = json.Unmarshal(meta, &m)
+	out := map[string]string{}
+	for k, v := range m.Indicator {
+		if k != "name" {
+			b, _ := json.Marshal(v)
+			out[k] = strings.ToLower(strings.Trim(string(b), `"`))
+		}
+	}
+	return out
 }

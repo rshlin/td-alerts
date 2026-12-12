@@ -27,7 +27,7 @@ func Run(ctx context.Context, args []string, logOut io.Writer) error {
 	}
 	data := fs.String("data", dataDefault, "directory with the recorded Twelve Data samples")
 	addr := fs.String("addr", "127.0.0.1:8099", "listen address (port 0 picks a free port)")
-	shift := fs.Duration("shift", 0, "whole hours to move the recorded intraday series forward; 0 computes it from the clock and prints it")
+	shift := fs.Duration("shift", 0, "whole hours to move the recorded intraday series forward; 0 (the default) means compute it from the clock; the result is printed")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

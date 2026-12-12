@@ -29,7 +29,7 @@ func newFaultState() faultState {
 //	error_body_next  next N API requests answer HTTP 200 with {"status":"error"} (code error_code, default 500)
 //	hold             withhold the newest N published minutes of one symbol ("bar not yet published"), 0 clears
 //	press_release    inject a press release for a symbol, newest first, datetime default now (UTC)
-//	reset            clear every armed fault and the credit window
+//	reset            clear every armed fault, the credit window and the stats counter
 type faultRequest struct {
 	FailNext      int    `json:"fail_next"`
 	FailStatus    int    `json:"fail_status"`
@@ -70,6 +70,7 @@ func (s *Server) arm(req faultRequest) string {
 	if req.Reset {
 		*f = newFaultState()
 		s.credit = creditWindow{}
+		s.noTZ = 0
 	}
 	if req.FailNext > 0 {
 		f.failNext = req.FailNext
