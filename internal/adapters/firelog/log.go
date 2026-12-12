@@ -145,11 +145,13 @@ func (l *Log) Violations() uint64 { return l.violations.Load() }
 // Stats implements ports.Journal.
 func (l *Log) Stats() ports.JournalStats {
 	s := ports.JournalStats{
-		LogBytes:  l.memory.Load(),
-		Evicted:   l.evicted.Load(),
-		Resyncs:   l.resyncs.Load(),
-		BlockedNs: l.blockedNs.Load(),
+		FireNoErrors: l.violations.Load(),
+		LogBytes:     l.memory.Load(),
+		Evicted:      l.evicted.Load(),
+		Resyncs:      l.resyncs.Load(),
+		BlockedNs:    l.blockedNs.Load(),
 	}
+	s.Head = l.head.Load() // after Evicted, so it is not below it
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.cfg.Clock.Now()
