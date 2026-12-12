@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 
+	"td-alerts/app/platform/sqlite"
 	"td-alerts/app/server"
 )
 
@@ -38,8 +39,11 @@ func newServeCommand() *cobra.Command {
 
 // wiring collects what the wire_<module>.go functions build.
 type wiring struct {
-	cfg         Config
-	logger      *slog.Logger
+	cfg    Config
+	logger *slog.Logger
+	// db is the one database of the process, opened before the modules are wired and closed after
+	// the server and the workers have stopped.
+	db          *sqlite.DB
 	controllers server.Controllers
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
@@ -50,7 +54,16 @@ type wiring struct {
 // them fails.
 func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	logger.InfoContext(ctx, "starting", "config", cfg)
-	w := &wiring{cfg: cfg, logger: logger}
+	db, err := sqlite.Open(ctx, cfg.DBPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			logger.ErrorContext(ctx, "closing database", "err", err)
+		}
+	}()
+	w := &wiring{cfg: cfg, logger: logger, db: db}
 	for _, wire := range []func(*wiring) error{wireRules, wireAlerts, wireStream, wireMarketData, wireDaily, wireNews} {
 		if err := wire(w); err != nil {
 			return err

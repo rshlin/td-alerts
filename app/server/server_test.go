@@ -18,6 +18,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	alerts "td-alerts/app/alerts/controller"
+	alertsdomain "td-alerts/app/alerts/domain"
+	"td-alerts/app/alerts/service"
 	"td-alerts/app/api"
 	daily "td-alerts/app/daily/controller"
 	"td-alerts/app/platform/apperr"
@@ -32,10 +34,20 @@ func TestMain(m *testing.M) {
 
 var testConfig = Config{Addr: "127.0.0.1:0", MaxBodyBytes: 1024, ShutdownTimeout: time.Second}
 
+// noAlerts lists nothing; it parses since like the real service does for an empty store.
+type noAlerts struct{}
+
+func (noAlerts) List(_ context.Context, _, since string) ([]alertsdomain.Alert, error) {
+	if since == "yesterday" {
+		return nil, apperr.New(apperr.Invalid, "since: not a time")
+	}
+	return nil, nil
+}
+
 func stubs() Controllers {
 	return Controllers{
 		RulesController:  rules.New(),
-		AlertsController: alerts.New(),
+		AlertsController: alerts.New(noAlerts{}),
 		DailyController:  daily.New(),
 		StreamController: stream.New(),
 	}
@@ -201,7 +213,6 @@ func TestEveryOperationIsAStubOrServed(t *testing.T) {
 		{http.MethodGet, "/users/u1/rules", http.StatusNotImplemented},
 		{http.MethodDelete, "/users/u1/rules/r1", http.StatusNotImplemented},
 		{http.MethodGet, "/users/u1/rules/r1/backtest?days=30", http.StatusNotImplemented},
-		{http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", http.StatusNotImplemented},
 		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
 		{http.MethodGet, "/readyz", http.StatusNotImplemented},
 	}
@@ -253,4 +264,26 @@ func TestServeShutsDownGracefully(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after cancel")
 	}
+}
+
+func TestAlertsAreServed(t *testing.T) {
+	h := newTestRouter(t, stubs())
+	status, body := do(t, h, http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", "")
+	if status != http.StatusOK || strings.TrimSpace(string(body)) != `{"alerts":[]}` {
+		t.Errorf("= %d %s, want 200 with an empty list", status, body)
+	}
+}
+
+func TestAlertsBadSinceIs400(t *testing.T) {
+	h := newTestRouter(t, Controllers{AlertsController: alerts.New(service.New(emptyStore{}))})
+	status, body := do(t, h, http.MethodGet, "/users/u1/alerts?since=yesterday", "")
+	if msg := errorMessage(t, body); status != http.StatusBadRequest || !strings.HasPrefix(msg, "since:") {
+		t.Errorf("= %d %s, want 400 with a since reason", status, body)
+	}
+}
+
+type emptyStore struct{}
+
+func (emptyStore) List(context.Context, string, time.Time) ([]alertsdomain.Alert, error) {
+	return nil, nil
 }

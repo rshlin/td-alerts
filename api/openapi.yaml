@@ -112,10 +112,14 @@ paths:
         - name: since
           in: query
           required: false
-          description: Only alerts whose `detected_at` is at or after this time (RFC 3339).
+          description: |
+            Only alerts whose `detected_at` is at or after this time, to the microsecond. RFC 3339
+            (`2026-12-12T15:04:10.012345Z`), a date (`2026-12-12`, midnight UTC) or unix time in
+            seconds or milliseconds (integers of 1e11 and above are milliseconds). Percent-encode `+` in an
+            offset as `%2B`. Anything else is `400`.
           schema:
             type: string
-            format: date-time
+          example: "2026-12-12T15:04:10.012345Z"
       responses:
         "200":
           description: Alerts ordered by `detected_at`, oldest first.
