@@ -1,0 +1,67 @@
+{
+  "goal": "За секунды понять, что сработало и что под наблюдением.",
+  "cases": "UC1, UC7, UC8, UC9",
+  "take": [
+    "Счётчики и обе панели собраны из ячеек кабинета.",
+    "Новое выделено синей полосой слева и снимается через 5 секунд внимания.",
+    "Потеря связи видна и в шапке, и над таблицей, данные при этом остаются на месте."
+  ],
+  "skip": [
+    "График цены: API движка цен не отдаёт."
+  ],
+  "extend": [
+    "Поиск в шапке фильтрует обе панели сразу: закрывает alerts-filtered и rules-search."
+  ],
+  "tradeoffs": [
+    "Три и больше срабатываний одного правила по символу с шагом до минуты складываются в одну строку со счётчиком."
+  ],
+  "open": [
+    "Браузерные уведомления (notifications-on) не нарисованы: в первый набор карточек они не входят."
+  ],
+  "refs": [
+    {
+      "title": "Главная",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account",
+      "image": "breakdown/img/twelvedata-home.webp",
+      "take": [
+        "Каркас страницы и ячейки."
+      ],
+      "skip": []
+    },
+    {
+      "title": "Статистика",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/statistic",
+      "image": "breakdown/img/twelvedata-statistics.webp",
+      "take": [
+        "Крупные числа с подписью под ними."
+      ],
+      "skip": []
+    },
+    {
+      "title": "incident.io",
+      "source": "Mobbin",
+      "url": "https://mobbin.com/screens/df4ebdd1-c625-4628-9080-0671e5babf75",
+      "image": "breakdown/img/mobbin-incident-io.webp",
+      "take": [
+        "Время в часовом поясе зрителя, пояс подписан."
+      ],
+      "skip": [
+        "Лента событий с иконками."
+      ]
+    },
+    {
+      "title": "Cloudflare",
+      "source": "Mobbin",
+      "url": "https://mobbin.com/screens/ad394819-f3c4-4409-96cc-540329602310",
+      "image": "breakdown/img/mobbin-cloudflare.webp",
+      "take": [
+        "Плотные строки: время, метка, текст; переключатель живого режима как статус."
+      ],
+      "skip": [
+        "Столбики по времени и язык запросов."
+      ]
+    }
+  ]
+}

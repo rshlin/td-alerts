@@ -1,0 +1,44 @@
+/* Design tokens, named like shadcn's. Values are RGB triplets so Tailwind opacity works: bg-primary/10.
+   Measured on the Twelve Data account (twelvedata.com/account, 12 Dec 2026) from computed styles and CSS rules, not by eye.
+   The account has no dark theme, so neither does this. Ours, not theirs: warning (their #ffc107 is too light for text) and
+   muted-foreground (a step darker than their 60% foreground, which is under 4.5:1 at 12 px). */
+:root {
+  color-scheme: light;
+  --background: 255 255 255;
+  --foreground: 29 29 31;
+  --card: 255 255 255;
+  --muted: 247 248 250;
+  --muted-foreground: 98 98 102;
+  --border: 242 242 242;
+  --input: 206 212 218;
+  --chip: 236 239 245;
+  --chip-border: 217 222 232;
+  --primary: 36 105 240;
+  --primary-hover: 15 85 223;
+  --primary-foreground: 255 255 255;
+  --accent: 36 105 240;
+  --accent-foreground: 255 255 255;
+  --destructive: 227 52 47;
+  --destructive-hover: 208 33 28;
+  --destructive-foreground: 255 255 255;
+  --success: 25 168 100;
+  --success-fill: 44 201 126;
+  --warning: 146 88 6;
+  --up: 25 168 100;
+  --down: 227 52 47;
+  --nav: 163 163 163;
+  --nav-hover: 79 86 107;
+  --ring: 155 187 248;
+  --scrim: 29 29 31;
+  --sidebar: 247 248 250;
+  --sidebar-foreground: 29 29 31;
+  --rig-canvas: 236 239 245;
+  --rig-bar: 29 29 31;
+  --rig-bar-fg: 247 248 250;
+  --rig-bar-dim: 163 163 163;
+  --font-display: Montserrat, sans-serif;
+  --font-sans: Montserrat, sans-serif;
+  --font-mono: "Roboto Mono", SFMono-Regular, Menlo, Consolas, monospace; /* prices, as in the ticker of their site */
+  --radius: 0.25rem;      /* inputs, notes */
+  --radius-dialog: 1rem;  /* their symbol search window */
+}

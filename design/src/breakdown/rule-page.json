@@ -1,0 +1,55 @@
+{
+  "goal": "Решить, оставить правило или удалить: что оно поймало бы и что уже поймало.",
+  "cases": "UC6, UC9, UC10",
+  "take": [
+    "Число срабатываний крупно, последние даты первыми, рядом значения того дня.",
+    "Ошибка данных и пустой результат выглядят по-разному.",
+    "Удаление называет правило и говорит, что алерты остаются."
+  ],
+  "skip": [
+    "Прибыль и убыток: вне карточки."
+  ],
+  "extend": [
+    "Окна 90 и 365 дней рядом с 30."
+  ],
+  "tradeoffs": [
+    "Бэктест запускается кнопкой, а не сам: он тратит кредиты API."
+  ],
+  "open": [],
+  "refs": [
+    {
+      "title": "Статистика",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/statistic",
+      "image": "breakdown/img/twelvedata-statistics.webp",
+      "take": [
+        "Крупное число с пояснением."
+      ],
+      "skip": []
+    },
+    {
+      "title": "Attio",
+      "source": "Mobbin",
+      "url": "https://mobbin.com/screens/d8d6c229-4909-490c-83a1-a84958f82b83",
+      "image": "breakdown/img/mobbin-attio.webp",
+      "take": [
+        "Сводка сверху, история запусков под ней."
+      ],
+      "skip": [
+        "Схема процесса."
+      ]
+    },
+    {
+      "title": "incident.io",
+      "source": "Mobbin",
+      "url": "https://mobbin.com/screens/df4ebdd1-c625-4628-9080-0671e5babf75",
+      "image": "breakdown/img/mobbin-incident-io.webp",
+      "take": [
+        "События с временем и подробностями по клику."
+      ],
+      "skip": [
+        "Боковая колонка со статусами."
+      ]
+    }
+  ]
+}

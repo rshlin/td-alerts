@@ -1,0 +1,78 @@
+{
+  "goal": "Написать правило без документации и сразу видеть, что именно оно делает.",
+  "cases": "UC2, UC3, UC4",
+  "take": [
+    "Форма слева, правило одной фразой справа, как запрос и ответ в API playground.",
+    "Вид правила не спрашиваем: форма сама говорит, раз в тик или раз в день.",
+    "Отказ движка встаёт у поля, которое он назвал."
+  ],
+  "skip": [
+    "Текущая цена рядом с полем, как у Gemini: API движка её не отдаёт."
+  ],
+  "extend": [],
+  "tradeoffs": [
+    "Вложенные группы форма не создаёт, только один уровень all или any; через API можно любые.",
+    "Каталог 1day ограничен шестью индикаторами, остальные доступны через API."
+  ],
+  "open": [
+    "Новости (UC5) и замена правила (UC11) отложены, как записано в первом наборе."
+  ],
+  "refs": [
+    {
+      "title": "Форма API playground",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/api-playground",
+      "image": "breakdown/img/twelvedata-form.webp",
+      "take": [
+        "Две колонки и серая правая часть."
+      ],
+      "skip": []
+    },
+    {
+      "title": "Поиск инструмента",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/settings",
+      "image": "breakdown/img/twelvedata-symbol-search.webp",
+      "take": [
+        "Строка: тикер, имя, тип."
+      ],
+      "skip": []
+    },
+    {
+      "title": "Remote",
+      "source": "Mobbin",
+      "url": "https://mobbin.com/screens/3643f56b-3532-4dbd-8a3f-7e7d2e8b3a20",
+      "image": "breakdown/img/mobbin-remote.webp",
+      "take": [
+        "Условие как строка полей: что, сравнение, с чем; удаление справа."
+      ],
+      "skip": [
+        "Слово AND между строками: у нас один переключатель на всю группу."
+      ]
+    },
+    {
+      "title": "Vercel",
+      "source": "Mobbin",
+      "url": "https://mobbin.com/screens/857d6073-d5d4-47f6-b470-5a9b8cd88ae6",
+      "image": "breakdown/img/mobbin-vercel.webp",
+      "take": [
+        "Правило открывается поверх списка, список остаётся видно."
+      ],
+      "skip": [
+        "Холст вокруг условий."
+      ]
+    },
+    {
+      "title": "Gemini",
+      "source": "Mobbin",
+      "url": "https://mobbin.com/screens/13711ace-800d-49a0-946c-0c723edb5137",
+      "image": "breakdown/img/mobbin-gemini.webp",
+      "take": [
+        "Фраза рядом с полем объясняет, когда сработает."
+      ],
+      "skip": [
+        "Кнопки ±1% и ±5%: для них нужна текущая цена."
+      ]
+    }
+  ]
+}

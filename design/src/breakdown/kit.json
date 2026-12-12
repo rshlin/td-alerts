@@ -1,0 +1,99 @@
+{
+  "goal": "Детали кабинета Twelve Data, из которых собираем экраны; значения сняты из computed styles.",
+  "cases": "не экран продукта",
+  "take": [
+    "Каркас: сайдбар 283 px, шапка 91 px, страница с отступом 31 px.",
+    "Таблица ячеек с линиями #f2f2f2 вместо карточек с тенями.",
+    "Кнопки-пилюли, поля 40 px с радиусом 4, подписи 600 над полем."
+  ],
+  "skip": [
+    "Тёмная тема: в кабинете её нет."
+  ],
+  "extend": [],
+  "tradeoffs": [
+    "Серый #a3a3a3 меню и подсказок повторяем как есть: контраст низкий, поэтому важный текст им не пишем."
+  ],
+  "open": [],
+  "refs": [
+    {
+      "title": "Главная",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account",
+      "image": "breakdown/img/twelvedata-home.webp",
+      "take": [
+        "Сайдбар, активный пункт синим 600.",
+        "Ячейки со счётчиком, полоской и ссылкой View."
+      ],
+      "skip": []
+    },
+    {
+      "title": "Статистика",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/statistic",
+      "image": "breakdown/img/twelvedata-statistics.webp",
+      "take": [
+        "Крупные числа 40 и 50 px, вес 700.",
+        "Серая плашка для пояснения над таблицей."
+      ],
+      "skip": [
+        "Шутливые подписи у полосок."
+      ]
+    },
+    {
+      "title": "Форма API playground",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/api-playground",
+      "image": "breakdown/img/twelvedata-form.webp",
+      "take": [
+        "Форма в две колонки, справа серая панель с результатом: подходит правилу и его пересказу словами."
+      ],
+      "skip": [
+        "Примеры кода."
+      ]
+    },
+    {
+      "title": "WebSocket playground",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/websocket",
+      "image": "breakdown/img/twelvedata-playground.webp",
+      "take": [
+        "Кнопка-сегмент и ячейки разной ширины."
+      ],
+      "skip": []
+    },
+    {
+      "title": "Поиск инструмента",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/settings",
+      "image": "breakdown/img/twelvedata-symbol-search.webp",
+      "take": [
+        "Окно выбора символа: поиск, фильтр-пилюля по рынку, имя и тикер в строке."
+      ],
+      "skip": [
+        "Полный каталог: API движка списка символов не даёт, у нас короткий встроенный список."
+      ]
+    },
+    {
+      "title": "Уведомления",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account",
+      "image": "breakdown/img/twelvedata-notifications.webp",
+      "take": [
+        "Панель 397 px справа с пустым состоянием: место для новых алертов."
+      ],
+      "skip": []
+    },
+    {
+      "title": "Market data",
+      "source": "Twelve Data, кабинет",
+      "url": "https://twelvedata.com/account/market-data",
+      "image": "breakdown/img/twelvedata-market-data.webp",
+      "take": [
+        "Раскрывающиеся группы внутри ячейки."
+      ],
+      "skip": [
+        "Цветные пилюли по классам активов."
+      ]
+    }
+  ]
+}

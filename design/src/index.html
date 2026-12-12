@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>td-alerts design rig</title>
+<meta name="claude:search" content="Screen mockups of td-alerts, a market alert engine for traders, one file per screen. A floating bar switches screens and their states; a side panel shows each screen's references, comments pinned to elements, and the plan of screens.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&family=Roboto+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="kit.css">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="desk.css">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script>
+  // Tailwind reads the brand tokens from tokens.css; screens never use literal colours.
+  const c = (name) => `rgb(var(--${name}) / <alpha-value>)`;
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: Object.fromEntries(['background', 'foreground', 'card', 'muted', 'muted-foreground', 'border', 'primary',
+          'primary-foreground', 'accent', 'accent-foreground', 'destructive', 'destructive-foreground', 'success', 'warning', 'up', 'down', 'input', 'chip', 'nav', 'ring', 'sidebar', 'sidebar-foreground'].map((n) => [n, c(n)])),
+        fontFamily: { display: 'var(--font-display)', sans: 'var(--font-sans)', mono: 'var(--font-mono)' },
+        borderRadius: { lg: 'var(--radius)', md: 'calc(var(--radius) - 2px)', sm: 'calc(var(--radius) - 4px)' },
+      },
+    },
+  };
+</script>
+
+</head>
+<body>
+<div class="rig-body" id="rig-body">
+  <div class="rig-stage">
+    <div class="frame" id="frame">
+      <div class="frame-scroll" id="frame-scroll"><p class="frame-note">Загружаю экран…</p></div>
+      <div class="overlay-host" id="overlay-host"></div>
+      <div class="pins" id="pins"></div>
+      <div class="toasts" id="toasts" aria-live="polite"></div>
+    </div>
+
+    <div class="rig-bar" id="rig-bar" role="toolbar" aria-label="Инструменты макета">
+      <div class="rig-choice" id="rig-choice" hidden></div>
+      <button class="rig-btn" id="rig-prev" type="button" aria-label="Предыдущий экран">←</button>
+      <select class="rig-select" id="rig-screen" aria-label="Экран"></select>
+      <button class="rig-btn" id="rig-next" type="button" aria-label="Следующий экран">→</button>
+      <span class="rig-variants" id="rig-variants" hidden role="group" aria-label="Вариант экрана"></span>
+      <span class="rig-vname" id="rig-vname" hidden></span>
+      <span class="rig-sep"></span>
+      <button class="rig-btn" id="rig-pick" type="button" aria-pressed="false" title="Клавиша C">Комментировать</button>
+      <button class="rig-btn" id="rig-comments" type="button" aria-pressed="false">Комментарии <span class="rig-count" id="rig-comments-count">0</span></button>
+      <button class="rig-btn" id="rig-refs" type="button" aria-pressed="false" title="Клавиша B">Брейкдаун</button>
+      <button class="rig-btn" id="rig-plan" type="button" aria-pressed="false">План</button>
+      <span class="rig-sep"></span>
+      <button class="rig-btn" id="rig-fold" type="button" aria-label="Свернуть панель">—</button>
+    </div>
+    <button class="rig-unfold" id="rig-unfold" type="button" hidden aria-label="Показать инструменты макета">▲</button>
+  </div>
+
+  <aside class="side" id="side" aria-label="Брейкдаун, комментарии и план">
+    <div class="side-inner">
+      <div class="side-head">
+        <div class="side-tabs">
+          <button type="button" data-tab="refs">Брейкдаун</button>
+          <button type="button" data-tab="comments">Комментарии</button>
+          <button type="button" data-tab="plan">План</button>
+        </div>
+        <button class="side-close" id="side-close" type="button" aria-label="Закрыть панель">✕</button>
+      </div>
+      <div class="side-meta" id="side-meta"></div>
+      <div class="side-body" id="side-body"></div>
+    </div>
+  </aside>
+</div>
+
+<div id="pick-box" hidden></div>
+<form id="composer" hidden>
+  <div class="composer-label" id="composer-label"></div>
+  <textarea id="composer-text" rows="3" placeholder="Что здесь стоит изменить?" aria-label="Комментарий"></textarea>
+  <div class="composer-actions">
+    <button type="button" class="composer-btn" id="composer-cancel">Отмена</button>
+    <button type="submit" class="composer-btn primary">Сохранить</button>
+  </div>
+</form>
+<div id="lightbox" hidden tabindex="-1" role="dialog" aria-label="Референс на весь экран"><img alt=""></div>
+
+<script src="shell.js"></script>
+</body>
+</html>

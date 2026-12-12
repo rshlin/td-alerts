@@ -1,0 +1,24 @@
+<!-- The frame of the Twelve Data account: sidebar 283px, header 91px, page padding 31px. Sections are added with their screens. -->
+<div class="app">
+  <nav class="app-nav" aria-label="Sections">
+    <p class="app-user" id="app-user">trader-7</p>
+    <button type="button" data-nav="desk" data-toast="Desk: the screen is not drawn yet">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1 0 10h3v9h5v-6h4v6h5v-9h3z"/></svg>Home</button>
+    <button type="button" data-nav="kit" data-go="kit">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M0 0h9v12H0zM11 0h9v7h-9zM0 14h9v6H0zM11 9h9v11h-9z"/></svg>Components</button>
+  </nav>
+  <div class="app-main">
+    <header class="app-head">
+      <button type="button" data-open="app-notifications" aria-label="Notifications">
+        <svg viewBox="0 0 20 22" aria-hidden="true"><path d="M10 0a2 2 0 0 0-2 2v.6C5 3.500 3 6 3 9v6l-2 2v1h18v-1l-2-2V9c0-3-2-5.500-5-6.400V2a2 2 0 0 0-2-2zM8 19.500a2 2 0 0 0 4 0z"/></svg></button>
+    </header>
+    <main class="app-page" data-slot></main>
+  </div>
+</div>
+<section id="app-notifications" data-overlay="panel" role="dialog" aria-modal="true" aria-label="Notifications" tabindex="-1" hidden>
+  <div class="app-notes">
+    <div class="flex items-center justify-between"><h2 class="page-title">Notifications</h2>
+      <button type="button" class="text-2xl leading-none text-nav" data-close aria-label="Close">×</button></div>
+    <p class="m-auto text-base font-semibold text-nav">No notifications</p>
+  </div>
+</section>
