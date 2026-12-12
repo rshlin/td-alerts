@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 
+	clustersvc "td-alerts/app/cluster/service"
 	"td-alerts/app/condition"
 	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/platform/metrics"
@@ -58,6 +60,13 @@ type wiring struct {
 	marketData *marketdata.Service
 	// dailyData is the daily candle and fundamentals cache over marketData, for daily rules and backtests.
 	dailyData *marketdata.Daily
+	// ownership says which symbols this instance owns: clustersvc.Solo with SQLite or one replica,
+	// else cluster. wireCluster sets it first; stream, daily, news and /eval/ticks follow it.
+	ownership clustersvc.Ownership
+	// cluster is the Postgres cluster service, nil with Solo; serve runs it with runOrdered.
+	cluster *clustersvc.Service
+	// fence checks the leases inside the Postgres stores' commits; nil (no fencing) with Solo.
+	fence clustersvc.Fence[*sql.Tx]
 	// parser reads conditions against the one indicator catalog; wireStream builds it first, the others share it.
 	parser *condition.Parser
 	// rules is the rules service; wireRules builds it, the daily backtest reads rules through it.
@@ -105,17 +114,23 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	readiness.Register(store.check())
 	w := &wiring{cfg: cfg, logger: logger, store: store, metrics: metrics.New(), readiness: readiness}
 	w.controllers.Health = server.Health{Readiness: readiness, Logger: logger}
-	for _, wire := range []func(*wiring) error{wireStream, wireRules, wireAlerts, wireMarketData, wireWarmUp, wireDaily, wireNews} {
+	for _, wire := range []func(*wiring) error{wireCluster, wireStream, wireRules, wireAlerts, wireMarketData, wireWarmUp, wireDaily, wireNews} {
 		if err := wire(w); err != nil {
 			return err
 		}
 	}
-	srv, err := server.New(cfg.HTTP, logger, w.controllers, server.WithMetrics(w.metrics.Handler()))
+	srv, err := server.New(cfg.HTTP, logger, w.controllers, server.WithMetrics(w.metrics.Handler()),
+		server.WithEvalForwarding(w.ownership, cfg.InstanceID))
 	if err != nil {
 		return err
 	}
 
-	err = runAll(ctx, logger, append([]worker{{name: "http", run: srv.Run}}, w.workers...))
+	runs := append([]worker{{name: "http", run: srv.Run}}, w.workers...)
+	if w.cluster != nil {
+		err = runOrdered(ctx, logger, worker{name: "cluster", run: w.cluster.Run}, runs)
+	} else {
+		err = runAll(ctx, logger, runs)
+	}
 	logger.InfoContext(ctx, "stopped")
 	return err
 }
@@ -138,4 +153,26 @@ func runAll(ctx context.Context, logger *slog.Logger, runs []worker) error {
 	}
 	wg.Wait()
 	return errors.Join(errs...)
+}
+
+// runOrdered runs first beside the others and stops it before them: when ctx is done or one of
+// the others returns, first is stopped and waited for, and only then are the others stopped. The
+// cluster service leaves this way while the HTTP server still forwards and the modules still
+// flush the symbols it hands over.
+func runOrdered(ctx context.Context, logger *slog.Logger, first worker, rest []worker) error {
+	firstCtx, stopFirst := context.WithCancel(ctx)
+	defer stopFirst()
+	restCtx, stopRest := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRest()
+	restDone := make(chan error, 1)
+	go func() {
+		restDone <- runAll(restCtx, logger, rest)
+		stopFirst()
+	}()
+	firstErr := first.run(firstCtx)
+	if firstErr == nil && firstCtx.Err() == nil {
+		logger.ErrorContext(ctx, "worker stopped", "worker", first.name)
+	}
+	stopRest()
+	return errors.Join(firstErr, <-restDone)
 }

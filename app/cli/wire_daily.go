@@ -36,10 +36,12 @@ func wireDaily(w *wiring) error {
 func newDailyWorker(w *wiring, now func() time.Time) *dailyworker.Worker {
 	var store service.LiveStore
 	if w.store.pg {
+		// SHARDING(S5): pass the fence: dailypg.WithFence(w.fence).
 		store = dailypg.NewStore(w.store.write, w.store.read)
 	} else {
 		store = dailylite.NewStore(w.store.write, w.store.read)
 	}
+	// SHARDING(S5): pass the ownership to the checker/worker: WithOwnership(w.ownership).
 	checker := service.NewChecker(w.dailyData, store, w.parser, now, rand.Text)
 	return dailyworker.New(checker, w.cfg.Daily.Worker, now, w.logger)
 }

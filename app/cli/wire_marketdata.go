@@ -31,7 +31,10 @@ func wireMarketData(w *wiring) error {
 	if w.metrics != nil {
 		opts.Metrics = w.metrics
 	}
-	svc, err := marketdata.New(w.cfg.MarketData.Credits, c, opts)
+	// Each instance spends its share of the account's budget; no limiter is shared (CLUSTER_REPLICAS).
+	credits := w.cfg.MarketData.Credits
+	credits.CreditsPerMinute /= max(w.cfg.replicas(), 1)
+	svc, err := marketdata.New(credits, c, opts)
 	if err != nil {
 		return err
 	}

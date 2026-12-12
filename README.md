@@ -52,6 +52,12 @@ at once. Every setting has a default that works locally; only the API key is req
 | `DB_PATH` | `var/td-alerts.db` | the SQLite file |
 | `DATABASE_URL` | empty | Postgres connection URL (a secret, never logged); empty means SQLite at `DB_PATH` |
 | `DATABASE_MAX_CONNS` | `10` | Postgres connection pool size |
+| `INSTANCE_ID` | the hostname | this instance's name in the cluster and in `X-Forwarded-By` |
+| `CLUSTER_REPLICAS` | `1` | instances on one Postgres; above 1 they share the symbols by lease and each uses `TWELVEDATA_CREDITS_PER_MINUTE / CLUSTER_REPLICAS`; ignored with SQLite |
+| `CLUSTER_ADVERTISE_URL` | empty | where the other instances reach this one (forwarded `/eval/ticks`); required with Postgres and `CLUSTER_REPLICAS` > 1 |
+| `CLUSTER_HEARTBEAT` | `2s` | heartbeat and lease renewal interval |
+| `CLUSTER_LEASE_TTL` | `10s` | a member without a heartbeat, and its symbol leases, expire after this (at least twice the heartbeat) |
+| `CLUSTER_RESYNC` | `30s` | how often the wanted symbols are read again from the stored rules |
 | `HTTP_ADDR` | `127.0.0.1:10000` | listen address |
 | `HTTP_MAX_BODY_BYTES` | `1048576` | request body cap (413 above) |
 | `HTTP_SHUTDOWN_TIMEOUT` | `10s` | graceful shutdown bound |
