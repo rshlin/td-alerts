@@ -184,7 +184,7 @@ PersistentVolumeClaim for the SQLite file (`DB_PATH=/data/td-alerts.db`), a Clus
 ServiceMonitor, and `/metrics` annotated for Prometheus. Every setting from the table above goes in
 `values.env`; the API key comes only from an existing Secret.
 
-Replicas are fixed at 1: one process owns the store, a SQLite file or one Postgres database (see "Running several instances" below).
+Replicas default to 1 (`replicaCount`). Above 1 needs `database.existingSecret` (the chart fails otherwise): the chart then adds a headless Service `<name>-headless`, a PodDisruptionBudget (`maxUnavailable: 1`), preferred pod anti-affinity by hostname, the `POD_NAME`, `INSTANCE_ID`, `CLUSTER_ADVERTISE_URL` and `CLUSTER_REPLICAS` variables, and NetworkPolicy rules for engine-to-engine traffic on 10000. With a database Secret the NetworkPolicy also allows egress to the database on `database.port` (default 25060, DigitalOcean managed Postgres). The StatefulSet's `serviceName` becomes the headless Service when `replicaCount` > 1, and Kubernetes does not allow changing it on a live StatefulSet: scaling a running release from 1 needs `kubectl delete statefulset <name> --cascade=orphan` before `helm upgrade` (the PVCs and pods stay).
 
 ```sh
 docker build -t registry.example.com/td-alerts:0.1.0 . && docker push registry.example.com/td-alerts:0.1.0
