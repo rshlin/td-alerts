@@ -131,7 +131,7 @@ func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface, o
 		r.GET("/metrics", gin.WrapH(o.metrics))
 	}
 
-	handler := api.NewStrictHandlerWithOptions(requestContext{ssi}, nil, api.StrictGinServerOptions{
+	handler := api.NewStrictHandlerWithOptions(requestContext{next: ssi}, nil, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc:  requestError,
 		HandlerErrorFunc:         handlerError(logger),
 		ResponseErrorHandlerFunc: responseError(logger),
