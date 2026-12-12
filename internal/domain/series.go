@@ -5,7 +5,6 @@ import "fmt"
 // SeriesKind names the function that turns a symbol's ticks into rule values.
 type SeriesKind uint8
 
-// Series kinds.
 const (
 	KindLast SeriesKind = iota
 	KindPctChange
@@ -17,7 +16,6 @@ const (
 // BaseKind selects the reference price of KindPctChange.
 type BaseKind uint8
 
-// Reference prices of KindPctChange.
 const (
 	BaseMin BaseKind = iota
 	BaseMax
@@ -35,7 +33,9 @@ type SeriesSpec struct {
 }
 
 // Series is the state of one series of one symbol. Update must be called with
-// every tick of the symbol in arrival order.
+// every tick of the symbol in arrival order. The caller passes t.TS already set to
+// the symbol clock (docs/semantics.md, rule 3), so it never decreases; this holds
+// for replayed ticks too.
 type Series interface {
 	// Update returns ok=false when there is no value yet. A value is always finite.
 	Update(t *Tick) (v float64, ok bool)

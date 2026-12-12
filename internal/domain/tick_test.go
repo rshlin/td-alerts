@@ -72,7 +72,7 @@ func TestLongSymbolSurvivesScatter(t *testing.T) {
 
 func TestScatterDoesNotAllocate(t *testing.T) {
 	if race.Enabled {
-		t.Skip("the race detector allocates")
+		t.Skip("race detector")
 	}
 	pool := NewBatchPool(2, 4)
 	short, long := []byte("eur/usd"), []byte(strings.Repeat("long", 10))

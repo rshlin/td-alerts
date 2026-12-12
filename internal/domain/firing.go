@@ -3,7 +3,7 @@ package domain
 // FiringMeta describes one firing of a FiringBatch. It holds no pointers.
 type FiringMeta struct {
 	FireNo   uint64
-	Recv     int64  // Tick.Recv of the tick that fired
+	Recv     int64  // Tick.Recv of the tick that fired; 0 for an insertion firing
 	Slot     uint32 // the (rule, symbol) pair, dense within the shard and never reused
 	Owner    uint32 // Rule.OwnerIdx
 	Off, Len uint32 // the payload is Payload[Off:Off+Len]
@@ -16,7 +16,6 @@ type FiringBatch struct {
 	Payload []byte
 }
 
-// FiringSink takes a shard's firings.
 type FiringSink interface {
 	// Emit takes ownership of full and gives the caller an empty batch. It may block.
 	Emit(full *FiringBatch) (empty *FiringBatch)
@@ -33,7 +32,6 @@ type Renderer interface {
 // CommandKind is the action of a Command.
 type CommandKind uint8
 
-// Command kinds.
 const (
 	CmdAdd CommandKind = iota
 	CmdDelete
@@ -56,7 +54,7 @@ type RuleAck struct {
 	SymbolN     map[string]uint64 // wildcard rules: the same per symbol, instead of N
 }
 
-// Ack is a shard's answer to a Command.
+// Ack is a shard's answer to a Command. Err != nil: the shard applied nothing of it.
 type Ack struct {
 	Shard int
 	Rules []RuleAck

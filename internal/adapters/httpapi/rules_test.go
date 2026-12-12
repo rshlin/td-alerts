@@ -1,0 +1,214 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"td-alerts/internal/adapters/rulestore"
+	"td-alerts/internal/domain"
+)
+
+// fakeEngine acknowledges in reverse order: the port does not promise one.
+type fakeEngine struct {
+	live []*domain.Rule
+	fail error
+}
+
+func (e *fakeEngine) CreateRules(_ context.Context, rules []*domain.Rule) ([]domain.RuleAck, error) {
+	if e.fail != nil {
+		return nil, e.fail
+	}
+	e.live = append(e.live, rules...)
+	var acks []domain.RuleAck
+	for i := len(rules) - 1; i >= 0; i-- {
+		ack := domain.RuleAck{RuleID: rules[i].ID, N: 7, HasBaseline: true, Baseline: rules[i].Level + 1}
+		if rules[i].Symbol == "*" {
+			ack = domain.RuleAck{RuleID: rules[i].ID, SymbolN: map[string]uint64{"MSFT": 3}}
+		}
+		acks = append(acks, ack)
+	}
+	return acks, nil
+}
+
+func (e *fakeEngine) DeleteRule(_ context.Context, owner, id string) error {
+	for i, r := range e.live {
+		if r.Owner == owner && r.ID == id {
+			e.live = append(e.live[:i], e.live[i+1:]...)
+			return nil
+		}
+	}
+	return errors.New("not live")
+}
+
+func ruleServer(t *testing.T) (url string, e *fakeEngine) {
+	t.Helper()
+	store, err := rulestore.Open(filepath.Join(t.TempDir(), "rules.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	e = &fakeEngine{}
+	return serve(t, Deps{Rules: e, Store: store, TSResolution: 1_000_000_000}), e
+}
+
+func call(t *testing.T, method, url, body string) (status int, reply string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(b)
+}
+
+// listed returns GET /rules without the IDs, which are returned separately.
+func listed(t *testing.T, url, owner string) (rules []map[string]any, ids []string) {
+	t.Helper()
+	status, body := call(t, http.MethodGet, url+"/rules?owner="+owner, "")
+	var reply struct{ Rules []map[string]any }
+	if err := json.Unmarshal([]byte(body), &reply); err != nil || status != http.StatusOK {
+		t.Fatalf("%d %s", status, body)
+	}
+	for _, r := range reply.Rules {
+		ids = append(ids, r["id"].(string))
+		delete(r, "id")
+	}
+	return reply.Rules, ids
+}
+
+func TestRuleLifecycle(t *testing.T) {
+	url, engine := ruleServer(t)
+	const body = `[
+		{"owner":"u1","symbol":"AAPL","series":{"kind":"last"},"mode":"crosses","level":100,"rearm":"once"},
+		{"owner":"u1","symbol":"*","series":{"kind":"pct_change","window_ms":60000,"base":"max"},"mode":"crosses_up","level":0,"rearm":"every"},
+		{"owner":"u1","symbol":"X","series":{"kind":"sma","n":20},"mode":"crosses_down","level":1.5,"rearm":"cooldown","cooldown_ms":1500},
+		{"owner":"u1","symbol":"X","series":{"kind":"ema","n":5},"mode":"is_above","level":-1,"rearm":"once"},
+		{"owner":"u1","symbol":"X","series":{"kind":"volume_sum","window_ms":1000},"mode":"is_below","level":9,"rearm":"once"}]`
+	status, reply := call(t, http.MethodPost, url+"/rules", strings.Replace(body, "AAPL", "aapl", 1))
+	if status != http.StatusOK {
+		t.Fatalf("%d %s", status, reply)
+	}
+
+	ids := make([]string, 0, len(engine.live))
+	got := make([]domain.Rule, 0, len(engine.live))
+	for _, r := range engine.live {
+		ids = append(ids, r.ID)
+		rule := *r
+		rule.ID = ""
+		got = append(got, rule)
+	}
+	const second = 1_000_000_000
+	want := []domain.Rule{
+		{Owner: "u1", Symbol: "AAPL", Level: 100},
+		{
+			Owner: "u1", Symbol: "*", Mode: domain.CrossUp, Rearm: domain.Every,
+			Series: domain.SeriesSpec{Kind: domain.KindPctChange, Base: domain.BaseMax, Window: 60 * second},
+		},
+		{
+			Owner: "u1", Symbol: "X", Mode: domain.CrossDown, Level: 1.5, Rearm: domain.Cooldown, Cooldown: 1.5 * second,
+			Series: domain.SeriesSpec{Kind: domain.KindSMA, N: 20},
+		},
+		{Owner: "u1", Symbol: "X", Mode: domain.IsAbove, Level: -1, Series: domain.SeriesSpec{Kind: domain.KindEMA, N: 5}},
+		{Owner: "u1", Symbol: "X", Mode: domain.IsBelow, Level: 9, Series: domain.SeriesSpec{Kind: domain.KindVolumeSum, Window: second}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("engine got %+v\nwant %+v", got, want)
+	}
+
+	wantReply := `{"rules":[{"id":"` + ids[0] + `","baseline":101,"n":7},{"id":"` + ids[1] + `","baseline":null,"n":0,"symbol_n":{"MSFT":3}}`
+	if !strings.HasPrefix(reply, wantReply) {
+		t.Fatalf("got %s\nwant %s...", reply, wantReply)
+	}
+
+	var sent []map[string]any
+	if err := json.Unmarshal([]byte(body), &sent); err != nil {
+		t.Fatal(err)
+	}
+	rules, listedIDs := listed(t, url, "u1")
+	if !reflect.DeepEqual(rules, sent) || !reflect.DeepEqual(listedIDs, ids) {
+		t.Fatalf("listed %v %v\nwant %v %v", listedIDs, rules, ids, sent)
+	}
+
+	for _, step := range []struct {
+		owner         string
+		status, rules int
+	}{
+		{"u2", http.StatusNotFound, 5},
+		{"u1", http.StatusNoContent, 4},
+		{"u1", http.StatusNotFound, 4},
+	} {
+		status, reply := call(t, http.MethodDelete, url+"/rules/"+ids[0]+"?owner="+step.owner, "")
+		rules, _ := listed(t, url, "")
+		if status != step.status || len(rules) != step.rules || len(engine.live) != step.rules {
+			t.Fatalf("%+v: got %d %s, %d rules stored, %d live", step, status, reply, len(rules), len(engine.live))
+		}
+	}
+}
+
+func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
+	url, engine := ruleServer(t)
+	const (
+		valid = `{"owner":"u1","symbol":"A","series":{"kind":"last"},"mode":"crosses","level":1,"rearm":"once"}`
+		sma   = `{"owner":"u1","symbol":"A","series":{"kind":"sma","n":3},"mode":"crosses","level":1,"rearm":"once"}`
+		pct   = `{"owner":"u1","symbol":"A","series":{"kind":"pct_change","window_ms":1000,"base":"min"},"mode":"crosses","level":1,"rearm":"once"}`
+	)
+	for _, c := range []struct{ rule, old, broken, field string }{
+		{valid, `"owner":"u1"`, `"owner":""`, "owner"},
+		{valid, `"kind":"last"`, `"kind":"median"`, "series.kind"},
+		{valid, `"kind":"last"`, `"kind":"last","n":1`, "series.n"},
+		{sma, `"n":3`, `"n":3,"window_ms":1000`, "series.window_ms"},
+		{sma, `"n":3`, `"n":3,"base":"min"`, "series.base"},
+		{sma, `"n":3`, `"n":3000000000`, "series.n"},
+		{pct, `"base":"min"`, `"base":"median"`, "series.base"},
+		{pct, `"window_ms":1000`, `"window_ms":999`, "window"},
+		{pct, `"window_ms":1000`, `"window_ms":9223372036855`, "series.window_ms"}, // overflows int64 ns
+		{valid, `"crosses"`, `"above"`, "mode"},
+		{valid, `"level":1,`, ``, "level"},
+		{valid, `"once"`, `"never"`, "rearm"},
+		{valid, `"once"`, `"cooldown"`, "cooldown"},
+		{valid, `"once"`, `"once","cooldown_ms":1000`, "cooldown_ms"},
+		{valid, `"level"`, `"price"`, "price"},
+	} {
+		broken := strings.Replace(c.rule, c.old, c.broken, 1)
+		status, reply := call(t, http.MethodPost, url+"/rules", "["+valid+","+broken+","+valid+"]")
+		if status != http.StatusBadRequest || !strings.Contains(reply, "rule 1: ") || !strings.Contains(reply, c.field) {
+			t.Errorf("%s: %d %s", broken, status, reply)
+		}
+	}
+	for _, body := range []string{"", "[]", "[" + valid, valid + valid, "[" + strings.Repeat(valid+",", 100_000) + valid + "]"} {
+		if status, reply := call(t, http.MethodPost, url+"/rules", body); status != http.StatusBadRequest {
+			t.Errorf("%d bytes: %d %s", len(body), status, reply)
+		}
+	}
+	if rules, _ := listed(t, url, ""); len(rules) != 0 || len(engine.live) != 0 {
+		t.Fatalf("%d rules stored, %d live", len(rules), len(engine.live))
+	}
+}
+
+func TestRulesTheEngineRefusesAreNotStored(t *testing.T) {
+	url, engine := ruleServer(t)
+	engine.fail = errors.New("shard 2 is stopped")
+	status, reply := call(t, http.MethodPost, url+"/rules",
+		`{"owner":"u1","symbol":"A","series":{"kind":"last"},"mode":"crosses","level":1,"rearm":"once"}`)
+	if status != http.StatusInternalServerError || !strings.Contains(reply, "shard 2 is stopped") {
+		t.Fatalf("%d %s", status, reply)
+	}
+	if rules, _ := listed(t, url, ""); len(rules) != 0 {
+		t.Fatalf("stored: %v", rules)
+	}
+}

@@ -16,7 +16,7 @@ lint:
 test:
 	go test -race ./...
 
-# Allocation tests are named *DoesNotAllocate and skip under the race detector.
+# Allocation tests are named *DoesNotAllocate.
 test-alloc:
 	go test -run DoesNotAllocate ./...
 
