@@ -92,7 +92,7 @@ func TestStubTicksAndMissingKey(t *testing.T) {
 		t.Fatalf("unknown = %v", got)
 	}
 	// A missing key is refused with 401: the client keeps retrying and never connects.
-	empty := New(stubConfig(stubWS(base)), "", func(tickT) {}, Deps{})
+	empty := New(stubConfig(stubWS(base)), "", noTick, Deps{})
 	if _, err := empty.session(t.Context(), false); err == nil {
 		t.Fatal("missing apikey must fail")
 	}

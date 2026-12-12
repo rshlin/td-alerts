@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"td-alerts/app/platform/secret"
 	"td-alerts/app/stream/domain"
 )
 
@@ -221,7 +222,7 @@ type recorder struct {
 	ticks []tickT
 }
 
-func (r *recorder) add(t tickT) {
+func (r *recorder) add(_ context.Context, t tickT) {
 	r.mu.Lock()
 	r.ticks = append(r.ticks, t)
 	r.mu.Unlock()
@@ -260,7 +261,7 @@ func (m *fakeMetrics) get() (reconnected, pending int) {
 // start runs a client until the test ends.
 func start(t *testing.T, cfg Config, key string, rec *recorder, deps Deps) *Client {
 	t.Helper()
-	c := New(cfg, key, rec.add, deps)
+	c := New(cfg, secret.Secret(key), rec.add, deps)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = c.Run(ctx); close(done) }()
@@ -284,4 +285,23 @@ func stocks(n int) []string {
 		out[i] = fmt.Sprintf("S%03d", i)
 	}
 	return out
+}
+
+func noTick(context.Context, tickT) {}
+
+type unsubLog struct {
+	mu   sync.Mutex
+	runs [][]string
+}
+
+func (u *unsubLog) add(s []string) {
+	u.mu.Lock()
+	u.runs = append(u.runs, slices.Clone(s))
+	u.mu.Unlock()
+}
+
+func (u *unsubLog) get() [][]string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Clone(u.runs)
 }

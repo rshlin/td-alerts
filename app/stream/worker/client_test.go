@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -167,7 +168,7 @@ func TestUnknownSymbolIsNotRetriedUntilReconnect(t *testing.T) {
 	if n := subscribeCount(f, 0, "NOPE"); n != 1 {
 		t.Fatalf("NOPE requested %d times on the first connection", n)
 	}
-	if got := c.Unknown(); !slices.Equal(got, []string{"NOPE"}) || c.Pending() != 1 {
+	if got := c.Unknown(); !slices.Equal(got, []string{"NOPE"}) || c.Pending() != 0 {
 		t.Fatalf("unknown = %v pending = %d", got, c.Pending())
 	}
 	f.drop(true)
@@ -235,7 +236,7 @@ func TestPriorityFromTheStartPutsSlashSymbolsFirst(t *testing.T) {
 }
 
 func TestRankOrder(t *testing.T) {
-	c := New(DefaultConfig(), "k", func(tickT) {}, Deps{})
+	c := New(DefaultConfig(), "k", noTick, Deps{})
 	c.Want(map[string]int{"AAPL": 9, "ZZZ": 1, "EUR/USD": 1, "BTC/USD": 3, "MSFT": 9})
 	if got, want := c.ranked, []string{"BTC/USD", "EUR/USD", "AAPL", "MSFT", "ZZZ"}; !slices.Equal(got, want) {
 		t.Fatalf("ranked = %v, want %v", got, want)
@@ -252,12 +253,12 @@ func TestPendingMetricReported(t *testing.T) {
 
 func TestBadKeyFailsAndIsRedacted(t *testing.T) {
 	f := newFake(t, 500, allKnown)
-	c := New(fastConfig(f.url()), "wrong-secret", func(tickT) {}, Deps{})
+	c := New(fastConfig(f.url()), "wrong secret&", noTick, Deps{})
 	_, err := c.session(t.Context(), false)
 	if err == nil {
 		t.Fatal("a bad key must fail the dial")
 	}
-	if strings.Contains(c.redact(err).Error(), "wrong-secret") {
+	if strings.Contains(c.redact(err).Error(), "wrong secret") || strings.Contains(c.redact(err).Error(), "wrong+secret") {
 		t.Fatal("key leaked into the error")
 	}
 	f.mu.Lock()
@@ -301,5 +302,76 @@ func TestConfigValidate(t *testing.T) {
 		if !strings.Contains(err.Error(), part) {
 			t.Errorf("error lacks %s: %v", part, err)
 		}
+	}
+}
+
+func TestOnUnsubscribedOnConfirmedUnsubscribe(t *testing.T) {
+	f := newFake(t, 500, allKnown)
+	u := &unsubLog{}
+	c := start(t, fastConfig(f.url()), "key", &recorder{}, Deps{OnUnsubscribed: u.add})
+	c.Want(set("A", "B"))
+	waitFor(t, "both", time.Second, func() bool { return len(c.Subscribed()) == 2 })
+	c.Want(set("B"))
+	waitFor(t, "A reported", time.Second, func() bool { return len(u.get()) == 1 })
+	if got := u.get(); !slices.Equal(got[0], []string{"A"}) {
+		t.Fatalf("reported %v", got)
+	}
+}
+
+func TestOnUnsubscribedOnConnectionLoss(t *testing.T) {
+	f := newFake(t, 500, allKnown)
+	u := &unsubLog{}
+	c := start(t, fastConfig(f.url()), "key", &recorder{}, Deps{OnUnsubscribed: u.add})
+	c.Want(set("A", "B"))
+	waitFor(t, "both", time.Second, func() bool { return len(c.Subscribed()) == 2 })
+	f.drop(true)
+	waitFor(t, "loss reported", 2*time.Second, func() bool { return len(u.get()) == 1 })
+	if got := u.get(); !slices.Equal(got[0], []string{"A", "B"}) {
+		t.Fatalf("reported %v", got)
+	}
+	// The set is rebuilt on the new connection and reported again on its loss.
+	waitFor(t, "resubscribed", 2*time.Second, func() bool { return len(c.Subscribed()) == 2 })
+}
+
+func TestBlockedOnTickDoesNotHangShutdown(t *testing.T) {
+	f := newFake(t, 500, allKnown)
+	entered := make(chan struct{}, 1)
+	c := New(fastConfig(f.url()), "key", func(ctx context.Context, _ tickT) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+	}, Deps{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = c.Run(ctx); close(done) }()
+	c.Want(set("A"))
+	waitFor(t, "subscribed", time.Second, func() bool { return c.Pending() == 0 })
+	f.push(0, "A", 1, 1)
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("OnTick not called")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run did not return after cancel")
+	}
+}
+
+func TestTicksOfUnwantedSymbolsAreDropped(t *testing.T) {
+	f := newFake(t, 500, allKnown)
+	rec := &recorder{}
+	c := start(t, fastConfig(f.url()), "key", rec, Deps{})
+	c.Want(set("A"))
+	waitFor(t, "subscribed", time.Second, func() bool { return c.Pending() == 0 })
+	f.push(0, "B", 1, 1)
+	f.push(0, "A", 2, 1)
+	waitFor(t, "A tick", time.Second, func() bool { return len(rec.all()) >= 1 })
+	if got := rec.all(); len(got) != 1 || got[0].Symbol != "A" {
+		t.Fatalf("ticks = %+v", got)
 	}
 }

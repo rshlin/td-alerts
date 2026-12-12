@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"td-alerts/app/platform/secret"
 	"td-alerts/app/stream/domain"
 )
 
@@ -26,21 +27,30 @@ type Metrics interface {
 	PendingSymbols(n int)
 }
 
+// stopGrace bounds the wait for the reader goroutine once a session is over.
+const stopGrace = 2 * time.Second
+
 // Deps are the optional collaborators; the zero value works.
 type Deps struct {
-	Now     func() time.Time // [time.Now]
-	Log     *slog.Logger     // [slog.Default()]
-	Metrics Metrics          // [none]
+	// OnUnsubscribed gets the symbols whose subscription ended: from the reader
+	// goroutine, in order with the ticks, when the server confirms an unsubscribe,
+	// and when a connection ends (every symbol it carried), after the reader has
+	// stopped. The previous tick of each symbol is stale from then on.
+	OnUnsubscribed func(symbols []string)
+	Now            func() time.Time // [time.Now]
+	Log            *slog.Logger     // [slog.Default()]
+	Metrics        Metrics          // [none]
 }
 
 // Client keeps one connection to the price stream and a desired set of symbols.
 type Client struct {
-	cfg    Config
-	apiKey string
-	onTick func(domain.Tick)
-	now    func() time.Time
-	log    *slog.Logger
-	met    Metrics
+	cfg     Config
+	apiKey  secret.Secret
+	onTick  func(ctx context.Context, t domain.Tick)
+	onUnsub func([]string)
+	now     func() time.Time
+	log     *slog.Logger
+	met     Metrics
 
 	mu     sync.Mutex
 	wanted map[string]int // symbol -> rule count
@@ -57,8 +67,10 @@ type connState struct {
 	unknown    map[string]bool
 }
 
-// New builds a client. onTick is called from the reader goroutine and must not block for long.
-func New(cfg Config, apiKey string, onTick func(domain.Tick), deps Deps) *Client {
+// New builds a client. onTick runs on the reader goroutine with the session
+// context and must return promptly when that context is done; a slow onTick
+// stalls the feed.
+func New(cfg Config, apiKey secret.Secret, onTick func(ctx context.Context, t domain.Tick), deps Deps) *Client {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
@@ -66,7 +78,7 @@ func New(cfg Config, apiKey string, onTick func(domain.Tick), deps Deps) *Client
 		deps.Log = slog.Default()
 	}
 	return &Client{
-		cfg: cfg, apiKey: apiKey, onTick: onTick, now: deps.Now, log: deps.Log.With("component", "stream-ws"), met: deps.Metrics,
+		cfg: cfg, apiKey: apiKey, onTick: onTick, onUnsub: deps.OnUnsubscribed, now: deps.Now, log: deps.Log.With("component", "stream-ws"), met: deps.Metrics,
 		wanted: map[string]int{},
 	}
 }
@@ -97,7 +109,8 @@ func (c *Client) Want(symbols map[string]int) {
 }
 
 // Pending is the number of wanted symbols that are not subscribed now: waiting
-// for a slot, in flight, unknown to the server, or all of them while offline.
+// for a slot or in flight, or all of them while offline. Symbols the server
+// does not know are not pending; see Unknown.
 func (c *Client) Pending() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -107,7 +120,7 @@ func (c *Client) Pending() int {
 func (c *Client) pendingLocked() int {
 	n := 0
 	for s := range c.wanted {
-		if c.conn == nil || !c.conn.subscribed[s] {
+		if c.conn == nil || (!c.conn.subscribed[s] && !c.conn.unknown[s]) {
 			n++
 		}
 	}
@@ -169,10 +182,12 @@ func (c *Client) Run(ctx context.Context) error {
 
 // redact keeps the API key out of logs and errors.
 func (c *Client) redact(err error) error {
-	if err == nil || c.apiKey == "" {
+	key := c.apiKey.Reveal()
+	if err == nil || key == "" {
 		return err
 	}
-	return errors.New(strings.ReplaceAll(err.Error(), c.apiKey, "***"))
+	msg := strings.ReplaceAll(err.Error(), url.QueryEscape(key), "***")
+	return errors.New(strings.ReplaceAll(msg, key, "***"))
 }
 
 func (c *Client) dialURL() (string, error) {
@@ -181,7 +196,7 @@ func (c *Client) dialURL() (string, error) {
 		return "", errors.New("invalid stream URL")
 	}
 	q := u.Query()
-	q.Set("apikey", c.apiKey)
+	q.Set("apikey", c.apiKey.Reveal())
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
@@ -210,11 +225,22 @@ func (c *Client) session(ctx context.Context, reconnect bool) (healthy bool, err
 		limited: map[string]time.Time{}, unknown: map[string]bool{},
 	}
 	c.mu.Unlock()
+	readerDone := false
 	defer func() {
 		c.mu.Lock()
+		var lost []string
+		if c.conn != nil {
+			for s := range c.conn.subscribed {
+				lost = append(lost, s)
+			}
+		}
 		c.conn = nil
 		c.mu.Unlock()
 		c.reportPending()
+		if readerDone && len(lost) > 0 && c.onUnsub != nil {
+			sort.Strings(lost)
+			c.onUnsub(lost)
+		}
 	}()
 	if reconnect && c.met != nil {
 		c.met.Reconnected()
@@ -238,10 +264,12 @@ func (c *Client) session(ctx context.Context, reconnect bool) (healthy bool, err
 	for {
 		select {
 		case r := <-done:
+			readerDone = true
 			return r.healthy, r.err
 		case <-sctx.Done():
-			<-done
-			return false, sctx.Err()
+			r, ok := stop(cancel, done)
+			readerDone = ok
+			return r.healthy, sctx.Err()
 		case <-hb.C:
 			err = c.write(sctx, ws, map[string]any{"action": "heartbeat"})
 		case <-rec.C:
@@ -249,10 +277,21 @@ func (c *Client) session(ctx context.Context, reconnect bool) (healthy bool, err
 			c.reportPending()
 		}
 		if err != nil {
-			cancel()
-			r := <-done
+			r, ok := stop(cancel, done)
+			readerDone = ok
 			return r.healthy, err
 		}
+	}
+}
+
+// stop cancels the session and waits for the reader, but not longer than stopGrace.
+func stop[T any](cancel context.CancelFunc, done <-chan T) (r T, ok bool) {
+	cancel()
+	select {
+	case r = <-done:
+		return r, true
+	case <-time.After(stopGrace):
+		return r, false
 	}
 }
 
@@ -382,17 +421,23 @@ func (c *Client) readLoop(ctx context.Context, ws *websocket.Conn) (healthy bool
 		if json.Unmarshal(data, &m) != nil {
 			continue
 		}
-		c.handle(m)
+		c.handle(ctx, m)
 	}
 }
 
-func (c *Client) handle(m message) {
+func (c *Client) handle(ctx context.Context, m message) {
 	switch m.Event {
 	case "price":
 		if m.Symbol == "" {
 			return
 		}
-		c.onTick(domain.Tick{Symbol: m.Symbol, Price: m.Price, TS: time.Unix(m.Timestamp, 0).UTC(), ReceivedAt: c.now()})
+		c.mu.Lock()
+		_, wanted := c.wanted[m.Symbol]
+		c.mu.Unlock()
+		if !wanted {
+			return
+		}
+		c.onTick(ctx, domain.Tick{Symbol: m.Symbol, Price: m.Price, TS: time.Unix(m.Timestamp, 0).UTC(), ReceivedAt: c.now()})
 	case "subscribe-status":
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -417,13 +462,20 @@ func (c *Client) handle(m message) {
 			}
 		}
 	case "unsubscribe-status":
+		var gone []string
 		c.mu.Lock()
-		defer c.mu.Unlock()
 		if st := c.conn; st != nil {
 			for _, s := range append(m.Success, m.Fails...) {
 				delete(st.unsubSent, s.Symbol)
-				delete(st.subscribed, s.Symbol)
+				if st.subscribed[s.Symbol] {
+					delete(st.subscribed, s.Symbol)
+					gone = append(gone, s.Symbol)
+				}
 			}
+		}
+		c.mu.Unlock()
+		if len(gone) > 0 && c.onUnsub != nil {
+			c.onUnsub(gone)
 		}
 	case "error":
 		// Our own pacing keeps us below the server limit; if it still answers
