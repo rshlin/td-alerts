@@ -21,6 +21,7 @@ import (
 type streamStore interface {
 	service.Store
 	Load(ctx context.Context) (service.Snapshot, error)
+	service.SymbolLoader
 }
 
 // streamConfig holds the stream module settings, read from STREAM_* variables (MAX_IDLE_SYMBOLS,
@@ -52,8 +53,8 @@ func wireStream(w *wiring) error {
 	cfg := w.cfg.Stream.Config
 	var store streamStore
 	if w.store.pg {
-		// SHARDING(S2): pass the fence: streampg.NewStore(w.store.write, streampg.WithFence(w.fence)).
-		store = streampg.NewStore(w.store.write)
+		// The fence is nil (no fencing) with Solo.
+		store = streampg.NewStore(w.store.write, streampg.WithFence(w.fence))
 	} else {
 		store = streamlite.NewStore(w.store.write)
 	}
@@ -66,8 +67,12 @@ func wireStream(w *wiring) error {
 		// A live correction for a candle no longer kept or an untracked interval (ADR 0009).
 		deps.CorrectionIgnored = func() { w.metrics.TickDropped("correction_ignored") }
 	}
-	// SHARDING(S2): pass the ownership to the engine and the stream: service.WithOwnership(w.ownership).
-	w.engine = service.New(cfg, w.parser, deps)
+	var opts []service.Option
+	if w.ownership != nil {
+		// The engine keeps (rule, symbol) pairs only for owned symbols; Follow below moves them.
+		opts = append(opts, service.WithOwnership(w.ownership))
+	}
+	w.engine = service.New(cfg, w.parser, deps, opts...)
 	for _, sk := range w.engine.Restore(snap) {
 		// The rule stays stored and listed; it is not evaluated until it compiles again.
 		logger.Error("stored rule skipped: it no longer compiles", "rule_id", sk.RuleID, "user_id", sk.UserID, "err", sk.Err)
@@ -87,13 +92,18 @@ func wireStream(w *wiring) error {
 	}
 	w.workers = append(w.workers, worker{name: "stream flush", run: w.stream.Run})
 	w.controllers.StreamController = stream.New(w.stream, nil)
-	wireFeed(w, logger)
+	feed := wireFeed(w, logger)
+	// Follow restores gained symbols from the store and flushes, then drops, lost ones; it acknowledges
+	// each change (Change.Done) and refreshes the feed's subscriptions.
+	w.workers = append(w.workers, worker{name: "stream ownership", run: func(ctx context.Context) error {
+		return w.stream.Follow(ctx, store, feed.Refresh, logger)
+	}})
 	return nil
 }
 
 // wireFeed runs the WebSocket feed into the durable stream: the engine's wanted symbols drive the
 // subscriptions, read again after every rule change, and readiness needs the connection.
-func wireFeed(w *wiring, logger *slog.Logger) {
+func wireFeed(w *wiring, logger *slog.Logger) *feedworker.Feed {
 	deps := feedworker.FeedDeps{Log: logger}
 	if w.metrics != nil {
 		deps.Metrics = w.metrics
@@ -104,6 +114,7 @@ func wireFeed(w *wiring, logger *slog.Logger) {
 		w.readiness.Register(server.Check{Name: "feed", Func: feed.Ready})
 	}
 	w.workers = append(w.workers, worker{name: "stream feed", run: feed.Run})
+	return feed
 }
 
 // wireWarmUp runs after wireMarketData: the warm-up worker fetches /time_series for the live pairs that

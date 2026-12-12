@@ -178,9 +178,11 @@ func TestTwoInstancesOnOnePostgresBecomeReady(t *testing.T) {
 	if n := count(t, db.Write, `SELECT count(*) FROM members WHERE id IN ('pod-a', 'pod-b')`); n != 2 {
 		t.Errorf("members = %d, want 2", n)
 	}
-	if n := count(t, db.Write, `SELECT count(*) FROM symbol_leases WHERE symbol = 'EVAL'`); n != 1 {
-		t.Errorf("EVAL leases = %d, want 1", n)
-	}
+	// Ready means registered; the EVAL lease may still be moving between the two (a join hands it
+	// over: released, then taken), so it settles within a few heartbeats.
+	eventually(t, "one EVAL lease", 5*time.Second, func() bool {
+		return count(t, db.Write, `SELECT count(*) FROM symbol_leases WHERE symbol = 'EVAL' AND expires_at > (extract(epoch from clock_timestamp())*1e9)::bigint`) == 1
+	})
 
 	for _, in := range instances {
 		in.cancel()

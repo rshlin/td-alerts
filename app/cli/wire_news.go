@@ -48,13 +48,17 @@ func newNewsWorker(w *wiring, now func() time.Time) *newsworker.Worker {
 	cfg := w.cfg.News
 	var store service.Store
 	if w.store.pg {
-		// SHARDING(S5): pass the fence: newspg.WithFence(w.fence).
-		store = newspg.NewStore(w.store.write, w.store.read)
+		// The fence is nil (no fencing) with Solo.
+		store = newspg.NewStore(w.store.write, w.store.read, newspg.WithFence(w.fence))
 	} else {
 		store = newslite.NewStore(w.store.write, w.store.read)
 	}
-	// SHARDING(S5): pass the ownership to the checker/worker: WithOwnership(w.ownership).
 	checker := service.NewChecker(w.marketData, w.dailyData, store, w.parser,
 		service.Paging{PageSize: cfg.PageSize, MaxPages: cfg.MaxPages}, now, rand.Text)
-	return newsworker.New(checker, cfg.Worker, now, w.logger)
+	var opts []newsworker.Option
+	if w.ownership != nil {
+		// Only the owned symbols are checked; the worker calls Change.Done after handling Lost.
+		opts = append(opts, newsworker.WithOwnership(w.ownership))
+	}
+	return newsworker.New(checker, cfg.Worker, now, w.logger, opts...)
 }
