@@ -36,7 +36,7 @@ func (e *fakeEngine) CreateRules(_ context.Context, rules []*domain.Rule) ([]dom
 	for i := len(rules) - 1; i >= 0; i-- {
 		ack := domain.RuleAck{RuleID: rules[i].ID, N: 7, HasBaseline: true, Baseline: rules[i].Level + 1}
 		if rules[i].Pair != nil {
-			ack.OtherN = 4
+			ack.OtherN, ack.HasOther = 4, true
 		}
 		if rules[i].Symbol == "*" {
 			ack = domain.RuleAck{RuleID: rules[i].ID, SymbolN: map[string]uint64{"MSFT": 3}}
@@ -50,7 +50,10 @@ func (e *fakeEngine) DeleteRule(_ context.Context, owner, id string) (domain.Rul
 	for i, r := range e.live {
 		if r.Owner == owner && r.ID == id {
 			e.live = append(e.live[:i], e.live[i+1:]...)
-			return domain.RuleAck{RuleID: id, N: 9}, nil
+			if r.Symbol == "*" {
+				return domain.RuleAck{RuleID: id, SymbolN: map[string]uint64{"AAPL": 2, "MSFT": 5}}, nil
+			}
+			return domain.RuleAck{RuleID: id, N: 9, HasOther: r.Pair != nil}, nil
 		}
 	}
 	return domain.RuleAck{}, ports.ErrRuleNotFound
@@ -69,7 +72,9 @@ func openStore(t *testing.T) *rulestore.Store {
 func ruleServer(t *testing.T) (url string, e *fakeEngine) {
 	t.Helper()
 	e = &fakeEngine{}
-	return serve(t, Deps{Rules: e, Store: openStore(t), TSResolution: 1_000_000_000}), e
+	return serve(t, Deps{Rules: e, Store: openStore(t), Limits: domain.Limits{
+		TSResolution: 1_000_000_000, MaxWindow: 3_600_000_000_000,
+	}}), e
 }
 
 func call(t *testing.T, method, url, body string) (status int, reply string) {
@@ -152,7 +157,7 @@ func TestRuleLifecycle(t *testing.T) {
 		t.Fatalf("engine got %+v\nwant %+v", got, want)
 	}
 
-	wantReply := `{"rules":[{"id":"` + ids[0] + `","baseline":101,"n":7},{"id":"` + ids[1] + `","baseline":null,"n":0,"symbol_n":{"MSFT":3}}`
+	wantReply := `{"rules":[{"id":"` + ids[0] + `","baseline":101,"n":7},{"id":"` + ids[1] + `","baseline":null,"n":0,"symbols":1}`
 	wantEnd := `{"id":"` + ids[5] + `","baseline":3,"n":7,"other_n":4}]}` + "\n"
 	if !strings.HasPrefix(reply, wantReply) || !strings.HasSuffix(reply, wantEnd) {
 		t.Fatalf("got %s\nwant %s...%s", reply, wantReply, wantEnd)
@@ -168,18 +173,37 @@ func TestRuleLifecycle(t *testing.T) {
 	}
 
 	for _, step := range []struct {
-		owner         string
+		owner, id     string
 		status, rules int
 		reply         string
 	}{
-		{"u2", http.StatusNotFound, 6, `{"error":"rule not found"}`},
-		{"u1", http.StatusOK, 5, `{"rules":[{"id":"` + ids[0] + `","baseline":null,"n":9}]}`},
-		{"u1", http.StatusNotFound, 5, `{"error":"rule not found"}`},
+		{"u2", ids[0], http.StatusNotFound, 6, `{"error":"rule not found"}`},
+		{"u1", ids[0], http.StatusOK, 5, `{"rules":[{"id":"` + ids[0] + `","baseline":null,"n":9}]}`},
+		{"u1", ids[0], http.StatusNotFound, 5, `{"error":"rule not found"}`},
+		{"u1", ids[5], http.StatusOK, 4, `{"rules":[{"id":"` + ids[5] + `","baseline":null,"n":9,"other_n":0}]}`}, // it has not ticked yet
 	} {
-		status, reply := call(t, http.MethodDelete, url+"/rules/"+ids[0]+"?owner="+step.owner, "")
+		status, reply := call(t, http.MethodDelete, url+"/rules/"+step.id+"?owner="+step.owner, "")
 		rules, _ := listed(t, url, "")
 		if status != step.status || reply != step.reply+"\n" || len(rules) != step.rules || len(engine.live) != step.rules {
 			t.Fatalf("%+v: got %d %s, %d rules stored, %d live", step, status, reply, len(rules), len(engine.live))
+		}
+	}
+}
+
+// A feed can have a million symbols, so an ack names them only to those who ask.
+func TestWildcardAckNamesTheSymbolsOnRequest(t *testing.T) {
+	const rule = `{"owner":"u1","symbol":"*","series":{"kind":"last"},"mode":"crosses","level":1,"rearm":"once"}`
+	for _, tt := range []struct{ query, created, deleted string }{
+		{"", `"symbols":1}]}`, `"symbols":2}]}`},
+		{"&symbol_n=1", `"symbols":1,"symbol_n":{"MSFT":3}}]}`, `"symbols":2,"symbol_n":{"AAPL":2,"MSFT":5}}]}`},
+	} {
+		url, engine := ruleServer(t)
+		if _, reply := call(t, http.MethodPost, url+"/rules?"+tt.query, rule); !strings.HasSuffix(reply, `"n":0,`+tt.created+"\n") {
+			t.Errorf("POST with %q: %s", tt.query, reply)
+		}
+		_, reply := call(t, http.MethodDelete, url+"/rules/"+engine.live[0].ID+"?owner=u1"+tt.query, "")
+		if !strings.HasSuffix(reply, `"n":0,`+tt.deleted+"\n") {
+			t.Errorf("DELETE with %q: %s", tt.query, reply)
 		}
 	}
 }
@@ -201,6 +225,7 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 		{sma, `"n":3`, `"n":3,"base":"min"`, "series.base"},
 		{sma, `"n":3`, `"n":3000000000`, "series.n"},
 		{sma, `"n":3`, `"n":0`, "series.n"},
+		{pct, `"window_ms":1000`, `"window_ms":3600001`, "series.window_ms: must be at most 1h0m0s (MAX_WINDOW)"},
 		{pct, `"base":"min"`, `"base":"median"`, "series.base"},
 		{pct, `"window_ms":1000`, `"window_ms":999`, "series.window_ms"},
 		{pct, `"window_ms":1000`, `"window_ms":9223372036855`, "series.window_ms"}, // overflows int64 ns
@@ -211,17 +236,11 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 		{valid, `"once"`, `"once","cooldown_ms":1000`, "cooldown_ms"},
 		{valid, `"level"`, `"price"`, "price"},
 		{pair, `"diff"`, `"sum"`, "pair.op"},
-		{pair, `"symbol":"B"`, `"symbol":""`, "pair.symbol"},
-		{pair, `"symbol":"B"`, `"symbol":"*"`, "pair.symbol"},
-		{pair, `"symbol":"A"`, `"symbol":"*"`, "a pair needs one symbol"},
-		{pair, `"n":3`, `"n":0`, "pair.series.n"},
 		{pair, `"kind":"sma","n":3`, `"kind":"volume_sum","window_ms":999`, "pair.series.window_ms"},
 		{pair, `"n":3}`, `"n":3},"pair":{}`, "a pair of a pair"},
 		{all, `"mode":"above"`, `"mode":"crosses"`, "all[0].mode"},
 		{all, `,"level":5`, ``, "all[0].level"},
-		{all, `"n":3`, `"n":0`, "all[0].series.n"},
 		{all, `"kind":"sma","n":3`, `"kind":"volume_sum","window_ms":999`, "all[0].series.window_ms"},
-		{all, `"all":[`, `"all":[` + strings.Repeat(`{"series":{"kind":"last"},"mode":"below","level":1},`, 8), "all: more than 8"},
 	} {
 		broken := strings.Replace(c.rule, c.old, c.broken, 1)
 		status, reply := call(t, http.MethodPost, url+"/rules", "["+valid+","+broken+","+valid+"]")

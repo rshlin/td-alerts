@@ -45,12 +45,12 @@ func (ser *series) clock() int64 {
 	return ser.sym.clock
 }
 
-// latestN returns the numbers for an ack.
-func (ser *series) latestN() (n, other uint64) {
+// acknowledge enters the latest N of the symbols in ack.
+func (ser *series) acknowledge(ack *RuleAck) {
+	ack.N = ser.sym.last.N
 	if ser.pair != nil {
-		other = ser.pair.other.sym.last.N
+		ack.OtherN, ack.HasOther = ser.pair.other.sym.last.N, true
 	}
-	return ser.sym.last.N, other
 }
 
 // isPrice reports whether the values are the prices of the ticks.
@@ -84,7 +84,9 @@ func (s *Shard) see(sym *symbol, ts int64) {
 	sym.clock = ts
 }
 
-// rank lets the wildcard rules see sym if it is among the first MaxSymbols.
+// rank lets the wildcard rules see sym if it is among the first MaxSymbols and there are
+// slots left. A rule that was refused a slot gets none for later symbols either, see
+// liveRule.slots.
 func (s *Shard) rank(sym *symbol) {
 	s.stats.Symbols++
 	if len(s.ranked) >= s.cfg.MaxSymbols {
@@ -93,6 +95,10 @@ func (s *Shard) rank(sym *symbol) {
 	}
 	s.ranked = append(s.ranked, sym)
 	for _, live := range s.wildcards {
+		if len(live.slots) < len(s.ranked)-1 || s.wildcardSlots >= s.cfg.MaxWildcardSlots {
+			s.stats.WildcardRefused++
+			continue
+		}
 		s.place(live, len(live.slots), sym)
 	}
 	s.insertPlaced()

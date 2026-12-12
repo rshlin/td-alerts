@@ -20,6 +20,7 @@ import (
 	"td-alerts/internal/adapters/rulestore"
 	"td-alerts/internal/adapters/web"
 	"td-alerts/internal/app"
+	"td-alerts/internal/domain"
 	"td-alerts/internal/ports"
 )
 
@@ -73,7 +74,9 @@ func New(s app.Settings) (*Service, error) {
 			return stats
 		},
 		RecordLatency: engine.RecordLatency,
-		TSResolution:  int64(s.TSResolution),
+		Limits: domain.Limits{
+			TSResolution: int64(s.TSResolution), MaxSeriesN: s.MaxSeriesN, MaxWindow: int64(s.MaxWindow),
+		},
 		WriteDeadline: s.WriteDeadline,
 		Complete:      complete,
 		AckTimeout:    s.AckTimeout,

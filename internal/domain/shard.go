@@ -6,7 +6,10 @@ type ShardConfig struct {
 	ID         int
 	Shards     int // a wildcard command goes to all of them; a shard does not check routing
 	MaxSymbols int // number of symbols for which wildcard rules get slots
-	FiringCap  int // firings per emitted batch
+	// MaxWildcardSlots limits the slots of all wildcard rules together, 0 = no limit:
+	// rule 12 in docs/semantics.md.
+	MaxWildcardSlots int
+	FiringCap        int // firings per emitted batch
 	// HistoryTicks is the number of latest ticks retained per symbol for the series
 	// of later rules. The latest one always is.
 	HistoryTicks int
@@ -17,7 +20,10 @@ type ShardConfig struct {
 	// DropStale and DropDuplicates skip the ticks that ShardStats counts as Stale and
 	// as Duplicates: rule 2 in docs/semantics.md.
 	DropStale, DropDuplicates bool
-	Renderer                  Renderer
+	// MaxTimeJump skips the ticks that ShardStats counts as TimeOutliers, 0 = off: rule 3
+	// in docs/semantics.md.
+	MaxTimeJump int64 // ns
+	Renderer    Renderer
 }
 
 type ShardStats struct {
@@ -25,8 +31,10 @@ type ShardStats struct {
 	Foreign          uint64 // ticks with FlagForeign: in no other counter
 	Stale            uint64 // ticks with a TS below the symbol clock
 	Duplicates       uint64 // ticks with the content of the symbol's previous one
+	TimeOutliers     uint64 // ticks with a TS too far ahead of the symbol clock and of Recv
 	Firings          uint64
 	WildcardOverflow uint64 // ticks that live wildcard rules skipped because of MaxSymbols
+	WildcardRefused  uint64 // slots that wildcard rules did not get because of MaxWildcardSlots
 	Symbols          int    // seen so far
 	Slots            int    // of live rules
 	HistoryCapped    int    // symbols that retain fewer ticks because of HistoryBudget
@@ -49,6 +57,8 @@ type Shard struct {
 	rules     map[string]*liveRule
 	wildcards []*liveRule
 	slots     slotTable
+	// wildcardSlots is the number of slots of live wildcard rules.
+	wildcardSlots int
 
 	// touched and released are work lists of one command or one new symbol.
 	touched  []*series
@@ -70,6 +80,12 @@ func NewShard(cfg ShardConfig, sink FiringSink, first *FiringBatch) *Shard {
 	budget := cfg.HistoryBudget
 	if budget == 0 {
 		budget = math.MaxInt
+	}
+	if cfg.MaxWildcardSlots == 0 {
+		cfg.MaxWildcardSlots = math.MaxInt
+	}
+	if cfg.MaxTimeJump == 0 {
+		cfg.MaxTimeJump = math.MaxInt64
 	}
 	return &Shard{
 		cfg:           cfg,
@@ -184,7 +200,11 @@ func (s *Shard) Apply(b *Batch) {
 		if !sym.seen {
 			s.see(sym, t.TS)
 		} else {
-			if t.TS <= sym.clock && s.drops(sym, t) {
+			if t.TS <= sym.clock {
+				if s.drops(sym, t) {
+					continue
+				}
+			} else if ahead(t.TS, sym.clock) > uint64(s.cfg.MaxTimeJump) && s.outlier(sym, t) {
 				continue
 			}
 			if s.cfg.HistoryTicks > 1 && !sym.foreign {
@@ -200,6 +220,21 @@ func (s *Shard) Apply(b *Batch) {
 			s.evaluate(sym)
 		}
 	}
+}
+
+// ahead returns later-earlier, which may not fit in an int64.
+func ahead(later, earlier int64) uint64 { return uint64(later) - uint64(earlier) }
+
+// outlier counts t, whose TS is too far above the symbol clock, and says that it must be
+// skipped, unless TS is near the receive time: then the symbol was just silent for long.
+func (s *Shard) outlier(sym *symbol, t *Tick) bool {
+	if t.TS <= t.Recv || ahead(t.TS, t.Recv) <= uint64(s.cfg.MaxTimeJump) {
+		return false
+	}
+	if !sym.foreign { // the home shard has counted a foreign one
+		s.stats.TimeOutliers++
+	}
+	return true
 }
 
 // drops counts t if it is stale or a duplicate and says whether a policy drops it. A

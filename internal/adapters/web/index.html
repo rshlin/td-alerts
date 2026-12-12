@@ -170,8 +170,8 @@ const tiles = [
   { label: "Feed held back", value: (s) => duration(s.ingest_blocked_ns), note: (s, rate) => `${duration(Math.round(rate((s) => s.ingest_blocked_ns)))} per second` },
   { label: "Connected clients", value: (s) => number(s.clients), note: () => "this page counts as two" },
   { label: "Journal, MiB", value: (s) => number(s.journal?.log_bytes / 2 ** 20, compact) },
-  { label: "fire_no errors", value: (s) => s.journal?.fire_no_errors, look: (s) => mustBeZero(s.journal.fire_no_errors), note: () => "lost or repeated" },
-  { label: "Resyncs", value: (s) => s.journal?.resyncs, look: (s) => mustBeZero(s.journal.resyncs), note: () => "clients that lost alerts" },
+  { label: "fire_no errors", value: (s) => number(s.journal?.fire_no_errors), look: (s) => mustBeZero(s.journal.fire_no_errors), note: () => "lost or repeated" },
+  { label: "Resyncs", value: (s) => number(s.journal?.resyncs), look: (s) => mustBeZero(s.journal.resyncs), note: () => "clients that lost alerts" },
 ];
 for (const tile of tiles) {
   tile.box = element("div", "panel");
@@ -275,7 +275,15 @@ function seriesText(series) {
   return `${series.kind}(${size}${series.base ? `, ${series.base}` : ""})`;
 }
 
-const conditionText = (rule) => `${seriesText(rule.series)} ${rule.mode.replace("_", " ")} ${Number(rule.level.toPrecision(8))}`;
+// valueText names what a rule watches on its symbol, for a pair rule both operands.
+function valueText({ series, pair }) {
+  if (!pair) return seriesText(series);
+  return `${seriesText(series)} ${pair.op === "ratio" ? "÷" : "−"} ${pair.symbol} ${seriesText(pair.series)}`;
+}
+
+const conditionText = (rule) => `${valueText(rule)} ${rule.mode.replace("_", " ")} ${Number(rule.level.toPrecision(8))}`;
+// causeText names the tick that caused the alert, for a pair rule one of either symbol.
+const causeText = (alert) => `${alert.tick_symbol ?? alert.symbol} ${alert.price}`;
 const arrow = (alert) => alert.dir === "up" ? "▲ up" : "▼ down";
 
 const rows = [];
@@ -293,7 +301,7 @@ function drawAlerts() {
   }
   latest.forEach((alert, i) => {
     const texts = [
-      alert.seq, alert.symbol, arrow(alert), alert.price, conditionText(alert), alert.fire_no,
+      alert.seq, alert.symbol, arrow(alert), alert.pair ? causeText(alert) : alert.price, conditionText(alert), alert.fire_no,
       new Date(alert.tick_ts / 1e6).toISOString().slice(11, 23),
     ];
     texts.forEach((text, column) => { rows[i].cells[column].textContent = text; });
@@ -308,7 +316,7 @@ const alertBoxes = new Map(); // element by rule ID
 
 function drawOwn() {
   for (const alert of own.take()) {
-    lastAlerts.set(alert.rule_id, `${arrow(alert)} ${alert.symbol} at ${alert.price}, firing no. ${alert.fire_no}`);
+    lastAlerts.set(alert.rule_id, `${arrow(alert)} on ${causeText(alert)}, firing no. ${alert.fire_no}`);
     const box = alertBoxes.get(alert.rule_id);
     if (box) box.textContent = lastAlerts.get(alert.rule_id);
   }

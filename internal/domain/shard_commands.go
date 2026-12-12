@@ -12,7 +12,8 @@ const anySymbol = "*"
 type liveRule struct {
 	rule *Rule // nil once deleted
 	// slots has one element, or for a wildcard rule one per element of
-	// Shard.ranked, in the same order.
+	// Shard.ranked, in the same order, without the last ones if MaxWildcardSlots
+	// did not allow them.
 	slots []uint32
 }
 
@@ -55,7 +56,7 @@ func (s *Shard) check(rules []*Rule) error {
 
 func (s *Shard) add(rules []*Rule) []RuleAck {
 	acks := make([]RuleAck, 0, len(rules))
-	var symbolN map[string]uint64
+	symbolN := map[int]map[string]uint64{}
 	for _, r := range rules {
 		live := s.rules[r.ID]
 		if live == nil {
@@ -69,16 +70,17 @@ func (s *Shard) add(rules []*Rule) []RuleAck {
 		ack := RuleAck{RuleID: r.ID}
 		if r.Symbol == anySymbol {
 			for i, sym := range s.ranked {
+				if i == len(live.slots) && s.wildcardSlots >= s.cfg.MaxWildcardSlots {
+					s.stats.WildcardRefused += uint64(len(s.ranked) - i)
+					break
+				}
 				s.place(live, i, sym)
 			}
-			if symbolN == nil {
-				symbolN = s.symbolN()
-			}
-			ack.SymbolN = symbolN
+			ack.SymbolN = s.symbolN(symbolN, len(live.slots))
 		} else {
 			ser := s.place(live, 0, s.named(r.Symbol))
 			s.buildPrefix(s.slots.at(live.slots[0]))
-			ack.N, ack.OtherN = ser.latestN()
+			ser.acknowledge(&ack)
 			ack.Baseline, ack.HasBaseline = ser.index.Value()
 		}
 		acks = append(acks, ack)
@@ -91,7 +93,7 @@ func (s *Shard) add(rules []*Rule) []RuleAck {
 
 func (s *Shard) remove(ids []string) []RuleAck {
 	acks := make([]RuleAck, 0, len(ids))
-	var symbolN map[string]uint64
+	symbolN := map[int]map[string]uint64{}
 	for _, id := range ids {
 		live := s.rules[id]
 		if live == nil {
@@ -99,12 +101,10 @@ func (s *Shard) remove(ids []string) []RuleAck {
 		}
 		ack := RuleAck{RuleID: id}
 		if live.rule.Symbol == anySymbol {
-			if symbolN == nil {
-				symbolN = s.symbolN()
-			}
-			ack.SymbolN = symbolN
+			ack.SymbolN = s.symbolN(symbolN, len(live.slots))
+			s.wildcardSlots -= len(live.slots)
 		} else {
-			ack.N, ack.OtherN = s.slots.at(live.slots[0]).series.latestN()
+			s.slots.at(live.slots[0]).series.acknowledge(&ack)
 		}
 		acks = append(acks, ack)
 
@@ -116,7 +116,7 @@ func (s *Shard) remove(ids []string) []RuleAck {
 		live.rule = nil
 		delete(s.rules, id)
 	}
-	if symbolN != nil {
+	if len(symbolN) > 0 {
 		s.wildcards = slices.DeleteFunc(s.wildcards, func(live *liveRule) bool { return live.rule == nil })
 	}
 	s.release()
@@ -133,11 +133,16 @@ func (s *Shard) named(name string) *symbol {
 	return s.intern(hash, name)
 }
 
-// symbolN is shared by the wildcard rules of one ack.
-func (s *Shard) symbolN() map[string]uint64 {
-	m := make(map[string]uint64, len(s.ranked))
-	for _, sym := range s.ranked {
-		m[sym.name] = sym.last.N
+// symbolN returns the N of the symbols that a wildcard rule with this number of slots
+// evaluates. made holds the results for one ack, so that its rules share them.
+func (s *Shard) symbolN(made map[int]map[string]uint64, slots int) map[string]uint64 {
+	m := made[slots]
+	if m == nil {
+		m = make(map[string]uint64, slots)
+		for _, sym := range s.ranked[:slots] {
+			m[sym.name] = sym.last.N
+		}
+		made[slots] = m
 	}
 	return m
 }
@@ -148,6 +153,9 @@ func (s *Shard) place(live *liveRule, i int, sym *symbol) *series {
 	if i == len(live.slots) {
 		live.slots = append(live.slots, s.slots.add())
 		s.stats.Slots++
+		if live.rule.Symbol == anySymbol {
+			s.wildcardSlots++
+		}
 	} else {
 		s.withdraw(live.slots[i])
 	}

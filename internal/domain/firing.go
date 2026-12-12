@@ -54,6 +54,7 @@ type RuleAck struct {
 	HasBaseline bool
 	N           uint64            // Tick.N of the symbol's latest tick, 0 if there was none
 	OtherN      uint64            // the same for the other symbol of a pair rule
+	HasOther    bool              // it is a pair rule
 	SymbolN     map[string]uint64 // wildcard rules: the same per symbol, instead of N
 }
 

@@ -83,13 +83,13 @@ func newSystem(t *testing.T) *system {
 	s := &system{store: openStore(t), journal: heldJournal{firelog.New(firelog.Config{}), make(chan struct{})}}
 	s.open = sync.OnceFunc(func() { close(s.journal.release) })
 	s.engine = app.NewEngine(app.Settings{
-		Shards: 2, BatchTicks: 256, FiringCap: 1, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024,
+		Shards: 2, BatchTicks: 256, FiringCap: 1, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxWildcardSlots: 1e6, MaxPending: 1024,
 	}, app.Deps{
 		Journal: s.journal, Store: s.store, Renderer: render.New(),
 		NewDecoder: func() ports.Decoder { return scan.New(decoder.Options{}) },
 	})
 	s.client = client{t, New(Deps{
-		Rules: s.engine, Store: s.store, Journal: s.journal, RecordLatency: s.engine.RecordLatency, TSResolution: 1_000_000_000,
+		Rules: s.engine, Store: s.store, Journal: s.journal, RecordLatency: s.engine.RecordLatency, Limits: domain.Limits{TSResolution: 1_000_000_000},
 	})}
 	return s
 }
@@ -267,7 +267,7 @@ func TestRulesTheEngineRefusesAreNotStored(t *testing.T) {
 					close(refuse)
 				}
 				store := openStore(t)
-				api := client{t, New(Deps{Rules: engine, Store: store, TSResolution: 1})}
+				api := client{t, New(Deps{Rules: engine, Store: store})}
 				api.expect(c.status, http.MethodPost, "/rules", "k", aboveRule)
 				if c.late {
 					close(refuse)
@@ -285,7 +285,7 @@ func TestRulesTheEngineRefusesAreNotStored(t *testing.T) {
 
 func TestDeleteBetweenStoreAndEngineLosesNothing(t *testing.T) {
 	engine := &fakeEngine{}
-	api := client{t, New(Deps{Rules: engine, Store: openStore(t), TSResolution: 1})}
+	api := client{t, New(Deps{Rules: engine, Store: openStore(t)})}
 	var path string
 	engine.before = func(rules []*domain.Rule) {
 		path = "/rules/" + rules[0].ID + "?owner=u1"
@@ -310,7 +310,7 @@ func (s *brokenStore) Delete(ctx context.Context, owner, id string) error {
 
 func TestFailedCleanupIsReportedOnce(t *testing.T) {
 	engine := &fakeEngine{fail: errors.New("refused")}
-	api := client{t, New(Deps{Rules: engine, Store: &brokenStore{openStore(t), true}, TSResolution: 1})}
+	api := client{t, New(Deps{Rules: engine, Store: &brokenStore{openStore(t), true}})}
 	body := api.expect(http.StatusInternalServerError, http.MethodPost, "/rules", "",
 		"["+aboveRule+","+aboveRule+","+aboveRule+"]").Body.String()
 	if strings.Count(body, "disk full") != 1 || !strings.Contains(body, "3 of 3") || !strings.Contains(body, "refused") {
@@ -320,7 +320,7 @@ func TestFailedCleanupIsReportedOnce(t *testing.T) {
 
 func TestDeleteCanBeRepeatedAfterAStoreFailure(t *testing.T) {
 	engine, store := &fakeEngine{}, &brokenStore{openStore(t), true}
-	api := client{t, New(Deps{Rules: engine, Store: store, TSResolution: 1})}
+	api := client{t, New(Deps{Rules: engine, Store: store})}
 	api.expect(http.StatusOK, http.MethodPost, "/rules", "", aboveRule)
 	path := "/rules/" + engine.live[0].ID + "?owner=u1"
 	api.expect(http.StatusInternalServerError, http.MethodDelete, path, "", "")
@@ -387,7 +387,7 @@ func TestChangeIsPendingUntilTheStoreIsDone(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				engine := &fakeEngine{}
 				store := &heldStore{Store: openStore(t), release: make(chan struct{})}
-				h := New(Deps{Rules: engine, Store: store, TSResolution: 1, MaxPending: 1})
+				h := New(Deps{Rules: engine, Store: store, MaxPending: 1})
 				api := client{t, h}
 				method, path := http.MethodPost, "/rules"
 				if c.deletion {
@@ -423,7 +423,7 @@ func TestChangeIsPendingUntilTheStoreIsDone(t *testing.T) {
 func TestHalfClosedConnectionGetsNoFalseConfirmation(t *testing.T) {
 	blocked := make(chan struct{})
 	engine := &fakeEngine{before: func([]*domain.Rule) { <-blocked }}
-	url := serve(t, Deps{Rules: engine, Store: openStore(t), TSResolution: 1})
+	url := serve(t, Deps{Rules: engine, Store: openStore(t)})
 	defer close(blocked)
 	conn, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
 	if err != nil {

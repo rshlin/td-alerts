@@ -17,12 +17,14 @@ type Stats struct {
 	ForeignTicks     uint64    `json:"foreign_ticks"`
 	Stale            uint64    `json:"stale"`          // ticks older than the symbol's latest time
 	Duplicates       uint64    `json:"duplicates"`     // ticks that repeat the symbol's previous one
+	TimeOutliers     uint64    `json:"time_outliers"`  // ticks skipped because of MAX_TIME_JUMP
 	Malformed        uint64    `json:"malformed"`      // messages skipped because they did not decode
 	OtherMessages    uint64    `json:"other_messages"` // valid ones without a tick, such as heartbeats
 	Firings          uint64    `json:"firings"`
 	Symbols          int       `json:"symbols"`
 	Slots            int       `json:"slots"`
 	WildcardOverflow uint64    `json:"wildcard_overflow"`
+	WildcardRefused  uint64    `json:"wildcard_refused"`  // slots that wildcard rules did not get because of MAX_WILDCARD_SLOTS
 	HistoryCapped    int       `json:"history_capped"`    // symbols that retain less because of HISTORY_BUDGET
 	QueueDepth       []int     `json:"queue_depth"`       // batches and commands waiting, by shard
 	IngestBlockedNS  int64     `json:"ingest_blocked_ns"` // total over all connections
@@ -52,8 +54,8 @@ func (h *HDR) Quantiles() Quantiles {
 
 // shardCounters is a copy of domain.ShardStats that other goroutines may read.
 type shardCounters struct {
-	ticks, foreign, stale, duplicates, firings, overflow atomic.Uint64
-	symbols, slots, capped                               atomic.Int64
+	ticks, foreign, stale, duplicates, outliers, firings, overflow, refused atomic.Uint64
+	symbols, slots, capped                                                  atomic.Int64
 }
 
 func (c *shardCounters) publish(s domain.ShardStats) {
@@ -61,8 +63,10 @@ func (c *shardCounters) publish(s domain.ShardStats) {
 	c.foreign.Store(s.Foreign)
 	c.stale.Store(s.Stale)
 	c.duplicates.Store(s.Duplicates)
+	c.outliers.Store(s.TimeOutliers)
 	c.firings.Store(s.Firings)
 	c.overflow.Store(s.WildcardOverflow)
+	c.refused.Store(s.WildcardRefused)
 	c.symbols.Store(int64(s.Symbols))
 	c.slots.Store(int64(s.Slots))
 	c.capped.Store(int64(s.HistoryCapped))
@@ -89,8 +93,10 @@ func (e *Engine) Stats() Stats {
 		s.ForeignTicks += sh.counters.foreign.Load()
 		s.Stale += sh.counters.stale.Load()
 		s.Duplicates += sh.counters.duplicates.Load()
+		s.TimeOutliers += sh.counters.outliers.Load()
 		s.Firings += sh.counters.firings.Load()
 		s.WildcardOverflow += sh.counters.overflow.Load()
+		s.WildcardRefused += sh.counters.refused.Load()
 		s.Symbols += int(sh.counters.symbols.Load())
 		s.Slots += int(sh.counters.slots.Load())
 		s.HistoryCapped += int(sh.counters.capped.Load())

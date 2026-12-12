@@ -44,6 +44,22 @@ independently. In the examples `L` is the rule's level, and the mode is
    given every tick, replayed ones included, with `TS` already set to `now`. The
    payload of a firing keeps the raw `TS`.
    *Example: timestamps 10, 8, 11 s give `now` = 10, 10, 11 s.*
+
+   One timestamp far in the future would hold the clock there: cooldowns would not end and
+   windows would never move on. So a tick is skipped as a **time outlier** if its `TS` is
+   more than `MAX_TIME_JUMP` (24 h, 0 = off) ahead of both the symbol clock and the time at
+   which it was received. It counts as never having arrived, like a dropped tick in rule 2,
+   except that `time_outliers` counts it and no other counter but `ticks`. A symbol that was
+   silent for days is not affected, nor is a feed with a time of its own, if the ticks of
+   each symbol are closer together than `MAX_TIME_JUMP`. If such a feed jumps further into
+   the future for good, its ticks are skipped until the wall clock has caught up: set
+   `MAX_TIME_JUMP=0` for it.
+
+   The first tick of a symbol cannot be judged, because it has no clock to compare with: it
+   is always taken. In a pair rule (rule 30) that is also the first tick of the other symbol
+   that its shard gets.
+   *Example: with timestamps of today, then one of next year, then of today again, the
+   second tick changes nothing.*
 4. **A rule sees the values of its series**, computed by the code in
    `internal/domain`, which the oracle shares. A tick for which the series has no
    value does not exist for the slot: no side, no firing, no baseline. It does
@@ -135,7 +151,18 @@ independently. In the examples `L` is the rule's level, and the mode is
     value as the baseline. Each shard creates wildcard slots only for the first
     symbols it sees, up to a configured number. Later symbols are not evaluated by
     wildcard rules: each of their ticks is counted in `wildcard_overflow` while a
-    wildcard rule is live. Rules that name a symbol are not affected by the limit.
+    wildcard rule is live.
+
+    All wildcard rules together get at most `MAX_WILDCARD_SLOTS` (20,000,000) slots, an
+    equal share of them on each shard. Once a shard has used up its share, a wildcard rule
+    gets no slot there on further symbols and is not evaluated on them. `wildcard_refused`
+    counts the slots that were refused, and a warning is logged once. Slots go to the rules
+    in the order in which they were added, and within a rule to the symbols in the order in
+    which the shard first saw them. Deleting a wildcard rule gives its slots back for rules
+    that are added and for symbols that appear afterwards, but a rule that was refused a
+    slot on a shard gets no further ones there until it is updated or created again.
+
+    Rules that name a symbol are not affected by these limits.
     *Example: `is_above *` at L=100, added when AAPL is 150 and MSFT 50, fires for
     AAPL at once; TSLA appears later at 200 and fires on its first tick.*
 

@@ -30,7 +30,7 @@ import (
 )
 
 func testSettings() Settings {
-	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024}
+	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxWildcardSlots: 1e6, MaxPending: 1024}
 }
 
 // storedRules is a RuleStore that can only be listed.
@@ -189,6 +189,41 @@ func TestMalformedMessageIsCountedAndSkipped(t *testing.T) {
 	}
 }
 
+// A timestamp far in the future must not end the cooldowns of the symbol for good.
+func TestTimeOutlierIsCountedAndSkipped(t *testing.T) {
+	logged := captureLog(t)
+	log := firelog.New(firelog.Config{})
+	settings := testSettings()
+	settings.MaxTimeJump = 24 * time.Hour
+	rule := every("r", "AAPL", 100)
+	rule.Rearm, rule.Cooldown = domain.Cooldown, int64(10*time.Second)
+	e, shutdown := start(t, settings, log, rule)
+	future := int(time.Now().Add(25*time.Hour).Unix()) - 1592249566
+	ingest(t, e, strings.NewReader(strings.Join([]string{
+		price("AAPL", 0, 99),
+		price("AAPL", 15, 101),
+		price("AAPL", future, 99),
+		price("AAPL", future, 99),
+		price("AAPL", 30, 99),
+		price("AAPL", 60*60*48, 101), // a gap of two days up to a time long past
+	}, "\n")))
+	shutdown()
+	want := []oracle.Fire{
+		{RuleID: "r", Symbol: "AAPL", FireNo: 1, N: 15, Up: true},
+		{RuleID: "r", Symbol: "AAPL", FireNo: 2, N: 30},
+		{RuleID: "r", Symbol: "AAPL", FireNo: 3, N: 60 * 60 * 48, Up: true},
+	}
+	if got := fires(t, log); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if s := e.Stats(); s.TimeOutliers != 2 || s.Ticks != 6 {
+		t.Errorf("%d time outliers of %d ticks, want 2 of 6", s.TimeOutliers, s.Ticks)
+	}
+	if n := strings.Count(logged.String(), "MAX_TIME_JUMP"); n != 1 {
+		t.Errorf("%d warnings: %s", n, logged)
+	}
+}
+
 // heldLog does not append before release is closed, and then slowly.
 type heldLog struct {
 	*firelog.Log
@@ -317,6 +352,43 @@ func TestRejectedRulesLeaveNoTrace(t *testing.T) {
 	}
 }
 
+// The second of two wildcard rules gets only the slots that the first one has left.
+func TestWildcardSlotsAreLimited(t *testing.T) {
+	logged := captureLog(t)
+	settings := testSettings()
+	settings.Shards, settings.MaxWildcardSlots = 2, 6 // 3 per shard
+	e, shutdown := start(t, settings, firelog.New(firelog.Config{}))
+	var feed strings.Builder
+	var perShard [2]int
+	for i := 0; perShard != [2]int{2, 2}; i++ {
+		symbol := fmt.Sprintf("S%d", i)
+		if at := &perShard[shardOf(domain.HashSymbol([]byte(symbol)), 2)]; *at < 2 {
+			*at++
+			feed.WriteString(price(symbol, 1, 99) + "\n")
+		}
+	}
+	ingest(t, e, strings.NewReader(feed.String()))
+	acks, err := e.CreateRules(t.Context(), []*domain.Rule{every("all", "*", 1), every("rest", "*", 1)})
+	if err != nil || len(acks) != 2 {
+		t.Fatalf("%d acks, %v", len(acks), err)
+	}
+	for _, ack := range acks {
+		if want := map[string]int{"all": 4, "rest": 2}[ack.RuleID]; len(ack.SymbolN) != want {
+			t.Errorf("rule %s evaluates %v, want %d symbols", ack.RuleID, ack.SymbolN, want)
+		}
+	}
+	if _, err := e.CreateRules(t.Context(), []*domain.Rule{every("named", "S0", 1), every("none", "*", 1)}); err != nil {
+		t.Error(err)
+	}
+	shutdown()
+	if s := e.Stats(); s.Slots != 7 || s.WildcardRefused != 2+4 {
+		t.Errorf("%d slots, %d refused, want 7 and 6", s.Slots, s.WildcardRefused)
+	}
+	if n := strings.Count(logged.String(), "MAX_WILDCARD_SLOTS"); n != 1 {
+		t.Errorf("%d warnings: %s", n, logged)
+	}
+}
+
 // TestFloodMatchesOracle changes rules while a flood runs at full speed.
 func TestFloodMatchesOracle(t *testing.T) {
 	const ticks = 250_000
@@ -427,7 +499,7 @@ func TestFloodMatchesOracle(t *testing.T) {
 		t.Errorf("%+v", report)
 	}
 	stats := e.Stats()
-	if stats.Ticks != ticks || stats.Stale == 0 || stats.Duplicates == 0 || stats.Malformed != 0 || log.Violations() != 0 || stats.WildcardOverflow != 0 {
+	if stats.Ticks != ticks || stats.Stale == 0 || stats.Duplicates == 0 || stats.Malformed != 0 || log.Stats().FireNoErrors != 0 || stats.WildcardOverflow != 0 {
 		t.Errorf("%+v", stats)
 	}
 	t.Logf("%d firings, stats %+v", report.Got, stats)

@@ -111,8 +111,8 @@ func newStream(w http.ResponseWriter, deadline time.Duration) *stream {
 	}
 }
 
-// run returns when ctx is done, when a write fails, or at the end of a complete
-// journal.
+// run returns when ctx is done, when a write fails, or at the end of a complete or
+// closed journal.
 func (s *stream) run(ctx, complete context.Context) error {
 	if err := s.send(nil); err != nil {
 		return err
@@ -146,6 +146,9 @@ func (s *stream) run(ctx, complete context.Context) error {
 				return s.extend() // the server still has to write the end of the response
 			}
 			continue
+		}
+		if errors.Is(err, ports.ErrClosed) {
+			return s.extend() // as above: everything in the journal was delivered
 		}
 		if !errors.Is(err, context.DeadlineExceeded) {
 			return err

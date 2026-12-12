@@ -38,7 +38,14 @@ type Settings struct {
 	SymbolKey          string        // SYMBOL_KEY=symbol|symbol_exchange
 	TSResolution       time.Duration // TS_RESOLUTION=1s: step of the feed's timestamps
 	MaxSymbols         int           // MAX_SYMBOLS=1000000: symbols per shard that wildcard rules see
-	RulesDB            string        // RULES_DB=var/rules.db
+	// MAX_WILDCARD_SLOTS=20000000: pairs of a wildcard rule and a symbol in total, about
+	// 200 bytes each, split evenly between the shards. Further pairs are not evaluated.
+	MaxWildcardSlots int
+	RulesDB          string // RULES_DB=var/rules.db
+
+	// Limits for new rules: a series keeps up to n ticks or those of its window.
+	MaxSeriesN int           // MAX_SERIES_N=100000
+	MaxWindow  time.Duration // MAX_WINDOW=168h
 
 	AckTimeout time.Duration // ACK_TIMEOUT=5s: how long HTTP waits for a rule change to take effect
 	MaxPending int           // MAX_PENDING=1024: rule changes that have not taken effect yet
@@ -53,6 +60,9 @@ type Settings struct {
 	Grace         time.Duration
 	WriteDeadline time.Duration // WRITE_DEADLINE=5s: after it a client that does not read counts as disconnected
 
+	// MAX_TIME_JUMP=24h, 0 = off: skip ticks whose time is further than this ahead of both
+	// the symbol's latest time and the clock of this machine: rule 3 in docs/semantics.md
+	MaxTimeJump time.Duration
 	// The policies of rule 2 in docs/semantics.md. /stats counts such ticks either way.
 	DropStale      bool // DROP_STALE=false: skip ticks older than the symbol's latest time
 	DropDuplicates bool // DROP_DUPLICATES=false: skip ticks that repeat the symbol's previous one
@@ -78,7 +88,11 @@ func LoadSettings() (Settings, error) {
 		SymbolKey:          env.oneOf("SYMBOL_KEY", "symbol", "symbol_exchange"),
 		TSResolution:       env.duration("TS_RESOLUTION", time.Second),
 		MaxSymbols:         env.positive("MAX_SYMBOLS", 1_000_000),
+		MaxWildcardSlots:   env.positive("MAX_WILDCARD_SLOTS", 20_000_000),
 		RulesDB:            env.text("RULES_DB", "var/rules.db"),
+
+		MaxSeriesN: env.positive("MAX_SERIES_N", 100_000),
+		MaxWindow:  env.duration("MAX_WINDOW", 7*24*time.Hour),
 
 		AckTimeout: env.duration("ACK_TIMEOUT", 5*time.Second),
 		MaxPending: env.positive("MAX_PENDING", 1024),
@@ -90,6 +104,7 @@ func LoadSettings() (Settings, error) {
 		Grace:         env.duration("GRACE", 30*time.Second),
 		WriteDeadline: env.duration("WRITE_DEADLINE", 5*time.Second),
 
+		MaxTimeJump:    env.durationOrZero("MAX_TIME_JUMP", 24*time.Hour),
 		DropStale:      env.boolean("DROP_STALE"),
 		DropDuplicates: env.boolean("DROP_DUPLICATES"),
 	}
@@ -144,6 +159,14 @@ func (e *environment) duration(name string, fallback time.Duration) time.Duratio
 	d, err := time.ParseDuration(e.text(name, fallback.String()))
 	if err != nil || d <= 0 {
 		e.fail(name, "must be a positive duration such as 1s or 1ms")
+	}
+	return d
+}
+
+func (e *environment) durationOrZero(name string, fallback time.Duration) time.Duration {
+	d, err := time.ParseDuration(e.text(name, fallback.String()))
+	if err != nil || d < 0 {
+		e.fail(name, "must be 0 or a positive duration such as 24h")
 	}
 	return d
 }
