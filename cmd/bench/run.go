@@ -244,7 +244,7 @@ func (b *bench) waitEvaluated(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if s.Ticks+s.ForeignTicks+s.Malformed >= uint64(b.ticks) {
+		if s.Ticks+s.Malformed >= uint64(b.ticks) {
 			return nil
 		}
 		time.Sleep(time.Millisecond)

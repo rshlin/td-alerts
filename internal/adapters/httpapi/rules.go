@@ -240,9 +240,6 @@ func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
 		return nil, errors.New("level: must be given")
 	}
 	r.Level = *j.Level
-	if len(j.All) > domain.MaxConditions { // before a large array is decoded
-		return nil, fmt.Errorf("all: more than %d conditions", domain.MaxConditions)
-	}
 	for i := range j.All {
 		c, err := j.All[i].decode(fmt.Sprintf("all[%d]", i))
 		if err != nil {

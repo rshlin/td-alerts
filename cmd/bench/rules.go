@@ -64,6 +64,12 @@ func planRules(o options, symbols []flood.Symbol) []*benchRule {
 			w.deleteAt = p.tick(addAt)
 		}
 	}
+	for i := range o.pairs {
+		r := p.add(p.pair(i), 0)
+		if o.churn > 0 && i%2 == 0 {
+			r.deleteAt = p.tick(0)
+		}
+	}
 	return p.rules
 }
 
@@ -135,6 +141,28 @@ func (p *planner) named(fromStart bool) domain.Rule {
 	return r
 }
 
+// pair returns a rule over two series whose level the prices can reach.
+func (p *planner) pair(i int) domain.Rule {
+	series := func() domain.SeriesSpec {
+		return [...]domain.SeriesSpec{{}, {Kind: domain.KindSMA, N: 5}, {Kind: domain.KindEMA, N: 20}}[p.rng.IntN(3)]
+	}
+	a, b := &p.symbols[p.rng.IntN(len(p.symbols))], &p.symbols[p.rng.IntN(len(p.symbols))]
+	stepA, stepB := p.rng.IntN(flood.Steps), p.rng.IntN(flood.Steps)
+	if i%4 == 0 {
+		b, stepB = a, stepA
+	}
+	r := p.rule()
+	r.Symbol, r.Series, r.Level = a.Name, series(), a.Price(stepA)-b.Price(stepB)
+	r.Pair = &domain.PairSpec{Op: domain.PairOp(p.rng.IntN(2)), OtherSymbol: b.Name, Other: series()}
+	if r.Pair.Op == domain.Ratio {
+		r.Level = a.Price(stepA) / b.Price(stepB)
+	}
+	if i%3 == 0 {
+		r.All = []domain.Condition{{Series: series(), Above: p.rng.IntN(2) == 0, Level: a.Price(p.rng.IntN(flood.Steps))}}
+	}
+	return r
+}
+
 // anySymbol returns a wildcard rule. A price level is within reach of few symbols, a
 // change in per cent of all.
 func (p *planner) anySymbol(change bool) domain.Rule {
@@ -169,6 +197,7 @@ type api struct {
 type ack struct {
 	ID      string
 	N       uint64
+	OtherN  uint64            `json:"other_n"`
 	SymbolN map[string]uint64 `json:"symbol_n"`
 }
 
@@ -236,7 +265,7 @@ func (a *api) delete(ctx context.Context, r *benchRule) error {
 		return fmt.Errorf("rule %s was created after tick %d of %s and deleted after tick %d", r.ID, r.From, r.Symbol, ack.N)
 	}
 	if r.Symbol != "*" {
-		r.Until, r.unseen = ack.N, ack.N == 0
+		r.Until, r.OtherUntil, r.unseen = ack.N, ack.OtherN, ack.N+ack.OtherN == 0
 	} else if r.UntilBySymbol = ack.SymbolN; r.UntilBySymbol == nil { // to the oracle nil means never deleted
 		r.UntilBySymbol = map[string]uint64{}
 	}
@@ -293,26 +322,41 @@ func sortOps(ops []op) {
 	slices.SortStableFunc(ops, func(a, b op) int { return cmp.Compare(a.at, b.at) })
 }
 
+type object = map[string]any
+
+func encodeSeries(s domain.SeriesSpec) object {
+	series := object{"kind": [...]string{"last", "pct_change", "sma", "ema", "volume_sum"}[s.Kind]}
+	switch s.Kind {
+	case domain.KindSMA, domain.KindEMA:
+		series["n"] = s.N
+	case domain.KindPctChange:
+		series["window_ms"] = s.Window / int64(time.Millisecond)
+		series["base"] = [...]string{"min", "max", "first", "exact"}[s.Base]
+	case domain.KindVolumeSum:
+		series["window_ms"] = s.Window / int64(time.Millisecond)
+	}
+	return series
+}
+
 func encodeRules(rules []*benchRule) ([]byte, error) {
-	type object = map[string]any
 	body := make([]object, len(rules))
 	for i, r := range rules {
-		series := object{"kind": [...]string{"last", "pct_change", "sma", "ema", "volume_sum"}[r.Series.Kind]}
-		switch r.Series.Kind {
-		case domain.KindSMA, domain.KindEMA:
-			series["n"] = r.Series.N
-		case domain.KindPctChange:
-			series["window_ms"] = r.Series.Window / int64(time.Millisecond)
-			series["base"] = [...]string{"min", "max", "first", "exact"}[r.Series.Base]
-		case domain.KindVolumeSum:
-			series["window_ms"] = r.Series.Window / int64(time.Millisecond)
-		}
 		body[i] = object{
-			"owner": r.Owner, "symbol": r.Symbol, "series": series, "level": r.Level,
+			"owner": r.Owner, "symbol": r.Symbol, "series": encodeSeries(r.Series), "level": r.Level,
 			"mode":        [...]string{"crosses", "crosses_up", "crosses_down", "is_above", "is_below"}[r.Mode],
 			"rearm":       [...]string{"once", "every", "cooldown"}[r.Rearm],
 			"cooldown_ms": r.Cooldown / int64(time.Millisecond),
 		}
+		if r.Pair != nil {
+			body[i]["pair"] = object{
+				"op": [...]string{"diff", "ratio"}[r.Pair.Op], "symbol": r.Pair.OtherSymbol, "series": encodeSeries(r.Pair.Other),
+			}
+		}
+		conditions := make([]object, len(r.All))
+		for k, c := range r.All {
+			conditions[k] = object{"series": encodeSeries(c.Series), "mode": map[bool]string{true: "above", false: "below"}[c.Above], "level": c.Level}
+		}
+		body[i]["all"] = conditions
 	}
 	return json.Marshal(body)
 }

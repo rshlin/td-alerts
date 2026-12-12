@@ -28,9 +28,9 @@ type options struct {
 	skew, late, duplicates            float64
 	dropStale, dropDuplicates         bool
 
-	rules, wildcard, churn int
-	reachable              float64
-	storm                  bool
+	rules, wildcard, pairs, churn int
+	reachable                     float64
+	storm                         bool
 
 	clients, reconnects int
 
@@ -52,6 +52,7 @@ func parseOptions() (options, error) {
 	flag.BoolVar(&o.dropDuplicates, "drop-duplicates", false, "run with DROP_DUPLICATES=true")
 	flag.IntVar(&o.rules, "rules", 10_000, "rules created before the flood")
 	flag.IntVar(&o.wildcard, "wildcard", 0, "wildcard rules; with -churn half are added and half are deleted during the flood")
+	flag.IntVar(&o.pairs, "pairs", 0, "rules over two series, a quarter of them of one symbol, a third with a condition; with -churn half are deleted during the flood; needs one connection")
 	flag.IntVar(&o.churn, "churn", 500, "rules added and rules deleted during the flood")
 	flag.Float64Var(&o.reachable, "reachable", 1, "share of the rules whose level the prices can reach")
 	flag.BoolVar(&o.storm, "storm", false, "all rules fire on every crossing: each tick gives about rules/symbols/1000 alerts")
@@ -68,8 +69,10 @@ func parseOptions() (options, error) {
 		return o, errors.New("-ticks: must be between 1 and 4294967295")
 	case o.symbols < 1 || o.connections < 1 || o.clients < 1:
 		return o, errors.New("-symbols, -connections and -clients must be positive")
-	case o.rate < 0 || o.rules < 0 || o.wildcard < 0 || o.churn < 0 || o.reconnects < 0:
+	case o.rate < 0 || o.rules < 0 || o.wildcard < 0 || o.pairs < 0 || o.churn < 0 || o.reconnects < 0:
 		return o, errors.New("a count must not be negative")
+	case o.pairs > 0 && o.connections > 1:
+		return o, errors.New("-pairs: the order of two symbols is defined only with -connections 1")
 	case o.skew < 0 || o.skew > 1 || o.reachable < 0 || o.reachable > 1:
 		return o, errors.New("-skew and -reachable must be between 0 and 1")
 	case o.late < 0 || o.duplicates < 0 || o.late+o.duplicates > 1:

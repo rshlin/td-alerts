@@ -69,7 +69,7 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 				t.Fatalf("message %d is at place %d", total, place)
 			}
 			if math.Float64bits(price) != math.Float64bits(want.Price) || volume != want.DayVolume ||
-				m.N != want.N || m.N != uint64(i+1) || m.Timestamp*1e9 != want.TS {
+				want.Recv != int64(total) || m.N != want.N || m.N != uint64(i+1) || m.Timestamp*1e9 != want.TS {
 				t.Fatalf("sent %s, replay %+v", line, want)
 			}
 			if !band[m.Symbol][price] {

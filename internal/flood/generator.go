@@ -28,7 +28,7 @@ const (
 type Config struct {
 	Seed    uint64
 	Symbols int     // at least 1
-	Ticks   int     // in total, at most math.MaxUint32 if Places is used
+	Ticks   int     // in total, at most math.MaxUint32 if Places or Replay is used
 	Rate    int     // messages per second, 0 = as fast as Fill is called
 	Skew    float64 // share of ticks that go to the first symbol, 0 = an equal share
 	GapProb float64 // chance that a tick jumps by tens of price steps
@@ -215,13 +215,14 @@ func (g *Generator) Replay() iter.Seq2[string, []oracle.Tick] {
 			second uint32
 			step   uint16
 			volume uint16 // added by this tick
+			place  uint32
 		}
 		bySymbol := make([][]sent, len(g.symbols))
 		w := newWalk(g.cfg)
 		for message := range g.cfg.Ticks {
 			i, added := w.next(message)
 			at := &w.at[i]
-			bySymbol[i] = append(bySymbol[i], sent{uint32(at.second), uint16(at.step), uint16(added)})
+			bySymbol[i] = append(bySymbol[i], sent{uint32(at.second), uint16(at.step), uint16(added), uint32(message)})
 		}
 		for i := range g.symbols {
 			s := &g.symbols[i]
@@ -233,6 +234,7 @@ func (g *Generator) Replay() iter.Seq2[string, []oracle.Tick] {
 					TS:        int64(m.second) * int64(time.Second),
 					Price:     s.Price(int(m.step)),
 					DayVolume: float64(volume),
+					Recv:      int64(m.place),
 					N:         uint64(k + 1),
 					Flags:     domain.FlagVolume,
 				}

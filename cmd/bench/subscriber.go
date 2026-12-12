@@ -158,21 +158,25 @@ func (s *subscriber) run(ctx context.Context) error {
 	}
 }
 
-func (s *subscriber) receive(id uint64, rule, symbol []byte, fireNo, n uint64, up bool, recv int64) {
+func (s *subscriber) receive(id uint64, rule, symbol, tickSymbol []byte, fireNo, n uint64, up bool, recv int64) {
 	now := time.Now().UnixNano()
 	i, ok := s.slotOf[string(rule)][string(symbol)]
 	if !ok {
 		i = s.addSlot(string(rule), string(symbol))
 	}
 	slot := &s.slots[i]
-	if id <= s.lastID || fireNo != slot.fireNo+1 || n < *slot.lastN {
+	byOther := len(tickSymbol) > 0 // then n says nothing about the ticks of symbol
+	if id <= s.lastID || fireNo != slot.fireNo+1 || !byOther && n < *slot.lastN {
 		s.disorder++
 		if len(s.samples) < 3 {
 			s.samples = append(s.samples, fmt.Sprintf("id %d after %d, rule %s on %s: fire_no %d after %d, n %d after %d",
 				id, s.lastID, rule, symbol, fireNo, slot.fireNo, n, *slot.lastN))
 		}
 	}
-	s.lastID, slot.fireNo, *slot.lastN = id, fireNo, n
+	s.lastID, slot.fireNo = id, fireNo
+	if !byOther {
+		*slot.lastN = n
+	}
 	s.fires = append(s.fires, fire{n: n, fireNo: fireNo, recv: recv, at: now, slot: i, up: up})
 	s.received.Store(int64(len(s.fires)))
 }

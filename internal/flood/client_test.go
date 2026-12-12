@@ -17,6 +17,7 @@ type frame struct {
 	fireNo, n      uint64
 	up             bool
 	recv           int64
+	tickSymbol     string
 }
 
 // TestCollectResumesAfterADrop cuts the stream at random bytes: whatever was not
@@ -26,12 +27,16 @@ func TestCollectResumesAfterADrop(t *testing.T) {
 	want := make([]frame, frames)
 	wire := make([]string, frames)
 	for i := range want {
-		f := frame{uint64(i + 1), fmt.Sprintf(`r"%d\`, i), "EUR/USD", uint64(i + 2), uint64(i + 3), i%3 == 0, int64(i + 4)}
+		f := frame{uint64(i + 1), fmt.Sprintf(`r"%d\`, i), "EUR/USD", uint64(i + 2), uint64(i + 3), i%3 == 0, int64(i + 4), ""}
+		tickSymbol := ""
+		if i%4 == 0 {
+			f.tickSymbol, tickSymbol = "MSFT", `"tick_symbol":"MSFT",`
+		}
 		want[i] = f
 		dir := map[bool]string{true: "up", false: "down"}[f.up]
 		wire[i] = fmt.Sprintf("id: %d\ndata: "+
-			`{"rule_id":%q,"owner":"\"n\":9}","symbol":%q,"series":{"kind":"sma","n":77,"x":["}"]},"value":null,"recv_ns":%d,"n":%d,"dir":%q,"fire_no":%d,"emit_ns":1}`+
-			"\n\n", f.id, f.ruleID, f.symbol, f.recv, f.n, dir, f.fireNo)
+			`{"rule_id":%q,"owner":"\"n\":9}","symbol":%q,"series":{"kind":"sma","n":77,"x":["}"]},"value":null,"recv_ns":%d,"n":%d,%s"dir":%q,"fire_no":%d,"emit_ns":1}`+
+			"\n\n", f.id, f.ruleID, f.symbol, f.recv, f.n, tickSymbol, dir, f.fireNo)
 		if i%10 == 0 {
 			wire[i] = ": heartbeat\n\n" + wire[i]
 		}
@@ -61,8 +66,8 @@ func TestCollectResumesAfterADrop(t *testing.T) {
 	last := ""
 	for {
 		var err error
-		last, err = Collect(t.Context(), server.Client(), server.URL, last, func(id uint64, ruleID, symbol []byte, fireNo, n uint64, up bool, recv int64) {
-			got = append(got, frame{id, string(ruleID), string(symbol), fireNo, n, up, recv})
+		last, err = Collect(t.Context(), server.Client(), server.URL, last, func(id uint64, ruleID, symbol, tickSymbol []byte, fireNo, n uint64, up bool, recv int64) {
+			got = append(got, frame{id, string(ruleID), string(symbol), fireNo, n, up, recv, string(tickSymbol)})
 		})
 		if err == nil {
 			break
@@ -105,7 +110,7 @@ func TestCollectStopsWhenItCannotVouchForTheStream(t *testing.T) {
 				_, _ = w.Write([]byte(tt.stream))
 			}))
 			defer server.Close()
-			last, err := Collect(t.Context(), server.Client(), server.URL, "7", func(uint64, []byte, []byte, uint64, uint64, bool, int64) {})
+			last, err := Collect(t.Context(), server.Client(), server.URL, "7", func(uint64, []byte, []byte, []byte, uint64, uint64, bool, int64) {})
 			if err == nil || last != tt.last {
 				t.Errorf("last id %q, error %v", last, err)
 			}

@@ -17,7 +17,8 @@ import (
 )
 
 // Tick is a tick exactly as it was sent: TS, Price and N are always needed,
-// DayVolume and Flags by the series that use volumes.
+// DayVolume and Flags by the series that use volumes. Pair rules need Recv: any numbers
+// that grow in the order in which the ticks of all symbols arrived.
 type Tick = domain.Tick
 
 // Rule is one version of a rule and its life, in tick numbers taken from acks.
@@ -38,10 +39,14 @@ type Rule struct {
 	// rule never applies to a symbol that is missing here and in FromBySymbol: it
 	// was first seen later. Missing only here is an error.
 	UntilBySymbol map[string]uint64
+	// OtherUntil is the same as Until for the other symbol of a pair rule. If only one
+	// of them is 0, the rule was deleted before the first tick of that symbol.
+	OtherUntil uint64
 
 	// SeriesFromStart states that the series has run since the first tick of the
 	// symbol. Every rule on a series other than last needs it. Check also needs
-	// the rules that kept the series running until this one was inserted.
+	// the rules that kept the series running until this one was inserted. A rule with
+	// Pair or All must have been there before the first tick of its symbols.
 	SeriesFromStart bool
 }
 
@@ -126,9 +131,13 @@ func firstSamples(a, b []string) []string {
 
 // Check evaluates rules on ticks and compares the result with got, whose order
 // does not matter. ticks yields every symbol once, in upper case, with all its
-// ticks in arrival order; Check reads the slices concurrently while it iterates.
+// ticks in arrival order; Check keeps the slices and reads them concurrently.
 // An error means that the input does not determine the firings.
 func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, error) {
+	simple, composed, err := split(rules)
+	if err != nil {
+		return Report{}, err
+	}
 	symbolOf := make(map[string]string, len(rules))
 	for i := range rules {
 		r := &rules[i]
@@ -145,10 +154,12 @@ func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, e
 			}
 		}
 	}
-	rulesOn := groupBySymbol(rules)
+	rulesOn := groupBySymbol(simple)
 	gotOn := map[string][]*Fire{}
 	for i := range got {
-		gotOn[got[i].Symbol] = append(gotOn[got[i].Symbol], &got[i])
+		if !composed.take(&got[i]) {
+			gotOn[got[i].Symbol] = append(gotOn[got[i].Symbol], &got[i])
+		}
 	}
 
 	type result struct {
@@ -165,6 +176,7 @@ func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, e
 			return Report{}, fmt.Errorf("symbol %s: its ticks came in two parts", symbol)
 		}
 		seen[symbol] = true
+		composed.keep(symbol, symbolTicks)
 		res := &result{}
 		results = append(results, res)
 		slot <- struct{}{}
@@ -176,6 +188,15 @@ func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, e
 				return
 			}
 			res.report = compare(symbol, slots, gotOn[symbol])
+		})
+	}
+	for _, c := range composed.rules {
+		res := &result{}
+		results = append(results, res)
+		slot <- struct{}{}
+		workers.Go(func() {
+			defer func() { <-slot }()
+			res.report, res.err = composed.check(c)
 		})
 	}
 	workers.Wait()
@@ -223,6 +244,7 @@ type life struct {
 	slot        *slot
 	fired       bool
 	firedAt     int64 // symbol clock of the latest firing
+	conditions  []*latest
 }
 
 // slot is a (rule ID, symbol) pair; fire_no is the position in events plus 1.
@@ -421,10 +443,16 @@ func (l *life) cross(up bool, n uint64, now int64) {
 	}
 }
 
-// fire records a firing unless the rule is deleted, spent or cooling down.
+// fire records a firing unless the rule is deleted, spent or cooling down or a condition
+// does not hold.
 func (l *life) fire(up bool, n uint64, now int64) {
 	if n > l.until {
 		return
+	}
+	for i, c := range l.conditions {
+		if want := &l.rule.All[i]; !c.has || (c.value >= want.Level) != want.Above {
+			return
+		}
 	}
 	if l.fired && l.rule.Rearm == domain.Once {
 		return

@@ -120,6 +120,9 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 				continue
 			}
 			fromRead.Record(f.at - f.recv)
+			if rule != nil && rule.Pair != nil {
+				continue // n may be that of the other symbol
+			}
 			if place := places[at.symbol]; f.n-1 < uint64(len(place)) {
 				due := start + int64(generator.DueAfter(int(place[f.n-1])))
 				fromDue.Record(f.at - due)

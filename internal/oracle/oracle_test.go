@@ -40,7 +40,7 @@ func init() {
 }
 
 // path parses "price[@seconds][-]" items; "-" marks a tick without a volume.
-// Without "@" the timestamp is the tick's number.
+// Without "@" the timestamp is the tick's number. Ticks arrive at their timestamps.
 func path(t *testing.T, spec string) []Tick {
 	t.Helper()
 	items := strings.Fields(spec)
@@ -62,6 +62,7 @@ func path(t *testing.T, spec string) []Tick {
 			}
 			tick.TS = s * second
 		}
+		tick.Recv = tick.TS
 		ticks = append(ticks, tick)
 	}
 	return ticks
@@ -113,6 +114,11 @@ func TestSemanticsExamples(t *testing.T) {
 	until := func(n uint64) func(*Rule) { return func(r *Rule) { r.Until = n } }
 	level := func(l float64) func(*Rule) {
 		return func(r *Rule) { r.Level, r.ID = l, fmt.Sprintf("r%v", l) }
+	}
+	pair := func(op domain.PairOp, other string) func(*Rule) {
+		return func(r *Rule) {
+			r.Pair, r.SeriesFromStart = &domain.PairSpec{Op: op, OtherSymbol: other}, true
+		}
 	}
 	sparse := func(r *Rule) { r.Series.Kind, r.SeriesFromStart = kindVolumeOnly, true }
 	// keepsSeries never fires; it keeps the series of the other rule running.
@@ -276,6 +282,53 @@ func TestSemanticsExamples(t *testing.T) {
 				}),
 			},
 			[]Fire{up(1, 2)},
+		},
+		{
+			"27 two series of one symbol",
+			map[string]string{"AAPL": "10 10 12 8"},
+			[]Rule{rule(domain.CrossAny, pair(domain.Diff, "AAPL"), func(r *Rule) {
+				r.Level, r.Pair.Other = 0, domain.SeriesSpec{Kind: domain.KindSMA, N: 2}
+			})},
+			[]Fire{down(1, 4)},
+		},
+		{
+			"27 ratio of two symbols",
+			map[string]string{"AAPL": "90@1 70@4", "MSFT": "50@2 40@3"},
+			[]Rule{rule(domain.CrossAny, pair(domain.Ratio, "MSFT"), func(r *Rule) { r.Level = 2 })},
+			[]Fire{up(1, 2), down(2, 2)},
+		},
+		{
+			"27 ratio to zero has no value",
+			map[string]string{"AAPL": "90@1 70@4", "MSFT": "90@2 0@3 70@5 10@6"},
+			[]Rule{rule(domain.CrossAny, pair(domain.Ratio, "MSFT"), func(r *Rule) { r.Level = 2 })},
+			[]Fire{up(1, 4)},
+		},
+		{
+			"27 operand without a new value",
+			map[string]string{"AAPL": "100@1 50@3- 50@4", "MSFT": "0@2"},
+			[]Rule{rule(domain.CrossAny, sparse, pair(domain.Diff, "MSFT"))},
+			[]Fire{down(1, 3)},
+		},
+		{
+			"27 cooldown on the later clock",
+			map[string]string{"AAPL": "0@1", "MSFT": "0@2 -100@3 0@12 -100@14"},
+			[]Rule{rule(domain.CrossUp, cooldown10, pair(domain.Diff, "MSFT"))},
+			[]Fire{up(1, 2), up(2, 4)},
+		},
+		{
+			"30 deletion between ticks of the other symbol",
+			map[string]string{"AAPL": "0@1 0@9", "MSFT": "0@2 -100@3 0@4"},
+			[]Rule{rule(domain.CrossAny, pair(domain.Diff, "MSFT"), until(1), func(r *Rule) { r.OtherUntil = 2 })},
+			[]Fire{up(1, 2)},
+		},
+		{
+			"31 suppressed firing does not happen",
+			map[string]string{"AAPL": "90 100 101 95 104"},
+			[]Rule{rule(domain.CrossUp, once, func(r *Rule) {
+				mean := domain.SeriesSpec{Kind: domain.KindSMA, N: 2}
+				r.All, r.SeriesFromStart = []domain.Condition{{Series: mean, Above: true, Level: 99}}, true
+			})},
+			[]Fire{up(1, 5)},
 		},
 	}
 	for _, tt := range tests {
@@ -508,6 +561,9 @@ func TestOracleCatchesFaults(t *testing.T) {
 }
 
 func TestCheckRefusesToGuess(t *testing.T) {
+	pairWith := func(other string) func(*Rule) {
+		return func(r *Rule) { r.Pair, r.SeriesFromStart = &domain.PairSpec{OtherSymbol: other}, true }
+	}
 	at := func(from, until uint64) Rule {
 		return rule(domain.CrossAny, func(r *Rule) { r.From, r.Until = from, until })
 	}
@@ -528,6 +584,14 @@ func TestCheckRefusesToGuess(t *testing.T) {
 		{"two live versions of one rule", []Rule{at(0, 0), at(2, 0)}},
 		{"ID reused after a deletion", []Rule{at(0, 1), at(2, 0)}},
 		{"update changes the symbol", []Rule{at(0, 1), rule(domain.CrossAny, func(r *Rule) { r.Symbol = "MSFT" })}},
+		{"pair inserted between two ticks", []Rule{rule(domain.CrossAny, pairWith("MSFT"), func(r *Rule) { r.From = 1 })}},
+		{"pair without an arrival order", []Rule{rule(domain.CrossAny, pairWith("TSLA"))}},
+		{"pair deleted at a tick of the other symbol that never came", []Rule{rule(domain.CrossAny, pairWith("MSFT"), func(r *Rule) {
+			r.Until, r.OtherUntil = 1, 1
+		})}},
+		{"update of a pair rule", []Rule{
+			rule(domain.CrossAny, pairWith("MSFT"), func(r *Rule) { r.Until = 1 }), at(1, 0),
+		}},
 		{"series without a live rule in between", []Rule{
 			rule(domain.CrossAny, func(r *Rule) { r.Series.Kind, r.SeriesFromStart, r.Until = kindVolumeOnly, true, 1 }),
 			rule(domain.CrossAny, func(r *Rule) {
@@ -537,7 +601,7 @@ func TestCheckRefusesToGuess(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ticks := map[string][]Tick{"AAPL": path(t, "99 101 99")}
+			ticks := map[string][]Tick{"AAPL": path(t, "99 101 99"), "TSLA": path(t, "50 50@2")}
 			if report, err := Check(tt.rules, maps.All(ticks), nil); err == nil {
 				t.Errorf("no error, report %+v", report)
 			}

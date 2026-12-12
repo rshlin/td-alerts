@@ -17,7 +17,7 @@ import (
 	"td-alerts/internal/oracle"
 )
 
-// TestPairAcrossShardsMatchesSingleShard floods over one connection, so that the order of
+// TestPairAcrossShardsMatchesSingleShard also asks the oracle. It floods over one connection, so that the order of
 // the ticks of two symbols is defined.
 func TestPairAcrossShardsMatchesSingleShard(t *testing.T) {
 	cfg := flood.Config{
@@ -32,6 +32,7 @@ func TestPairAcrossShardsMatchesSingleShard(t *testing.T) {
 		{Kind: domain.KindPctChange, Base: domain.BaseMin, Window: int64(30 * time.Second)},
 	}
 	rules := make([]*domain.Rule, 300)
+	expected := make([]oracle.Rule, len(rules))
 	apart := 0
 	for i := range rules {
 		a, b := &symbols[rng.IntN(len(symbols))], &symbols[rng.IntN(len(symbols))]
@@ -48,10 +49,13 @@ func TestPairAcrossShardsMatchesSingleShard(t *testing.T) {
 		if r.Pair.Other.Kind == domain.KindPctChange {
 			r.Level = a.Price(flood.Steps / 2)
 		}
+		if i%4 == 0 {
+			r.All = []domain.Condition{{Series: specs[rng.IntN(3)], Above: i%8 == 0, Level: a.Price(flood.Steps / 2)}}
+		}
 		if from, _ := shardsOf(a.Name, 4); from != shardOf(domain.HashSymbol([]byte(b.Name)), 4) {
 			apart++
 		}
-		rules[i] = r
+		rules[i], expected[i] = r, oracle.Rule{Rule: *r, SeriesFromStart: true}
 	}
 
 	run := func(shards int) []oracle.Fire {
@@ -78,6 +82,10 @@ func TestPairAcrossShardsMatchesSingleShard(t *testing.T) {
 	single, sharded := run(1), run(4)
 	if !slices.Equal(single, sharded) {
 		t.Errorf("%d firings on one shard differ from %d on four", len(single), len(sharded))
+	}
+	policies := oracle.Policies{DropStale: true, DropDuplicates: true}
+	if report, err := oracle.Check(expected, policies.Kept(flood.New(cfg).Replay()), single); err != nil || !report.Clean() {
+		t.Errorf("%+v, %v", report, err)
 	}
 	if len(single) < 5000 || apart < 100 {
 		t.Errorf("%d firings, %d pairs across shards", len(single), apart)
