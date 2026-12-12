@@ -49,7 +49,7 @@ func stubs() Controllers {
 		RulesController:  rules.New(nil),
 		AlertsController: alerts.New(noAlerts{}),
 		DailyController:  daily.New(),
-		StreamController: stream.New(),
+		StreamController: stream.New(nil, nil),
 	}
 }
 
