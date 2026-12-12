@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 
+	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/platform/metrics"
 	"td-alerts/app/platform/sqlite"
 	"td-alerts/app/server"
@@ -51,6 +52,8 @@ type wiring struct {
 	metrics *metrics.Metrics
 	// readiness holds the /readyz checks; a module that depends on something external registers one.
 	readiness *server.Readiness
+	// marketData is the one door to Twelve Data REST; the daily, news and stream wiring take it.
+	marketData *marketdata.Service
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
 	workers []worker
