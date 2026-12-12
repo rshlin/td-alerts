@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -16,17 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"td-alerts/internal/adapters/decoder"
-	"td-alerts/internal/adapters/decoder/scan"
-	"td-alerts/internal/adapters/firelog"
-	"td-alerts/internal/adapters/httpapi"
-	"td-alerts/internal/adapters/render"
-	"td-alerts/internal/adapters/rulestore"
+	"td-alerts/cmd/internal/service"
 	"td-alerts/internal/app"
 	"td-alerts/internal/domain"
 	"td-alerts/internal/flood"
 	"td-alerts/internal/oracle"
-	"td-alerts/internal/ports"
 )
 
 func eventually(t *testing.T, what string, ok func() bool) {
@@ -68,97 +63,76 @@ func post(t *testing.T, url string, body []byte) []byte {
 // side, rules and alerts over HTTP on the other.
 func TestFeedMatchesOracle(t *testing.T) {
 	for _, tt := range []struct {
-		name, path  string
-		settings    app.Settings
-		connections int
+		path, feed, framing string
+		connections         int
 	}{
-		{"ws", "/ws", app.Settings{Feed: "ws", FeedSubscribe: "hello", FeedHeartbeat: "beat", FeedHeartbeatEvery: time.Millisecond}, 3},
-		{"ndjson", "/stream", app.Settings{Feed: "http", Framing: "ndjson"}, 2},
-		{"sse", "/sse", app.Settings{Feed: "http", Framing: "sse"}, 1},
+		{"/ws", "ws", "websocket", 3},
+		{"/stream", "http", "ndjson", 2},
+		{"/sse", "http", "sse", 1},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tt.framing, func(t *testing.T) {
 			const ticks = 200_000
 			results := make(chan result, 1)
-			source := httptest.NewServer(newServer(params{
-				Config: flood.Config{
-					Seed: 3, Symbols: 50, Ticks: ticks, Skew: 0.2, GapProb: 0.05, TSStep: 20 * time.Millisecond,
-				},
-				Connections: tt.connections,
+			source := httptest.NewServer(newServer(flood.Config{
+				Seed: 3, Symbols: 50, Ticks: ticks, Skew: 0.2, GapProb: 0.05, TSStep: 20 * time.Millisecond,
+				Parts: tt.connections,
 			}, 0, func(r result) { results <- r }).handler())
 			defer source.Close()
 
-			s := tt.settings
-			s.Shards, s.BatchTicks, s.FiringCap, s.ReadBuffer, s.MaxSymbols = 4, 256, 256, 64<<10, 1000
-			s.FeedConnections = tt.connections
-			s.FeedURL = source.URL + tt.path
-			if s.Feed == "ws" {
-				s.FeedURL = "ws" + strings.TrimPrefix(s.FeedURL, "http")
-			}
-			store, err := rulestore.Open(filepath.Join(t.TempDir(), "rules.db"))
+			settings, err := app.LoadSettings()
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer func() { _ = store.Close() }()
-			journal := firelog.New(firelog.Config{})
-			engine := app.NewEngine(s, app.Deps{
-				Journal: journal, Store: store, Renderer: render.New(),
-				NewDecoder: func() ports.Decoder { return scan.New(decoder.Options{}) },
-			})
-			api := httptest.NewServer(httpapi.New(httpapi.Deps{
-				Rules: engine, Store: store, Journal: journal, TSResolution: int64(time.Second),
-				Stats:         func() any { return engine.Stats() },
-				RecordLatency: func([]int64, int64) {},
-			}))
-			defer api.Close()
+			settings.HTTPAddr, settings.RulesDB = "127.0.0.1:0", filepath.Join(t.TempDir(), "rules.db")
+			settings.Feed, settings.Framing, settings.FeedConnections = tt.feed, tt.framing, tt.connections
+			settings.FeedURL = source.URL + tt.path
+			if tt.feed == "ws" {
+				settings.FeedURL = "ws" + strings.TrimPrefix(settings.FeedURL, "http")
+			}
+			settings.FeedSubscribe, settings.FeedHeartbeat, settings.FeedHeartbeatEvery = "hello", "beat", time.Millisecond
+			s, err := service.New(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			stopped := make(chan error, 1)
-			go func() { stopped <- engine.Run(ctx) }()
-			feedStopped := make(chan struct{})
-			go func() {
-				defer close(feedStopped)
-				engine.RunFeed(ctx)
-			}()
+			go func() { stopped <- s.Run(ctx) }()
 
-			var served params
-			get(t, source.URL+"/params", &served)
-			g := flood.New(served.Config)
-			rules := createRules(t, api.URL, g)
+			var cfg flood.Config
+			get(t, source.URL+"/params", &cfg)
+			g := flood.New(cfg)
+			rules := createRules(t, "http://"+s.Addr(), g)
+			var got []oracle.Fire
+			collected := make(chan error, 1)
+			go func() {
+				_, err := flood.Collect(t.Context(), http.DefaultClient, "http://"+s.Addr()+"/alerts/stream?owner=u1", "",
+					func(_ uint64, ruleID, symbol []byte, fireNo, n uint64, up bool, _ int64) {
+						got = append(got, oracle.Fire{RuleID: string(ruleID), Symbol: string(symbol), FireNo: fireNo, N: n, Up: up})
+					})
+				collected <- err
+			}()
 			post(t, source.URL+"/run", nil)
 
-			eventually(t, "all ticks evaluated", func() bool { return engine.Stats().Ticks >= ticks })
+			eventually(t, "all ticks evaluated", func() bool { return s.Engine.Stats().Ticks >= ticks })
 			if r := <-results; r.Lost != 0 {
 				t.Errorf("%d connections were lost", r.Lost)
 			}
 			// The feed connects again after the run. The stop has to end its silent reads.
 			eventually(t, "reconnected", func() bool {
-				st := engine.Stats()
+				st := s.Engine.Stats()
 				return st.FeedFailures == uint64(tt.connections) && st.FeedConnected == tt.connections
 			})
 			stop()
-			if err := <-stopped; err != nil {
+			if err := errors.Join(<-stopped, <-collected); err != nil {
 				t.Error(err)
-			}
-			<-feedStopped
-
-			var got []oracle.Fire
-			reading, leave := context.WithCancel(t.Context())
-			defer leave()
-			_, err = flood.Collect(reading, api.URL+"/alerts/stream?owner=u1", "", func(_ uint64, ruleID, symbol []byte, fireNo, n uint64, up bool) {
-				got = append(got, oracle.Fire{RuleID: string(ruleID), Symbol: string(symbol), FireNo: fireNo, N: n, Up: up})
-				if uint64(len(got)) == journal.Head() {
-					leave()
-				}
-			})
-			if reading.Err() == nil {
-				t.Fatalf("the alert stream ended after %d of %d firings: %v", len(got), journal.Head(), err)
 			}
 
 			report, err := oracle.Check(rules, g.Replay(), got)
 			if err != nil {
 				t.Fatal(err)
 			}
-			stats := engine.Stats()
+			stats := s.Engine.Stats()
 			if !report.Clean() || report.Expected < 10_000 {
 				t.Errorf("%+v", report)
 			}
@@ -216,8 +190,8 @@ func createRules(t *testing.T, api string, g *flood.Generator) []oracle.Rule {
 }
 
 func TestEachRunNeedsARequestAndAllConnections(t *testing.T) {
-	cfg := flood.Config{Seed: 1, Symbols: 10, Ticks: 5_000, TSStep: time.Millisecond}
-	s := newServer(params{Config: cfg, Connections: 2}, 1, func(result) {})
+	cfg := flood.Config{Seed: 1, Symbols: 10, Ticks: 5_000, TSStep: time.Millisecond, Parts: 2}
+	s := newServer(cfg, 1, func(result) {})
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	waiting := func(n int) func() bool {
@@ -243,7 +217,9 @@ func TestEachRunNeedsARequestAndAllConnections(t *testing.T) {
 	eventually(t, "left", waiting(0))
 
 	buf := make([]byte, cfg.Ticks*flood.MaxMessage)
-	n, _ := flood.New(cfg).Fill(buf)
+	whole := cfg
+	whole.Parts = 1
+	n, _ := flood.New(whole).Fill(buf)
 	want := slices.Sorted(strings.Lines(string(buf[:n])))
 	for run := range 2 {
 		bodies := make(chan string, 2)

@@ -37,14 +37,14 @@ func (e *fakeEngine) CreateRules(_ context.Context, rules []*domain.Rule) ([]dom
 	return acks, nil
 }
 
-func (e *fakeEngine) DeleteRule(_ context.Context, owner, id string) error {
+func (e *fakeEngine) DeleteRule(_ context.Context, owner, id string) (domain.RuleAck, error) {
 	for i, r := range e.live {
 		if r.Owner == owner && r.ID == id {
 			e.live = append(e.live[:i], e.live[i+1:]...)
-			return nil
+			return domain.RuleAck{RuleID: id, N: 9}, nil
 		}
 	}
-	return errors.New("not live")
+	return domain.RuleAck{}, errors.New("not live")
 }
 
 func ruleServer(t *testing.T) (url string, e *fakeEngine) {
@@ -147,14 +147,15 @@ func TestRuleLifecycle(t *testing.T) {
 	for _, step := range []struct {
 		owner         string
 		status, rules int
+		reply         string
 	}{
-		{"u2", http.StatusNotFound, 5},
-		{"u1", http.StatusNoContent, 4},
-		{"u1", http.StatusNotFound, 4},
+		{"u2", http.StatusNotFound, 5, `{"error":"rule not found"}`},
+		{"u1", http.StatusOK, 4, `{"rules":[{"id":"` + ids[0] + `","baseline":null,"n":9}]}`},
+		{"u1", http.StatusNotFound, 4, `{"error":"rule not found"}`},
 	} {
 		status, reply := call(t, http.MethodDelete, url+"/rules/"+ids[0]+"?owner="+step.owner, "")
 		rules, _ := listed(t, url, "")
-		if status != step.status || len(rules) != step.rules || len(engine.live) != step.rules {
+		if status != step.status || reply != step.reply+"\n" || len(rules) != step.rules || len(engine.live) != step.rules {
 			t.Fatalf("%+v: got %d %s, %d rules stored, %d live", step, status, reply, len(rules), len(engine.live))
 		}
 	}

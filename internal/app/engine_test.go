@@ -258,12 +258,12 @@ func TestOnlyTheOwnerDeletesARule(t *testing.T) {
 	log := firelog.New(firelog.Config{})
 	e, shutdown := start(t, testSettings(), log, every("r", "AAPL", 100))
 	for _, unknown := range [][2]string{{"u2", "r"}, {"u1", "x"}} {
-		if err := e.DeleteRule(t.Context(), unknown[0], unknown[1]); !errors.Is(err, ports.ErrRuleNotFound) {
+		if _, err := e.DeleteRule(t.Context(), unknown[0], unknown[1]); !errors.Is(err, ports.ErrRuleNotFound) {
 			t.Errorf("delete %v: %v", unknown, err)
 		}
 	}
 	ingest(t, e, strings.NewReader(price("AAPL", 1, 99)+"\n"+price("AAPL", 2, 101)+"\n"))
-	if err := e.DeleteRule(t.Context(), "u1", "r"); err != nil {
+	if _, err := e.DeleteRule(t.Context(), "u1", "r"); err != nil {
 		t.Error(err)
 	}
 	ingest(t, e, strings.NewReader(price("AAPL", 3, 99)+"\n"))
@@ -302,7 +302,7 @@ func TestRejectedRulesLeaveNoTrace(t *testing.T) {
 	if _, err := e.CreateRules(t.Context(), []*domain.Rule{refused}); err == nil {
 		t.Error("no error although a shard refused the rule")
 	}
-	if err := e.DeleteRule(t.Context(), "u1", "w"); !errors.Is(err, ports.ErrRuleNotFound) {
+	if _, err := e.DeleteRule(t.Context(), "u1", "w"); !errors.Is(err, ports.ErrRuleNotFound) {
 		t.Errorf("delete of a refused rule: %v", err)
 	}
 	var feed strings.Builder
@@ -365,7 +365,7 @@ func TestFloodMatchesOracle(t *testing.T) {
 		}
 	}
 	remove := func(r *domain.Rule) {
-		ack, err := e.deleteRule(t.Context(), r.Owner, r.ID)
+		ack, err := e.DeleteRule(t.Context(), r.Owner, r.ID)
 		if err != nil || ack.N == 0 && len(ack.SymbolN) == 0 {
 			t.Errorf("delete %s: ack %+v, %v", r.ID, ack, err)
 		}
@@ -455,16 +455,7 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// How soon a pooled batch meets the long symbol depends on the load of the machine.
-	pooled := make([]*domain.Batch, len(e.shards)*(queueDepth+2))
-	for i := range pooled {
-		pooled[i] = c.pool.Get()
-		pooled[i].Long = make([]byte, 0, len(feed))
-	}
-	for _, b := range pooled {
-		c.pool.Put(b)
-	}
-	for range 200 { // until all other buffers have grown to their final size
+	for range 200 { // until every pooled batch has grown to its final size
 		once()
 	}
 	if n := testing.AllocsPerRun(200, once); n != 0 {

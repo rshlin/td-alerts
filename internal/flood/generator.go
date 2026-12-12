@@ -33,6 +33,11 @@ type Config struct {
 	Skew    float64       // share of ticks that go to the first symbol, 0 = an equal share
 	GapProb float64       // chance that a tick jumps by tens of price steps
 	TSStep  time.Duration // event time between two messages; sent in whole seconds
+
+	// With Parts > 1 Fill writes only every Parts-th symbol, from the one with index
+	// Part on: the feed of one of several connections. Ticks and Rate still count the
+	// messages of all parts.
+	Part, Parts int
 }
 
 // Symbol is one instrument of the flood.
@@ -71,11 +76,9 @@ func (s *Symbol) appendPrice(dst []byte, step int) []byte {
 // time; the other methods may be used concurrently with it.
 type Generator struct {
 	cfg     Config
-	part    int // Fill writes the symbols whose index % parts == part
-	parts   int
 	symbols []Symbol
 	walk    walk
-	sent    int       // by all parts
+	sent    int       // including the messages of other parts
 	start   time.Time // of the first Fill
 
 	second     int64
@@ -83,14 +86,7 @@ type Generator struct {
 }
 
 func New(cfg Config) *Generator {
-	return NewPart(cfg, 0, 1)
-}
-
-// NewPart returns a generator whose Fill writes only the messages of every parts-th
-// symbol, beginning with symbol part, when they are due in the whole flood. The parts
-// 0 to parts-1 together write the flood of New(cfg). The other methods cover all of it.
-func NewPart(cfg Config, part, parts int) *Generator {
-	g := &Generator{cfg: cfg, part: part, parts: parts, symbols: make([]Symbol, cfg.Symbols), walk: newWalk(cfg)}
+	g := &Generator{cfg: cfg, symbols: make([]Symbol, cfg.Symbols), walk: newWalk(cfg)}
 	for i := range g.symbols {
 		name := fmt.Sprintf("S%04d", i)
 		decimals := 2 + i%4
@@ -112,23 +108,35 @@ func NewPart(cfg Config, part, parts int) *Generator {
 // Symbols returns the instruments of the flood, the most active first if it is skewed.
 func (g *Generator) Symbols() []Symbol { return g.symbols }
 
+// Sent returns how far Fill has come in the messages of all parts. It belongs to the
+// caller of Fill.
+func (g *Generator) Sent() int { return g.sent }
+
 // Fill writes as many whole messages as fit into dst, which must have room for
 // MaxMessage bytes, and reports whether they were the last ones. With a Rate it
 // first waits until a message is due, and it catches up after a late call.
 func (g *Generator) Fill(dst []byte) (n int, done bool) {
-	end := g.cfg.Ticks
-	if g.cfg.Rate > 0 && g.sent < end {
-		end = min(end, g.waitDue())
+	// The messages that are due may all belong to other parts.
+	for n == 0 && g.sent < g.cfg.Ticks && len(dst) >= MaxMessage {
+		end := g.cfg.Ticks
+		if g.cfg.Rate > 0 {
+			end = min(end, g.waitDue())
+		}
+		n = g.write(dst, end)
 	}
+	return n, g.sent >= g.cfg.Ticks
+}
+
+// write goes on to message end or until dst is full.
+func (g *Generator) write(dst []byte, end int) int {
 	out := dst[:0]
 	for g.sent < end && len(dst)-len(out) >= MaxMessage {
-		second := g.secondOf(g.sent)
-		g.sent++
 		i, _ := g.walk.next()
-		if i%g.parts != g.part {
+		if g.cfg.Parts > 1 && i%g.cfg.Parts != g.cfg.Part {
+			g.sent++
 			continue
 		}
-		if second != g.second {
+		if second := g.secondOf(g.sent); second != g.second {
 			g.second = second
 			g.secondText = strconv.AppendInt(g.secondText[:0], second, 10)
 		}
@@ -142,8 +150,9 @@ func (g *Generator) Fill(dst []byte) (n int, done bool) {
 		out = append(out, `,"n":`...)
 		out = strconv.AppendUint(out, at.n, 10)
 		out = append(out, '}', '\n')
+		g.sent++
 	}
-	return len(out), g.sent >= g.cfg.Ticks
+	return len(out)
 }
 
 // waitDue blocks until a message is due and returns how many are due since the start.

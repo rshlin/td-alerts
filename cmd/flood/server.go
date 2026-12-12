@@ -25,21 +25,15 @@ const (
 	closeTimeout = time.Minute
 )
 
-// params determine the flood: flood.New(p.Config).Replay() repeats its ticks.
-type params struct {
-	flood.Config
-	Connections int // each symbol is sent on one of them
-}
-
 type result struct {
-	params
+	flood.Config
 	Lost    int // connections that broke before their last message
 	Seconds float64
 }
 
 // server starts a run when one is requested and enough connections wait for it.
 type server struct {
-	params params
+	config flood.Config // Parts is the number of connections
 	report func(result) // called after each run
 
 	mu        sync.Mutex
@@ -47,8 +41,8 @@ type server struct {
 	waiting   []chan part // connections, the oldest first
 }
 
-func newServer(p params, runs int, report func(result)) *server {
-	return &server{params: p, requested: runs, report: report}
+func newServer(cfg flood.Config, runs int, report func(result)) *server {
+	return &server{config: cfg, requested: runs, report: report}
 }
 
 func (s *server) handler() http.Handler {
@@ -62,7 +56,7 @@ func (s *server) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /params", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s.params)
+		_ = json.NewEncoder(w).Encode(s.config)
 	})
 	mux.HandleFunc("POST /run", func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
@@ -110,7 +104,7 @@ func (s *server) join(gone <-chan struct{}) (p part, ok bool) {
 }
 
 func (s *server) startLocked() {
-	n := s.params.Connections
+	n := s.config.Parts
 	for s.requested > 0 && len(s.waiting) >= n {
 		s.requested--
 		r := &run{start: time.Now(), left: n}
@@ -129,7 +123,7 @@ func (s *server) finish(r *run, err error) {
 		r.lost++
 	}
 	if r.left--; r.left == 0 {
-		s.report(result{params: s.params, Lost: r.lost, Seconds: time.Since(r.start).Seconds()})
+		s.report(result{Config: s.config, Lost: r.lost, Seconds: time.Since(r.start).Seconds()})
 	}
 }
 
@@ -138,7 +132,9 @@ func (s *server) finish(r *run, err error) {
 type encode func(dst, lines []byte) []byte
 
 func (s *server) send(p part, write func([]byte) error, format encode) error {
-	g := flood.NewPart(s.params.Config, p.index, s.params.Connections)
+	cfg := s.config
+	cfg.Part = p.index
+	g := flood.New(cfg)
 	lines := make([]byte, chunk)
 	var out []byte
 	for {

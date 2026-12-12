@@ -3,7 +3,7 @@
 //
 // A run starts when it has been requested and -connections clients are connected. -runs
 // runs are requested from the beginning, and POST /run requests one more. A client that
-// is early waits. GET /params gives what flood.New needs to repeat the ticks.
+// is early waits. GET /params gives the flood.Config, whose Replay repeats the ticks.
 package main
 
 import (
@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"td-alerts/internal/flood"
 )
 
 // writeBuffer holds several chunks, so that a short stall of the client does not stall
@@ -30,7 +32,7 @@ func main() {
 }
 
 func serve() error {
-	var p params
+	var p flood.Config
 	addr := flag.String("addr", "127.0.0.1:9100", "listen `address`")
 	runs := flag.Int("runs", 1, "runs that need no POST /run")
 	flag.Uint64Var(&p.Seed, "seed", 1, "equal seeds give equal floods")
@@ -40,10 +42,10 @@ func serve() error {
 	flag.Float64Var(&p.Skew, "skew", 0, "share of the ticks that go to the first symbol, 0 = an equal share")
 	flag.Float64Var(&p.GapProb, "gap-prob", 0.001, "chance that a tick jumps over many prices")
 	flag.DurationVar(&p.TSStep, "ts-step", time.Millisecond, "event time between two messages")
-	flag.IntVar(&p.Connections, "connections", 1, "connections of a run; each symbol is sent on one of them")
+	flag.IntVar(&p.Parts, "connections", 1, "connections of a run; each symbol is sent on one of them")
 	flag.Parse()
 	switch {
-	case p.Symbols < 1 || p.Ticks < 1 || p.Connections < 1:
+	case p.Symbols < 1 || p.Ticks < 1 || p.Parts < 1:
 		return errors.New("-symbols, -ticks and -connections must be at least 1")
 	case p.Rate < 0 || p.TSStep < 0 || *runs < 0:
 		return errors.New("-rate, -ts-step and -runs must not be negative")
@@ -61,6 +63,6 @@ func serve() error {
 			return ctx
 		},
 	}
-	slog.Info("serving", "addr", *addr, "connections", p.Connections)
+	slog.Info("serving", "addr", *addr, "connections", p.Parts)
 	return srv.ListenAndServe()
 }

@@ -20,8 +20,8 @@ type Entry struct {
 }
 
 // LevelIndex finds the slots whose side, value >= level, changes when a value
-// moves. A slot may be inserted once in the lifetime of the index and must not
-// be math.MaxUint32. The zero value is an empty index.
+// moves. A slot may be in the index once at a time and must not be math.MaxUint32.
+// The zero value is an empty index.
 type LevelIndex struct {
 	// Parallel arrays sorted by (level, id). slots equals ids except for
 	// tombstones; ids keeps the order searchable for Remove.
@@ -83,9 +83,9 @@ func (x *LevelIndex) Remove(slot uint32, level float64) {
 	}
 }
 
-// Move sets the current value and returns the slots whose side changed, and
-// whether they are now above. The first Move only sets the sides. crossed
-// aliases the index: it is read-only, valid until the next call of Insert,
+// Move sets the current value, which must not be NaN, and returns the slots whose
+// side changed, and whether they are now above. The first Move only sets the sides.
+// crossed aliases the index: it is read-only, valid until the next call of Insert,
 // Remove or Move, and holds math.MaxUint32 in place of removed slots.
 func (x *LevelIndex) Move(v float64) (crossed []uint32, up bool) {
 	x.cur = v

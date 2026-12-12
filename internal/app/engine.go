@@ -248,15 +248,10 @@ func (e *Engine) deleteLocked(symbols map[string]string) (replies, error) {
 	return r, err
 }
 
-// DeleteRule returns ports.ErrRuleNotFound if owner has no rule with the ID. If ctx
-// ends while the shards are busy, the deletion takes effect later.
-func (e *Engine) DeleteRule(ctx context.Context, owner, id string) error {
-	_, err := e.deleteRule(ctx, owner, id)
-	return err
-}
-
-// deleteRule returns the ack, which names the last tick the rule could fire on.
-func (e *Engine) deleteRule(ctx context.Context, owner, id string) (domain.RuleAck, error) {
+// DeleteRule returns the ack, which names the last tick the rule could fire on, or
+// ports.ErrRuleNotFound if owner has no rule with the ID. If ctx ends while the shards
+// are busy, the deletion takes effect later.
+func (e *Engine) DeleteRule(ctx context.Context, owner, id string) (domain.RuleAck, error) {
 	if err := e.waitReady(ctx); err != nil {
 		return domain.RuleAck{}, err
 	}
@@ -371,6 +366,7 @@ func newShard(id int, s Settings, renderer domain.Renderer, firings chan<- *doma
 	}
 	sh.core = domain.NewShard(domain.ShardConfig{
 		ID: id, Shards: s.Shards, MaxSymbols: s.MaxSymbols, FiringCap: s.FiringCap, Renderer: renderer,
+		HistoryTicks: s.HistoryTicks, HistoryBudget: max(1, s.HistoryBudget/s.Shards), // 0 is no limit
 	}, sh, <-sh.free)
 	return sh
 }

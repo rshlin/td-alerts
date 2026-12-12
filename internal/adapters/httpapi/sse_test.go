@@ -19,6 +19,7 @@ import (
 
 	"td-alerts/internal/adapters/firelog"
 	"td-alerts/internal/domain"
+	"td-alerts/internal/ports"
 	"td-alerts/internal/race"
 )
 
@@ -250,6 +251,87 @@ func TestBusyStreamEndsWithItsRequest(t *testing.T) {
 		httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream?last_event_id=0", http.NoBody))
 	if flushes != 3 {
 		t.Fatalf("%d writes, want none after the request ended at 3", flushes)
+	}
+}
+
+func TestStreamEndsWhenItHasDeliveredACompleteJournal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		complete, finish := context.WithCancel(t.Context())
+		f := newFeed()
+		d := streamDeps(f)
+		d.Complete = complete
+		var want strings.Builder
+		burst := func() { // more than one write
+			f.append("u1", slices.Repeat([]int64{1}, 4000)...)
+			for seq := f.seq - 3999; seq <= f.seq; seq++ {
+				want.WriteString(frameOf(seq, "u1"))
+			}
+		}
+		flushes := 0
+		d.RecordLatency = func([]int64, int64) {
+			if flushes++; flushes == 1 { // the busy stream is behind when the journal ends
+				burst()
+				finish()
+			}
+		}
+		h := New(d)
+		// The second stream is idle when the journal ends, the third one starts later.
+		busy, idle, late := httptest.NewRecorder(), httptest.NewRecorder(), httptest.NewRecorder()
+		get := func(query string) *http.Request {
+			return httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/alerts/stream"+query, http.NoBody)
+		}
+		ended := make(chan struct{})
+		go func() { h.ServeHTTP(idle, get("?owner=u2")); close(ended) }()
+		synctest.Wait()
+		burst()
+		h.ServeHTTP(busy, get("?last_event_id=0"))
+		<-ended
+		h.ServeHTTP(late, get("?last_event_id=0"))
+		if busy.Body.String() != want.String() || late.Body.String() != want.String() {
+			t.Errorf("busy stream got %d bytes, late one %d, want %d", busy.Body.Len(), late.Body.Len(), want.Len())
+		}
+		if idle.Body.Len() != 0 {
+			t.Errorf("idle stream got %q", idle.Body)
+		}
+	})
+}
+
+// racingLog makes the first Next of a cursor look at the log, then calls between, and
+// then notice the end of its context before it notices what between has appended.
+type racingLog struct {
+	*firelog.Log
+	between func()
+}
+
+type racingCursor struct {
+	ports.Cursor
+	between func()
+}
+
+func (l racingLog) Open(owner string, last uint64, hasLast bool) ports.Cursor {
+	return &racingCursor{l.Log.Open(owner, last, hasLast), l.between}
+}
+
+func (c *racingCursor) Next(ctx context.Context, dst []byte) ([]byte, []int64, bool, error) {
+	if between := c.between; between != nil {
+		c.between = nil
+		between()
+		<-ctx.Done()
+		return dst[:0], nil, false, ctx.Err()
+	}
+	return c.Cursor.Next(ctx, dst)
+}
+
+func TestAppendJustBeforeTheEndIsDelivered(t *testing.T) {
+	complete, finish := context.WithCancel(t.Context())
+	f := newFeed()
+	d := streamDeps(f)
+	d.Complete = complete
+	d.Journal = racingLog{f.log, func() { f.append("u1", 1); finish() }}
+	w := httptest.NewRecorder()
+	New(d).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/alerts/stream?owner=u1", http.NoBody))
+	if w.Body.String() != frameOf(1, "u1") {
+		t.Errorf("got %q", w.Body)
 	}
 }
 
