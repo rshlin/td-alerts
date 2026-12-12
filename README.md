@@ -4,7 +4,7 @@ A Go alert engine on Twelve Data. Users create rules (`all` / `any` / comparison
 fundamentals and news); the engine watches the live WebSocket stream and the daily candles and records
 exactly one alert per firing, also across `kill -9`.
 
-Public URL: `<PUBLIC_URL>` (HTTPS, no authentication on the endpoints, as the task asks).
+Public URL: https://146-190-177-37.sslip.io (HTTPS through the Caddy edge) and http://201-79-72-189.sslip.io (plain HTTP straight to the engine's load balancer); both run on DigitalOcean Kubernetes in fra1 with the real Twelve Data API. No authentication on the endpoints, as the task asks.
 The machine-readable contract is `api/openapi.yaml`, served at `/openapi.json`.
 
 ## Run
