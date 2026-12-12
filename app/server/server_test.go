@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-var testConfig = Config{Addr: "127.0.0.1:0", MaxBodyBytes: 1024, ShutdownTimeout: time.Second}
+var testConfig = Config{Addr: "127.0.0.1:0", MaxBodyBytes: 1024, ShutdownTimeout: time.Second, ForwardTimeout: time.Second}
 
 // noAlerts lists nothing; it parses since like the real service does for an empty store.
 type noAlerts struct{}

@@ -29,7 +29,11 @@ type Server struct {
 // Option customizes the server.
 type Option func(*options)
 
-type options struct{ metrics http.Handler }
+type options struct {
+	metrics   http.Handler
+	evalOwner EvalOwner
+	instance  string
+}
 
 // WithMetrics serves h on GET /metrics.
 func WithMetrics(h http.Handler) Option { return func(o *options) { o.metrics = h } }
@@ -136,7 +140,11 @@ func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface, o
 		HandlerErrorFunc:         handlerError(logger),
 		ResponseErrorHandlerFunc: responseError(logger),
 	})
-	api.RegisterHandlersWithOptions(r, handler, api.GinServerOptions{ErrorHandler: paramError})
+	var router gin.IRouter = r
+	if o.evalOwner != nil {
+		router = evalRouter{IRouter: r, forward: newEvalForwarder(o.evalOwner, o.instance, cfg.ForwardTimeout, logger).handle}
+	}
+	api.RegisterHandlersWithOptions(router, handler, api.GinServerOptions{ErrorHandler: paramError})
 	return r, nil
 }
 
