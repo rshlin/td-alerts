@@ -322,7 +322,7 @@ func TestDeleteCanBeRepeatedAfterAStoreFailure(t *testing.T) {
 }
 
 func TestOldKeysAreForgottenButNotPendingOnes(t *testing.T) {
-	keys := newKeyedChanges(2)
+	keys := newKeyedChanges(2, 10)
 	var runs []string
 	do := func(key string, wait <-chan struct{}) *change {
 		started := make(chan struct{})
@@ -330,7 +330,11 @@ func TestOldKeysAreForgottenButNotPendingOnes(t *testing.T) {
 			runs = append(runs, key)
 			close(started)
 			<-wait
-			return reply{}, true
+			size := 1
+			if key == "big" {
+				size = 11 // above the limit: kept only as long as it is the newest
+			}
+			return reply{body: make([]byte, size)}, true
 		})
 		select {
 		case <-started:
@@ -341,7 +345,7 @@ func TestOldKeysAreForgottenButNotPendingOnes(t *testing.T) {
 	now, later := make(chan struct{}), make(chan struct{})
 	close(now)
 	pending := do("pending", later)
-	for _, key := range []string{"a", "b", "c", "b", "c", "a"} {
+	for _, key := range []string{"a", "b", "c", "b", "c", "a", "big", "big", "a", "big"} {
 		<-do(key, now).done
 	}
 	if again, _ := keys.do(sha256.Sum256([]byte("pending")), digest{}, nil); again != pending {
@@ -349,7 +353,7 @@ func TestOldKeysAreForgottenButNotPendingOnes(t *testing.T) {
 	}
 	close(later)
 	<-pending.done
-	if want := []string{"pending", "a", "b", "c", "a"}; !slices.Equal(runs, want) {
+	if want := []string{"pending", "a", "b", "c", "a", "big", "a", "big"}; !slices.Equal(runs, want) {
 		t.Errorf("ran %v, want %v", runs, want)
 	}
 }

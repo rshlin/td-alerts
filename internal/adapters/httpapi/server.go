@@ -18,7 +18,8 @@ const (
 	defaultAddr       = "127.0.0.1:8080"
 	defaultMaxOwners  = 1_000_000
 	defaultAckTimeout = 5 * time.Second
-	maxKeys           = 100_000 // finished requests whose Idempotency-Key is remembered
+	maxKeys           = 100_000  // finished requests whose Idempotency-Key is remembered
+	maxKeyedBytes     = 64 << 20 // of their replies
 	readHeaderTimeout = 10 * time.Second
 	// tcpWriteBuffer holds several stream writes, so that one slow read of a
 	// client does not stall its stream.
@@ -82,7 +83,7 @@ func New(d Deps) http.Handler {
 		d.AckTimeout = defaultAckTimeout
 	}
 	a := &api{
-		Deps: d, keys: newKeyedChanges(maxKeys),
+		Deps: d, keys: newKeyedChanges(maxKeys, maxKeyedBytes),
 		owners: map[string]struct{}{}, creating: map[ruleKey]struct{}{}, deleting: map[ruleKey]*change{},
 	}
 	mux := http.NewServeMux()

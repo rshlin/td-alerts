@@ -65,17 +65,24 @@ func errorReply(err error) reply {
 }
 
 // keyedChanges finds the change of an Idempotency-Key. It keeps all unfinished changes,
-// whose number the engine limits, and the latest max finished ones.
+// whose number the engine limits, and the latest finished ones within max and maxBytes.
+// The newest one is kept whatever its size: without it a retry would create its rules again.
 type keyedChanges struct {
-	max int
+	max, maxBytes int
 
 	mu       sync.Mutex
 	byKey    map[digest]*change
-	finished []digest // oldest first
+	finished []finishedKey // oldest first
+	bytes    int           // sum over finished
 }
 
-func newKeyedChanges(limit int) *keyedChanges {
-	return &keyedChanges{max: limit, byKey: map[digest]*change{}}
+type finishedKey struct {
+	key   digest
+	bytes int // of the reply
+}
+
+func newKeyedChanges(limit, maxBytes int) *keyedChanges {
+	return &keyedChanges{max: limit, maxBytes: maxBytes, byKey: map[digest]*change{}}
 }
 
 // do returns the change of key and starts it with create if there is none. ok is false
@@ -93,10 +100,15 @@ func (k *keyedChanges) do(key, body digest, create func() (r reply, created bool
 	go func() {
 		r, created := create()
 		k.mu.Lock()
-		if !created {
+		if created {
+			k.finished = append(k.finished, finishedKey{key, len(r.body)})
+			k.bytes += len(r.body)
+		} else {
 			delete(k.byKey, key)
-		} else if k.finished = append(k.finished, key); len(k.finished) > k.max {
-			delete(k.byKey, k.finished[0])
+		}
+		for len(k.finished) > k.max || k.bytes > k.maxBytes && len(k.finished) > 1 {
+			delete(k.byKey, k.finished[0].key)
+			k.bytes -= k.finished[0].bytes
 			k.finished = k.finished[1:]
 		}
 		k.mu.Unlock()

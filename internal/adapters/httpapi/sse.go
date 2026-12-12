@@ -24,7 +24,7 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := r.URL.Query().Get("owner")
-	if !a.admitOwner(owner) {
+	if r.Method != http.MethodHead && !a.admitOwner(owner) {
 		rules, err := a.Store.List(r.Context(), owner)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)

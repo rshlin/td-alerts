@@ -345,6 +345,11 @@ func TestStreamRejections(t *testing.T) {
 	}
 	d.Store = store
 	url := serve(t, d) + "/alerts/stream"
+	head, err := http.Head(url + "?owner=u5") // must not count as an owner
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = head.Body.Close()
 	for _, c := range []struct {
 		query, header string
 		status        int
