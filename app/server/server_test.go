@@ -282,3 +282,35 @@ type emptyStore struct{}
 func (emptyStore) List(context.Context, string, time.Time) ([]alertsdomain.Alert, error) {
 	return nil, nil
 }
+
+// ctxProbe records the context its operation was given.
+type ctxProbe struct {
+	Controllers
+	got context.Context
+}
+
+func (p *ctxProbe) ListRules(ctx context.Context, _ api.ListRulesRequestObject) (api.ListRulesResponseObject, error) {
+	p.got = ctx
+	return api.ListRules200JSONResponse{}, nil
+}
+
+func TestHandlerContextIsTheRequestContext(t *testing.T) {
+	p := &ctxProbe{Controllers: stubs()}
+	h := newTestRouter(t, p)
+	req := httptest.NewRequest(http.MethodGet, "/users/u1/rules", nil)
+	req.Header.Set(requestIDHeader, "abc-123")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if p.got == nil {
+		t.Fatal("handler not called")
+	}
+	if _, ok := p.got.(*gin.Context); ok {
+		t.Fatal("handler received the pooled *gin.Context")
+	}
+	if id := RequestID(p.got); id != "abc-123" {
+		t.Errorf("request id = %q, want abc-123", id)
+	}
+}
