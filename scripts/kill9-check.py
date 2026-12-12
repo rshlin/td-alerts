@@ -7,7 +7,8 @@ Runs the same random EVAL tick stream twice through POST /eval/ticks, each time
 under scripts/run.sh --stub with a fresh database in a temporary directory:
 once with `kill -9` of the server (the PID in var/td-alerts.pid) after random
 acknowledged batches, run.sh restarting it, and once without. The alerts of the
-two runs, keyed by rule name, symbol, triggered_at and values, must be equal.
+two runs, keyed by rule name, symbol, triggered_at and values (without the
+wall-clock received_at), must be equal.
 Exit status 0 on PASS, 1 on FAIL. Needs python3 only; builds through run.sh.
 """
 
@@ -119,7 +120,9 @@ def run(label, db, batches, kills, rnd):
                 os.kill(pid, signal.SIGKILL)
                 pid = wait_ready(base, not_pid=pid)
         status, body = call(base, "GET", f"/users/{USER}/alerts")
-        alerts = sorted((names[a["rule_id"]], a["symbol"], a["triggered_at"], json.dumps(a["values"], sort_keys=True))
+        # received_at is the wall-clock arrival time of the firing tick: it differs between runs.
+        alerts = sorted((names[a["rule_id"]], a["symbol"], a["triggered_at"],
+                         json.dumps({k: v for k, v in a["values"].items() if k != "received_at"}, sort_keys=True))
                         for a in body["alerts"])
         print(f"kill9-check: {label}: {len(batches)} batches, {kills} kills, {len(alerts)} alerts", file=sys.stderr)
         return alerts
