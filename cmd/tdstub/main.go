@@ -1,4 +1,4 @@
-// Command tdstub serves the local Twelve Data stub (REST; the WebSocket half joins it later).
+// Command tdstub serves the local Twelve Data stub (REST and WebSocket on one port).
 package main
 
 import (

@@ -1,6 +1,8 @@
 // Package tdstub is a local stand-in for the Twelve Data API. The REST half (this file, fault.go,
 // series.go, news.go) replays responses recorded from the real API; shift.go holds the time logic
 // shared with the WebSocket half. The package never imports app/.
+//
+// WS ticks reproduce each 1min bar's close and stay within its high/low; they do not reproduce high/low.
 package tdstub
 
 import (

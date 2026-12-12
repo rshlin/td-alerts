@@ -1,0 +1,529 @@
+openapi: 3.0.3
+info:
+  title: td-alerts
+  version: 0.1.0
+  description: |
+    Alert engine for traders on Twelve Data. Users describe a condition over market data, the engine
+    watches the stream and daily candles and records each firing exactly once.
+
+    Every error response is `{"error": "<reason>"}`; a `400` reason names the exact path to fix,
+    for example `condition.all[1].right: missing`. Times are RFC 3339 in UTC with exactly 3 or 6
+    fractional digits, for example `2026-12-12T15:00:00.480Z`.
+
+    A rule is a daily rule if any operand uses interval `1day`, a `field` or `news`; otherwise it is a
+    stream rule. Mixing `1day` with an intraday interval is a `400`.
+paths:
+  /users/{user_id}/rules:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    post:
+      operationId: createRule
+      summary: Create a rule
+      tags: [rules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RuleInput"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuleCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        default:
+          $ref: "#/components/responses/Error"
+    get:
+      operationId: listRules
+      summary: List the user's rules
+      tags: [rules]
+      responses:
+        "200":
+          description: The user's rules, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuleList"
+        default:
+          $ref: "#/components/responses/Error"
+  /users/{user_id}/rules/{rule_id}:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+      - $ref: "#/components/parameters/RuleID"
+    delete:
+      operationId: deleteRule
+      summary: Delete a rule
+      tags: [rules]
+      responses:
+        "204":
+          description: Deleted.
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /users/{user_id}/rules/{rule_id}/backtest:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+      - $ref: "#/components/parameters/RuleID"
+    get:
+      operationId: backtestRule
+      summary: What the rule would have fired over the last N trading days
+      description: |
+        Uses closed daily candles only. A trading day is a day with a daily candle from the API for
+        that symbol. A rule with an intraday indicator cannot be backtested (`400`).
+      tags: [daily]
+      parameters:
+        - name: days
+          in: query
+          required: false
+          description: Number of trading days in the window.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 30
+      responses:
+        "200":
+          description: Alerts the rule would have fired, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BacktestResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Error"
+  /users/{user_id}/alerts:
+    parameters:
+      - $ref: "#/components/parameters/UserID"
+    get:
+      operationId: listAlerts
+      summary: List the user's alerts
+      tags: [alerts]
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: Only alerts whose `detected_at` is at or after this time (RFC 3339).
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: Alerts ordered by `detected_at`, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AlertList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        default:
+          $ref: "#/components/responses/Error"
+  /eval/ticks:
+    post:
+      operationId: evalTicks
+      summary: Feed ticks for `EVAL:` symbols into the engine
+      description: |
+        Public, no authentication. The ticks go through the same path as WebSocket ticks. A request
+        is all or nothing: on `400` no tick from it is applied. `200` is sent only after every tick
+        has been checked against rules and its alerts are saved.
+      tags: [stream]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvalTicksRequest"
+      responses:
+        "200":
+          description: All ticks applied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalTicksAccepted"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        default:
+          $ref: "#/components/responses/Error"
+  /healthz:
+    get:
+      operationId: getHealthz
+      summary: The process is alive
+      tags: [health]
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        default:
+          $ref: "#/components/responses/Error"
+  /readyz:
+    get:
+      operationId: getReadyz
+      summary: The database and the market data feed are ready
+      tags: [health]
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Error"
+components:
+  parameters:
+    UserID:
+      name: user_id
+      in: path
+      required: true
+      description: Any non-empty string; percent-encode `/` as `%2F`.
+      schema:
+        type: string
+        minLength: 1
+    RuleID:
+      name: rule_id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+  responses:
+    BadRequest:
+      description: The request is invalid; `error` says exactly what to fix.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: No such resource for this user.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: Market data or storage is temporarily unavailable; retry later.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Error:
+      description: Any other error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          example: "condition.all[1].right: missing"
+    RuleInput:
+      type: object
+      required: [symbols, condition]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          example: EUR/USD above 1.085 with low RSI
+        symbols:
+          type: array
+          minItems: 1
+          description: Instrument symbols; duplicates are removed keeping the first occurrence.
+          items:
+            $ref: "#/components/schemas/Symbol"
+        condition:
+          $ref: "#/components/schemas/Condition"
+    RuleCreated:
+      type: object
+      required: [rule_id]
+      additionalProperties: false
+      properties:
+        rule_id:
+          type: string
+    Rule:
+      type: object
+      required: [rule_id, name, symbols, condition]
+      additionalProperties: false
+      properties:
+        rule_id:
+          type: string
+        name:
+          type: string
+        symbols:
+          type: array
+          items:
+            $ref: "#/components/schemas/Symbol"
+        condition:
+          $ref: "#/components/schemas/Condition"
+    RuleList:
+      type: object
+      required: [rules]
+      additionalProperties: false
+      properties:
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/Rule"
+    Symbol:
+      type: string
+      minLength: 1
+      description: A Twelve Data symbol such as `EUR/USD`, `BTC/USD`, `AAPL`, or `EVAL:<name>`.
+      example: EUR/USD
+    Condition:
+      description: |
+        A condition tree nested to any depth: `all` (AND), `any` (OR), a comparison
+        `left op right`, or a `news` leaf. Arrives in Go as raw JSON; the domain parser reports
+        errors with their path.
+      x-go-type: json.RawMessage
+      oneOf:
+        - $ref: "#/components/schemas/AllCondition"
+        - $ref: "#/components/schemas/AnyCondition"
+        - $ref: "#/components/schemas/Comparison"
+        - $ref: "#/components/schemas/NewsCondition"
+    AllCondition:
+      type: object
+      required: [all]
+      additionalProperties: false
+      properties:
+        all:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Condition"
+    AnyCondition:
+      type: object
+      required: [any]
+      additionalProperties: false
+      properties:
+        any:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Condition"
+    Comparison:
+      type: object
+      required: [left, op, right]
+      additionalProperties: false
+      properties:
+        left:
+          $ref: "#/components/schemas/Operand"
+        op:
+          $ref: "#/components/schemas/Operator"
+        right:
+          $ref: "#/components/schemas/Operand"
+    NewsCondition:
+      type: object
+      required: [news]
+      additionalProperties: false
+      description: True once per fresh news item (press release) of the symbol. Makes the rule daily.
+      properties:
+        news:
+          type: object
+          additionalProperties: false
+          properties:
+            max_age_hours:
+              type: number
+              format: double
+              minimum: 0
+              description: Also count news published up to this many hours before the rule was created.
+    Operator:
+      type: string
+      description: |
+        `gt`, `gte`, `lt`, `lte` compare current values. `crosses_above` is true only when on the
+        previous tick or candle `left <= right` and on this one `left > right`; `crosses_below` is
+        the reverse.
+      enum: [gt, gte, lt, lte, crosses_above, crosses_below]
+    Operand:
+      description: One side of a comparison.
+      oneOf:
+        - $ref: "#/components/schemas/ValueOperand"
+        - $ref: "#/components/schemas/PriceOperand"
+        - $ref: "#/components/schemas/IndicatorOperand"
+        - $ref: "#/components/schemas/FieldOperand"
+    ValueOperand:
+      type: object
+      required: [value]
+      additionalProperties: false
+      properties:
+        value:
+          type: number
+          format: double
+          description: A constant.
+    PriceOperand:
+      type: object
+      required: [price]
+      additionalProperties: false
+      properties:
+        price:
+          type: object
+          additionalProperties: false
+          description: |
+            Stream rules: price of the latest tick. Daily rules: close of the latest closed daily
+            candle.
+    IndicatorOperand:
+      type: object
+      required: [indicator]
+      additionalProperties: false
+      properties:
+        indicator:
+          $ref: "#/components/schemas/Indicator"
+    Indicator:
+      type: object
+      required: [name, interval]
+      description: |
+        Any Twelve Data technical indicator with its parameters (for example `time_period`,
+        `series_type`, `fast_period`). On intraday intervals only `sma`, `ema`, `rsi`, `macd`,
+        `bbands` and `roc` are supported.
+      properties:
+        name:
+          type: string
+          example: rsi
+        interval:
+          $ref: "#/components/schemas/Interval"
+        output:
+          type: string
+          description: |
+            Output of a multi-output indicator, named as in the API (for example `macd_signal`,
+            `upper_band`). Defaults to `macd` for `macd` and `middle_band` for `bbands`.
+      additionalProperties:
+        description: An indicator parameter.
+        anyOf:
+          - type: number
+            format: double
+          - type: string
+    Interval:
+      type: string
+      description: "`1min`, `5min`, `1h` on the stream; `1day` makes the rule daily."
+      enum: [1min, 5min, 1h, 1day]
+    FieldOperand:
+      type: object
+      required: [field]
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          minLength: 1
+          description: |
+            Fundamentals: the endpoint, then the path in its response; a number is an array index.
+            Makes the rule daily.
+          example: earnings.earnings.0.surprise_prc
+    Alert:
+      type: object
+      required: [alert_id, rule_id, symbol, triggered_at, detected_at, values]
+      additionalProperties: false
+      properties:
+        alert_id:
+          type: string
+        rule_id:
+          type: string
+        symbol:
+          $ref: "#/components/schemas/Symbol"
+        triggered_at:
+          $ref: "#/components/schemas/Timestamp"
+        detected_at:
+          $ref: "#/components/schemas/Timestamp"
+        values:
+          $ref: "#/components/schemas/Values"
+    AlertList:
+      type: object
+      required: [alerts]
+      additionalProperties: false
+      properties:
+        alerts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Alert"
+    BacktestAlert:
+      type: object
+      required: [symbol, triggered_at, values]
+      additionalProperties: false
+      properties:
+        symbol:
+          $ref: "#/components/schemas/Symbol"
+        triggered_at:
+          type: string
+          format: date
+          description: Date of the daily candle that fired the rule.
+          example: "2026-11-11"
+        values:
+          $ref: "#/components/schemas/Values"
+    BacktestResult:
+      type: object
+      required: [alerts]
+      additionalProperties: false
+      properties:
+        alerts:
+          type: array
+          items:
+            $ref: "#/components/schemas/BacktestAlert"
+    Values:
+      type: object
+      description: Operand values at the moment of firing.
+      additionalProperties: true
+      example: {"price": 1.0852}
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339 in UTC with exactly 3 or 6 fractional digits.
+      x-go-type: string
+      example: "2026-12-12T15:00:00.480Z"
+    EvalTicksRequest:
+      type: object
+      required: [ticks]
+      additionalProperties: false
+      properties:
+        ticks:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/Tick"
+    Tick:
+      type: object
+      required: [symbol, price, timestamp]
+      additionalProperties: false
+      description: "A tick; arrives in Go as raw JSON so errors carry the index, like `ticks[3]: price is required`."
+      x-go-type: json.RawMessage
+      properties:
+        symbol:
+          type: string
+          pattern: "^EVAL:"
+          example: "EVAL:A"
+        price:
+          type: number
+          format: double
+          example: 1.0852
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-12-12T15:00:00.480Z"
+    EvalTicksAccepted:
+      type: object
+      required: [accepted]
+      additionalProperties: false
+      properties:
+        accepted:
+          type: integer
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          example: ok

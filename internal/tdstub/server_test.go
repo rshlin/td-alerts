@@ -439,7 +439,10 @@ func TestRunComputesAndPrintsShift(t *testing.T) {
 	if !strings.Contains(logs.String(), "shift="+want) || !strings.Contains(logs.String(), "addr=127.0.0.1:") {
 		t.Errorf("log lacks the computed shift %s and the port: %s", want, logs)
 	}
-	if err := Run(context.Background(), []string{"-data", samplesDir, "-shift", "90m"}, io.Discard); err == nil {
+	if !strings.Contains(logs.String(), "rest=http://127.0.0.1:") || !strings.Contains(logs.String(), "ws=ws://127.0.0.1:") {
+		t.Errorf("log lacks the REST and WebSocket URLs: %s", logs)
+	}
+	if err := Run(context.Background(), []string{"-data", samplesDir, "-ws-release-delay", "1s", "-shift", "90m"}, io.Discard); err == nil {
 		t.Error("a shift that is not whole hours must be refused")
 	}
 }
