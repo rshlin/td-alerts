@@ -1,0 +1,296 @@
+package httpapi
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"td-alerts/internal/adapters/firelog"
+	"td-alerts/internal/domain"
+	"td-alerts/internal/race"
+)
+
+func frameOf(seq uint64, owner string) string {
+	return fmt.Sprintf("id: %d\ndata: {\"owner\":%q,\"pad\":%q,\"emit_ns\":7}\n\n", seq, owner, strings.Repeat("x", int(seq%300)))
+}
+
+// feed appends firings with one slot per owner.
+type feed struct {
+	log    *firelog.Log
+	seq    uint64
+	fireNo map[uint32]uint64
+}
+
+func newFeed() *feed {
+	return &feed{log: firelog.New(firelog.Config{ChunkBytes: 1 << 16}), fireNo: map[uint32]uint64{}}
+}
+
+// append adds one firing per recv, all in one batch.
+func (f *feed) append(owner string, recv ...int64) {
+	b := &domain.FiringBatch{}
+	idx := f.log.Owner(owner)
+	for _, at := range recv {
+		f.seq++
+		f.fireNo[idx]++
+		payload := fmt.Sprintf(`{"owner":%q,"pad":%q`, owner, strings.Repeat("x", int(f.seq%300)))
+		b.Metas = append(b.Metas, domain.FiringMeta{
+			FireNo: f.fireNo[idx], Recv: at, Slot: idx, Owner: idx,
+			Off: uint32(len(b.Payload)), Len: uint32(len(payload)),
+		})
+		b.Payload = append(b.Payload, payload...)
+	}
+	f.log.Append(b, 7)
+}
+
+func streamDeps(f *feed) Deps {
+	return Deps{Journal: f.log, RecordLatency: func([]int64, int64) {}}
+}
+
+func serve(t *testing.T, d Deps) string {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = NewServer("", New(d))
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// connect opens a stream; header "" sends no Last-Event-ID.
+func connect(ctx context.Context, url, header string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	if header != "" {
+		req.Header.Set("Last-Event-ID", header)
+	}
+	return http.DefaultClient.Do(req)
+}
+
+func readFrame(r *bufio.Reader) (string, error) {
+	var frame strings.Builder
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return "", err
+		}
+		frame.WriteString(line)
+		if line == "\n" {
+			return frame.String(), nil
+		}
+	}
+}
+
+// follow plays a client whose connection breaks after a random number of bytes
+// and which resumes after the last complete frame.
+func follow(ctx context.Context, base, owner string, plan []string, rng *rand.Rand) error {
+	var want []uint64
+	for i, o := range plan {
+		if owner == "" || owner == o {
+			want = append(want, uint64(i+1))
+		}
+	}
+	last := uint64(0)
+	session := func() error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		url, header := base+"/alerts/stream?owner="+owner, strconv.FormatUint(last, 10)
+		if rng.IntN(2) == 0 {
+			url, header = url+"&last_event_id="+header, ""
+		}
+		resp, err := connect(ctx, url, header)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body := bufio.NewReader(io.LimitReader(resp.Body, rng.Int64N(400_000)))
+		for len(want) > 0 {
+			got, err := readFrame(body)
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			if err != nil {
+				return fmt.Errorf("waiting for seq %d: %w", want[0], err)
+			}
+			if expected := frameOf(want[0], plan[want[0]-1]); got != expected {
+				return fmt.Errorf("got %q, want %q", got, expected)
+			}
+			last = want[0]
+			want = want[1:]
+		}
+		return nil
+	}
+	for len(want) > 0 {
+		if err := session(); err != nil {
+			return fmt.Errorf("owner %q: %w", owner, err)
+		}
+	}
+	return nil
+}
+
+func TestReconnectIsExactlyOnce(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	rng := rand.New(rand.NewPCG(1, 0))
+	plan := make([]string, 20_000)
+	for i := range plan {
+		plan[i] = fmt.Sprintf("u%d", rng.IntN(3))
+	}
+	f := newFeed()
+	url := serve(t, streamDeps(f))
+	var wg sync.WaitGroup
+	for i := range uint64(12) {
+		wg.Go(func() {
+			owner := ""
+			if i%4 != 0 {
+				owner = fmt.Sprintf("u%d", i%3)
+			}
+			if err := follow(ctx, url, owner, plan, rand.New(rand.NewPCG(2, i))); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for i, owner := range plan {
+		f.append(owner, 1)
+		if i%100 == 0 {
+			time.Sleep(time.Duration(rng.IntN(2000)) * time.Microsecond)
+		}
+	}
+	wg.Wait()
+}
+
+func TestWithoutLastEventIDResumesAfterWhatWasFlushed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFeed()
+		d := streamDeps(f)
+		var recorded []int64
+		d.RecordLatency = func(recv []int64, _ int64) { recorded = append(recorded, recv...) }
+		h := New(d)
+		// session returns what one connection receives until everything is idle.
+		session := func(method string) string {
+			ctx, cancel := context.WithCancel(t.Context())
+			w := httptest.NewRecorder()
+			go h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, method, "/alerts/stream?owner=u1", http.NoBody))
+			synctest.Wait()
+			cancel()
+			synctest.Wait()
+			return w.Body.String()
+		}
+		f.append("u1", 10, 0, 30)
+		session(http.MethodHead) // delivers nothing, so it must not move the cursor
+		if got := session(http.MethodGet); got != frameOf(1, "u1")+frameOf(2, "u1")+frameOf(3, "u1") {
+			t.Fatalf("first connection: %q", got)
+		}
+		f.append("u1", 40)
+		if got := session(http.MethodGet); got != frameOf(4, "u1") {
+			t.Fatalf("second connection: %q", got)
+		}
+		if want := []int64{10, 30, 40}; !slices.Equal(recorded, want) {
+			t.Fatalf("recorded %v, want %v", recorded, want)
+		}
+	})
+}
+
+func TestHeartbeatsRacingWithFirings(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		f := newFeed()
+		w := httptest.NewRecorder()
+		go New(streamDeps(f)).ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream", http.NoBody))
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		var want strings.Builder
+		for seq := range uint64(500) {
+			f.append("u1", 1)
+			want.WriteString(frameOf(seq+1, "u1"))
+			// The next append and the heartbeat timer become runnable at the same instant.
+			time.Sleep(15 * time.Second)
+		}
+		cancel()
+		synctest.Wait()
+		got := w.Body.String()
+		if !strings.HasPrefix(got, ": hb\n\n") {
+			t.Errorf("no heartbeat in the first 15 s: %.40q", got)
+		}
+		if strings.ReplaceAll(got, ": hb\n\n", "") != want.String() {
+			t.Error("firings were lost or repeated")
+		}
+	})
+}
+
+func TestStreamRejections(t *testing.T) {
+	f := newFeed()
+	d := streamDeps(f)
+	d.MaxOwners = 2
+	url := serve(t, d) + "/alerts/stream"
+	for _, c := range []struct {
+		query, header string
+		status        int
+	}{
+		{"?owner=u1", "x", http.StatusBadRequest},
+		{"?owner=u1&last_event_id=-1", "", http.StatusBadRequest},
+		{"?owner=u1&last_event_id=x", "0", http.StatusOK}, // the header wins
+		{"?owner=u2", "", http.StatusOK},
+		{"?owner=u3", "", http.StatusServiceUnavailable},
+		{"?owner=u1", "", http.StatusOK},
+		{"", "", http.StatusOK},
+	} {
+		resp, err := connect(t.Context(), url+c.query, c.header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != c.status {
+			t.Errorf("%q with header %q: %d, want %d", c.query, c.header, resp.StatusCode, c.status)
+		}
+	}
+}
+
+type discard struct{ http.ResponseWriter }
+
+func (discard) Write(p []byte) (int, error) { return len(p), nil }
+func (discard) Flush()                      {}
+
+func TestDeliverDoesNotAllocate(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector allocates")
+	}
+	log := firelog.New(firelog.Config{ChunkBytes: 16 << 20})
+	b := &domain.FiringBatch{Payload: []byte(`{"rule_id":"x"`)}
+	for i := range uint32(128) {
+		b.Metas = append(b.Metas, domain.FiringMeta{
+			Recv: int64(i % 3), Slot: i, Owner: log.Owner(strconv.Itoa(int(i))), Len: uint32(len(b.Payload)),
+		})
+	}
+	var recorded int
+	s := newStream(discard{}, log.Open("", 0, false), func(recv []int64, _ int64) {
+		recorded += len(recv)
+		if slices.Contains(recv, 0) {
+			t.Error("an insertion firing was recorded")
+		}
+	})
+	if n := testing.AllocsPerRun(200, func() {
+		for i := range b.Metas {
+			b.Metas[i].FireNo++
+		}
+		log.Append(b, 1)
+		if err := s.deliver(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 || recorded != 201*85 {
+		t.Fatalf("%v allocations per batch, %d latencies", n, recorded)
+	}
+}
