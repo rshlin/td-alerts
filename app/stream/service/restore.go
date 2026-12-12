@@ -1,7 +1,6 @@
 package service
 
 import (
-
 	"td-alerts/app/indicator"
 	rules "td-alerts/app/rules/domain"
 	"td-alerts/app/stream/domain"
