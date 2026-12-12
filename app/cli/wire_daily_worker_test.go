@@ -108,8 +108,10 @@ func liveDaily(t *testing.T, dbPath, restURL string, vc *vclock, credits marketd
 	if w.dailyData, err = marketdata.NewDaily(md, marketdata.DefaultDailyConfig()); err != nil {
 		t.Fatal(err)
 	}
-	if err := wireRules(w); err != nil {
-		t.Fatal(err)
+	for _, wire := range []func(*wiring) error{wireStream, wireRules} {
+		if err := wire(w); err != nil {
+			t.Fatal(err)
+		}
 	}
 	live := newDailyWorker(w, vc.Now)
 	w.onRuleChange = append(w.onRuleChange, live.Wake)
