@@ -76,7 +76,7 @@ const ticksBody = `{"ticks":[{"symbol":"EVAL:A","price":1.5,"timestamp":"2026-12
 func TestEvalTicksNonOwnerForwardsToTheOwner(t *testing.T) {
 	type seen struct {
 		method, uri, body string
-		header           http.Header
+		header            http.Header
 	}
 	got := make(chan seen, 1)
 	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
