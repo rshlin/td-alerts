@@ -41,7 +41,10 @@ func Run(t *testing.T, open Opener, a Adapter) {
 	}{
 		{"InsertRoundTrip", testInsertRoundTrip},
 		{"InsertKeepsDetectedAtInCommitOrder", testInsertKeepsDetectedAtInCommitOrder},
+		{"InsertWaitsForAnEarlierCommitter", testInsertWaitsForAnEarlierCommitter},
+		{"ConcurrentInsertsKeepSinceOrder", testConcurrentInsertsKeepSinceOrder},
 		{"StoreList", testStoreList},
+		{"MicrosecondBoundary", testMicrosecondBoundary},
 		{"TextValuesRoundTrip", testTextValuesRoundTrip},
 	}
 	for _, tt := range tests {
