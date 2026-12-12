@@ -17,6 +17,7 @@ spec:
     metadata:
       labels:
         {{- include "td-alerts.selectorLabels" . | nindent 8 }}
+        td-alerts/netpol: engine
       annotations:
         prometheus.io/scrape: "true"
         prometheus.io/port: "10000"
@@ -25,6 +26,8 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      serviceAccountName: {{ $fullname }}
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
