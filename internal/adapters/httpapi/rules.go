@@ -107,25 +107,27 @@ func (a *api) createRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	create := func() (reply, bool) { return a.create(ctx, rules) }
+	create := func() (reply, bool) {
+		defer a.release()
+		return a.create(ctx, rules)
+	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" {
-		c := newChange()
-		go func() {
-			out, _ := create()
-			c.finish(out)
-		}()
-		a.answer(w, r, c)
+		a.serve(w, r, digest{}, func() *change { return nil }, func() (*change, bool) {
+			c := newChange()
+			go func() {
+				out, _ := create()
+				c.finish(out)
+			}()
+			return c, true
+		})
 		return
 	}
 	// A batch belongs to the owner of its first rule. A header cannot contain the NUL,
 	// so different pairs of key and owner stay different.
-	c, ok := a.keys.do(sha256.Sum256([]byte(key+"\x00"+rules[0].Owner)), digest(hash.Sum(nil)), create)
-	if !ok {
-		writeError(w, http.StatusConflict, errors.New("the Idempotency-Key was used with a different body"))
-		return
-	}
-	a.answer(w, r, c)
+	id, sum := sha256.Sum256([]byte(key+"\x00"+rules[0].Owner)), digest(hash.Sum(nil))
+	a.serve(w, r, sum, func() *change { return a.keys.get(id) },
+		func() (*change, bool) { return a.keys.do(id, sum, create) })
 }
 
 func (a *api) listRules(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +145,8 @@ func (a *api) listRules(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) deleteRule(w http.ResponseWriter, r *http.Request) {
 	key := ruleKey{r.URL.Query().Get("owner"), r.PathValue("id")}
-	a.answer(w, r, a.startDelete(context.WithoutCancel(r.Context()), key))
+	a.serve(w, r, digest{}, func() *change { return a.deletion(key) },
+		func() (*change, bool) { return a.startDelete(context.WithoutCancel(r.Context()), key) })
 }
 
 // decodeRules reads one rule or an array of rules. Errors name the index of the

@@ -64,6 +64,9 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("rule store: %w", err)
 	}
+	// SQLite has one writer. Further connections would poll its lock and fail after a
+	// minute, while waiting for the only connection is in order and without a limit.
+	db.SetMaxOpenConns(1)
 	if err := prepare(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("rule store %s: %w", path, err)

@@ -18,6 +18,7 @@ const (
 	defaultAddr       = "127.0.0.1:8080"
 	defaultMaxOwners  = 1_000_000
 	defaultAckTimeout = 5 * time.Second
+	defaultMaxPending = 1024
 	maxKeys           = 100_000  // finished requests whose Idempotency-Key is remembered
 	maxKeyedBytes     = 64 << 20 // of their replies
 	readHeaderTimeout = 10 * time.Second
@@ -59,11 +60,35 @@ type Deps struct {
 	// AckTimeout is how long a client waits for a rule change before it gets 503. The
 	// change goes on. 0 = 5 s.
 	AckTimeout time.Duration
+	// MaxPending limits the unfinished rule changes, from before their store write until
+	// their cleanup. It must not be above the limit of Rules, which would otherwise
+	// refuse rules that are already stored. 0 = 1024.
+	MaxPending int
+}
+
+// Handler serves all routes.
+type Handler struct {
+	http.Handler
+	api *api
+}
+
+// Drain waits for the rule changes that go on without their clients. Afterwards no new one
+// is accepted, and the store is not used by any.
+func (h *Handler) Drain(ctx context.Context) error {
+	for range cap(h.api.pending) {
+		select {
+		case h.api.pending <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 type api struct {
 	Deps
-	keys *keyedChanges
+	keys    *keyedChanges
+	pending chan struct{} // holds one element per unfinished change, see Deps.MaxPending
 
 	mu       sync.Mutex
 	owners   map[string]struct{}  // names streams have asked for
@@ -72,7 +97,7 @@ type api struct {
 }
 
 // New returns the handler of all routes.
-func New(d Deps) http.Handler {
+func New(d Deps) *Handler {
 	if d.MaxOwners <= 0 {
 		d.MaxOwners = defaultMaxOwners
 	}
@@ -82,8 +107,11 @@ func New(d Deps) http.Handler {
 	if d.AckTimeout <= 0 {
 		d.AckTimeout = defaultAckTimeout
 	}
+	if d.MaxPending <= 0 {
+		d.MaxPending = defaultMaxPending
+	}
 	a := &api{
-		Deps: d, keys: newKeyedChanges(maxKeys, maxKeyedBytes),
+		Deps: d, keys: newKeyedChanges(maxKeys, maxKeyedBytes), pending: make(chan struct{}, d.MaxPending),
 		owners: map[string]struct{}{}, creating: map[ruleKey]struct{}{}, deleting: map[ruleKey]*change{},
 	}
 	mux := http.NewServeMux()
@@ -98,7 +126,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-	return mux
+	return &Handler{mux, a}
 }
 
 // NewServer returns a server for h; addr "" means 127.0.0.1:8080. It has no

@@ -1,16 +1,19 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -65,21 +68,20 @@ func (h heldJournal) Append(b *domain.FiringBatch, emitNS int64) {
 	h.Log.Append(b, emitNS)
 }
 
-// system is the API with a real engine and store, in a synctest bubble.
+// system is the API with a real engine and store.
 type system struct {
 	client
 	engine  *app.Engine
 	store   *rulestore.Store
 	journal heldJournal
-	release func() // lets the journal go on and waits until everything is idle
+	open    func() // lets the journal go on
 	n       int    // ticks sent
 }
 
 func newSystem(t *testing.T) *system {
 	t.Helper()
 	s := &system{store: openStore(t), journal: heldJournal{firelog.New(firelog.Config{}), make(chan struct{})}}
-	open := sync.OnceFunc(func() { close(s.journal.release) })
-	s.release = func() { open(); synctest.Wait() }
+	s.open = sync.OnceFunc(func() { close(s.journal.release) })
 	s.engine = app.NewEngine(app.Settings{
 		Shards: 2, BatchTicks: 256, FiringCap: 1, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024,
 	}, app.Deps{
@@ -97,12 +99,18 @@ func (s *system) run() {
 	done := make(chan error, 1)
 	go func() { done <- s.engine.Run(ctx) }()
 	s.t.Cleanup(func() {
-		s.release()
+		s.open()
 		cancel()
 		if err := <-done; err != nil {
 			s.t.Error(err)
 		}
 	})
+}
+
+// release lets the journal go on and waits until the synctest bubble is idle.
+func (s *system) release() {
+	s.open()
+	synctest.Wait()
 }
 
 // feed sends ticks of AAPL.
@@ -319,6 +327,123 @@ func TestDeleteCanBeRepeatedAfterAStoreFailure(t *testing.T) {
 	store.broken = false
 	api.expect(http.StatusOK, http.MethodDelete, path, "", "")
 	api.expect(http.StatusNotFound, http.MethodDelete, path, "", "")
+}
+
+// More clients at once than changes may be unfinished. Fake time would hide waits for a
+// lock of the database.
+func TestBurstOfRulesIsStoredAndLive(t *testing.T) {
+	s := newSystem(t)
+	s.run()
+	s.open()
+	statuses := make([]int, 3000)
+	var clients sync.WaitGroup
+	for i := range statuses {
+		clients.Go(func() { statuses[i] = s.do(http.MethodPost, "/rules", "", aboveRule).Code })
+	}
+	clients.Wait()
+	want := len(statuses)
+	if failed := slices.DeleteFunc(statuses, func(status int) bool { return status == http.StatusOK }); len(failed) != 0 {
+		t.Errorf("%d clients failed, the first with %d", len(failed), failed[0])
+	}
+	if stored, live := len(s.stored("")), s.engine.Stats().Slots; stored != want || live != want {
+		t.Errorf("%d rules stored, %d live, want %d", stored, live, want)
+	}
+}
+
+// heldStore keeps Put or Delete, whichever held names, waiting until release is closed.
+type heldStore struct {
+	*rulestore.Store
+	held    string
+	release chan struct{}
+	puts    atomic.Int32
+}
+
+func (s *heldStore) Put(ctx context.Context, rules []*domain.Rule) error {
+	s.puts.Add(1)
+	if s.held == "put" {
+		<-s.release
+	}
+	return s.Store.Put(ctx, rules)
+}
+
+func (s *heldStore) Delete(ctx context.Context, owner, id string) error {
+	if s.held == "delete" {
+		<-s.release
+	}
+	return s.Store.Delete(ctx, owner, id)
+}
+
+func TestChangeIsPendingUntilTheStoreIsDone(t *testing.T) {
+	for _, c := range []struct {
+		name, held string
+		refused    bool // by the engine, so that held is the cleanup
+		deletion   bool
+	}{
+		{"store write", "put", false, false},
+		{"cleanup", "delete", true, false},
+		{"deletion", "delete", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				engine := &fakeEngine{}
+				store := &heldStore{Store: openStore(t), release: make(chan struct{})}
+				h := New(Deps{Rules: engine, Store: store, TSResolution: 1, MaxPending: 1})
+				api := client{t, h}
+				method, path := http.MethodPost, "/rules"
+				if c.deletion {
+					api.expect(http.StatusOK, method, path, "", aboveRule)
+					method, path = http.MethodDelete, "/rules/"+engine.live[0].ID+"?owner=u1"
+				}
+				if c.refused {
+					engine.fail = errors.New("refused")
+				}
+				store.held = c.held
+				api.expect(http.StatusServiceUnavailable, method, path, "", aboveRule)
+
+				puts := store.puts.Load()
+				api.expect(http.StatusServiceUnavailable, http.MethodPost, "/rules", "", aboveRule)
+				if store.puts.Load() != puts {
+					t.Error("a change above the limit reached the store")
+				}
+				drained := make(chan error, 1)
+				go func() { drained <- h.Drain(t.Context()) }()
+				synctest.Wait()
+				if len(drained) != 0 {
+					t.Error("Drain did not wait for the store")
+				}
+				close(store.release)
+				if err := <-drained; err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
+}
+
+func TestHalfClosedConnectionGetsNoFalseConfirmation(t *testing.T) {
+	blocked := make(chan struct{})
+	engine := &fakeEngine{before: func([]*domain.Rule) { <-blocked }}
+	url := serve(t, Deps{Rules: engine, Store: openStore(t), TSResolution: 1})
+	defer close(blocked)
+	conn, err := net.Dial("tcp", strings.TrimPrefix(url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := fmt.Fprintf(conn, "POST /rules HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(aboveRule), aboveRule); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") != "1" {
+		t.Errorf("%s %v, want 503", resp.Status, resp.Header)
+	}
 }
 
 func TestOldKeysAreForgottenButNotPendingOnes(t *testing.T) {
