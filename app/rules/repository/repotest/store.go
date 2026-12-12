@@ -1,27 +1,21 @@
-package sqlite
+package repotest
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
-	"td-alerts/app/platform/sqlite"
 	"td-alerts/app/rules/domain"
 	"td-alerts/app/rules/service"
 )
 
-func TestStoreRoundTripAndUserScope(t *testing.T) {
+func testStoreRoundTripAndUserScope(t *testing.T, open Opener, a Adapter) {
 	ctx := context.Background()
-	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	s := NewStore(db.Write, db.Read)
+	write, read, _ := open(t)
+	s := a.NewStore(write, read)
 
 	base := time.Date(2026, 12, 12, 10, 0, 0, 123456789, time.UTC)
 	mk := func(id, user string, at time.Time) domain.Rule {
