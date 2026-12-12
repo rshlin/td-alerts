@@ -1,5 +1,5 @@
 // Package firelog keeps the latest firings in memory as ready SSE frames. One
-// goroutine appends; any number of cursors read. docs/semantics.md, section
+// caller at a time appends; any number of cursors read. docs/semantics.md, section
 // Delivery, says what a cursor may miss.
 package firelog
 
@@ -88,7 +88,7 @@ type Log struct {
 	violations atomic.Uint64
 	dropped    atomic.Uint64
 
-	// The rest belongs to the goroutine that calls Append.
+	// The rest belongs to the caller of Append, of which there is one at a time.
 	tail        *chunk // nil = the next firing starts a chunk
 	used        int    // bytes of tail
 	frames      int    // frames in tail

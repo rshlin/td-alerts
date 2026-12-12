@@ -60,8 +60,8 @@ type Cursor interface {
 
 // Journal is the ordered log of all firings.
 type Journal interface {
-	// Append has a single caller and may block. It must not retain b: the caller
-	// owns b again on return.
+	// Append has one caller at a time, not always the same goroutine, and may block. It
+	// must not retain b: the caller owns b again on return.
 	Append(b *domain.FiringBatch, emitNS int64)
 	// Open starts a cursor; owner "" means all owners. docs/semantics.md, rules 22
 	// and 23, defines the start position.

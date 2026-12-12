@@ -114,7 +114,8 @@ func (p *BatchPool) Put(b *Batch) {
 }
 
 // wyhash constants. The hash is fixed, not seeded per process, so that
-// equal runs place the symbols on the same shards.
+// SHARD_BY=hash places the symbols equally in every run. With first_seen that also needs
+// the same order of arrival.
 const (
 	hashK0 = 0xa0761d6478bd642f
 	hashK1 = 0xe7037ed1a0b428db

@@ -2,13 +2,14 @@
 
 Measured on 2026-12-12 between 08:12 and 08:28, at commit `23a4d3b`. The engine has been merged
 with later changes since; a comparison at 1M ticks/s and without a limit showed no difference.
+The `ws100` row at 1,000k/s is from 08:59, at `184e1d7`.
 Every run was checked by the oracle: each alert exactly once, none missing, none unexpected.
 
 ## In short
 
 - One WebSocket connection: **about 7M ticks/s**. Eight connections: about 12M.
-- From 10,000 to 1M ticks/s the median alert reaches its client **about 0.1 ms after its tick was due**,
-  and 30 to 60 us after the engine has read the tick.
+- From 10,000 to 1M ticks/s the median alert reaches its client **0.07 to 0.14 ms after its
+  tick was due**, and 30 to 60 us after the engine has read the tick.
 - The limit in alerts is **about 6M per second**.
 - The p99 is mostly that of the machine, which was busy with other work: see
   [What limits it](#what-limits-it).
@@ -61,6 +62,7 @@ Latencies are p50 / p99 / p999.
 | ws100 | 10k/s | 10 | 0.00999M [0.00999-0.01] | 1k | 41 us / 459 us / 2.5 ms | 94 us / 3.8 ms [524 us-5.8 ms] / 6.8 ms | 0 ms | 77 |
 | ws100 | 50k/s | 12 | 0.05M [0.05-0.05] | 3k | 29 us / 131 us / 254 us | 70 us / 221 us [213 us-2.2 ms] / 1.0 ms | 0 ms | 95 |
 | ws100 | 200k/s | 12 | 0.2M [0.2-0.2] | 13k | 41 us / 393 us / 852 us | 82 us / 524 us [459 us-8.9 ms] / 2.2 ms | 0 ms | 120 |
+| ws100 | 1000k/s | 8 | 0.999M [0.999-1] | 63k | 55 us / 2.0 ms / 6.3 ms | 139 us / 3.5 ms [1.0 ms-18.9 ms] / 10.0 ms | 0 ms | 237 |
 | ws100 | unlimited | 12 | 6.79M [6.51-6.96] | 429k | 508 us / 2.0 ms / 6.0 ms | - | 2 ms | 322 |
 | ws100 | 50% | 11 | 3.39M [3.25-3.39] | 214k | 197 us / 7.3 ms / 17.8 ms | 262 us / 75.5 ms [3.0 ms-159.4 ms] / 79.7 ms | 36 ms | 281 |
 | ws100 | 90% | 12 | 6.11M [5.33-6.11] | 383k | 393 us / 4.2 ms / 12.1 ms | 721 us / 18.9 ms [1.8 ms-318.8 ms] / 28.3 ms | 15 ms | 433 |
@@ -117,16 +119,28 @@ delays are as long as the tail of due to receipt. The garbage collector is not t
 
 ## Defaults and why
 
+Medians with [lowest-highest] of runs that took turns with the default, 5 each unless the
+table says otherwise. "Maximum" is ticks/s of `ws100` without a limit.
+
 | Setting | Default | Reason |
 |---|---|---|
-| `SHARDS` | 4 | In `connections`, where shards are the limit, 2 is slower (9.7M ticks/s against 11.9M). 6 and 8 gain less than the noise and have a longer p999 |
-| `SHARD_BY` | `first_seen` | `hash` puts 6 of 12 common tickers on one shard of 4, this puts 3. With 8 symbols on 8 connections blocked time fell from 3.2 s to 1.3 s. No difference with 100 symbols |
-| `INLINE_LIMIT` | 64 | 27% to 32% less CPU time at 100k to 1M ticks/s than 0. 16 and 256 were not better |
-| `BATCH_TICKS` | 256 | 64 lowers the maximum by 8%; 1024 has a longer tail without a limit |
-| `READ_BUFFER` | 512 KiB | 64 KiB lowers the maximum by 6%. 256 KiB lowers the median at the maximum, but due to receipt stays the same |
+| `SHARDS` | 4 | 2 is slower where shards are the limit; 6 and 8 gain less than the noise and have a longer tail: see the table below |
+| `SHARD_BY` | `first_seen` | `hash` puts 6 of 12 common tickers on one shard of 4, this puts 3. 8 symbols on 8 connections, 9 runs: blocked 3.2 s [2.2-4.0] with `hash`, 1.3 s [0.8-2.0] with this. No difference with 100 symbols |
+| `INLINE_LIMIT` | 64 | CPU time against 0, in runs of 4 s: 4.3 s [4.2-5.1] against 6.3 s [5.9-6.4] at 100k ticks/s, 11.3 s [10.7-11.6] against 15.5 s [14.1-16.3] at 1M. 16 and 256 were not better. With `FEED_CONNECTIONS` above 1, compare with `INLINE_LIMIT=0`: the review saw longer tails with 64 in 4 of 5 pairs of runs on 8 connections, not proven beyond the noise |
+| `BATCH_TICKS` | 256 | Maximum 6.97M [6.90-7.07], with 64 only 6.40M [6.01-6.67]. Without a limit 1024 has a p99 from read to receipt of 5.5 ms [1.5-10.0] against 1.1 ms [1.0-2.6] |
+| `READ_BUFFER` | 512 KiB | Maximum 6.97M [6.90-7.07], with 64 KiB 6.57M [3.75-6.77]. 256 KiB lowers the median from read to receipt at the maximum, 344 us [311-557] against 475 us [459-557] in 9 runs, but not from due to receipt at 6M |
 | `FIRING_CAP` | 256 | not varied |
-| `GOGC`, `GOMAXPROCS` | Go's | `GOGC=400` gained nothing in any row and took up to 280 MiB more. 4, 8 and 12 processors differ by less than the noise |
+| `GOGC`, `GOMAXPROCS` | Go's | `GOGC=400` gained nothing beyond the noise in any row tried and took more memory, in `skew` 2264 MiB [2230-2281] against 1984 [1952-1987]. Maximum with 4, 8 and 12 processors, 7 runs: 7.13M [6.73-7.28], 7.08M [6.75-7.15], 6.83M [6.24-7.16] |
 | `GOMEMLIMIT` | set by the binary | a ceiling that follows from `LOG_BYTES` and `HISTORY_BUDGET` |
+
+`SHARDS` in the row `connections` without a limit, 5 runs each, load 13 to 15:
+
+| `SHARDS` | Ticks/s | Read to receipt p50 | p99 | p999 | Blocked |
+|---|---|---|---|---|---|
+| 2 | 9.69M [9.32-9.88] | 2.1 ms [2.0-2.2] | 4.7 ms [4.5-5.8] | 6.0 ms [5.5-8.4] | 4.7 s [4.5-4.9] |
+| 4 | 11.9M [10.1-13.7] | 2.4 ms [2.0-3.1] | 8.4 ms [6.3-14.7] | 12.1 ms [8.1-27.3] | 3.4 s [2.8-4.2] |
+| 6 | 12.4M [11.2-12.9] | 2.9 ms [2.6-4.1] | 15.2 ms [13.1-17.8] | 22.0 ms [18.9-29.4] | 2.9 s [2.8-3.3] |
+| 8 | 13.0M [11.6-14.2] | 2.6 ms [2.1-3.7] | 14.2 ms [10.5-23.1] | 25.2 ms [17.8-35.7] | 2.1 s [1.3-3.0] |
 
 So `bin/td-alerts` without any of these settings is the fast configuration.
 

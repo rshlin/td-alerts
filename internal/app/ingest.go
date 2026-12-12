@@ -33,7 +33,8 @@ func (e *Engine) newConnection(n *notices) *connection {
 // Ingest reads one connection until its end, which gives nil. It waits for Run to
 // load the stored rules. When ctx is done or the engine stops, it returns after
 // handing over what it has read; if rw is an io.Closer, it is closed then, because
-// nothing else ends a blocked Read.
+// nothing else ends a blocked Read. After a small read it may also evaluate the ticks and
+// append the firings to the journal itself: see workQueue.
 func (e *Engine) Ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) error {
 	_, err := e.ingest(ctx, rw, f, new(notices))
 	if errors.Is(err, io.EOF) {

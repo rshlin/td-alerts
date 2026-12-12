@@ -40,7 +40,7 @@ type ShardStats struct {
 	HistoryCapped    int    // symbols that retain fewer ticks because of HistoryBudget
 }
 
-// Shard evaluates the rules of its symbols. It belongs to one goroutine, so it
+// Shard evaluates the rules of its symbols. It has one user at a time, so it
 // has no locks, and it never reads a clock.
 type Shard struct {
 	cfg   ShardConfig
@@ -409,7 +409,7 @@ func (s *Shard) Flush() {
 	}
 }
 
-// Stats must be called by the goroutine that owns the shard.
+// Stats must be called by the current user of the shard.
 func (s *Shard) Stats() ShardStats {
 	stats := s.stats
 	stats.HistoryCapped = s.historyBudget.capped

@@ -173,7 +173,7 @@ Other settings that matter on the day; all are in `internal/app/settings.go`:
 | `HTTP_ADDR` | `127.0.0.1:8080` | others must reach the API |
 | `SHARDS` | 4 | [bench.md](bench.md) says so |
 | `SHARD_BY` | `first_seen` | `hash` brings back the old placement of symbols, in case of doubt |
-| `INLINE_LIMIT` | 64 | 0 sends all work to the shards' goroutines, in case of doubt |
+| `INLINE_LIMIT` | 64 | 0 sends all work to the shards' goroutines, in case of doubt. With `FEED_CONNECTIONS` above 1, compare with 0: the tail may be shorter |
 | `DECODER` | `scan` | `stdjson` is about 40 times slower, but easy to change |
 | `LOG_BYTES` | 4 GiB | you want to show eviction: 67108864 |
 | `WRITE_DEADLINE` | 5s | a stuck client must go sooner |
