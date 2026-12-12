@@ -25,9 +25,9 @@ const (
 )
 
 // ErrStopped is returned by calls that the engine's shutdown has overtaken.
-var ErrStopped = errors.New("the engine has stopped")
+var ErrStopped = fmt.Errorf("%w: the engine has stopped", ports.ErrUnavailable)
 
-var errRefused = errors.New("refused by a shard")
+var errBusy = fmt.Errorf("%w: too many rule changes are waiting for the shards", ports.ErrUnavailable)
 
 type Deps struct {
 	Journal    ports.Journal
@@ -48,10 +48,12 @@ type Engine struct {
 	stopped context.Context
 	stop    context.CancelFunc
 	callers sync.WaitGroup // those who send to the shards; see enter
+	pending chan struct{}  // holds one element per unfinished CreateRules or DeleteRule
 
 	mu         sync.Mutex
 	stopping   bool // no more callers
 	rules      map[string]ruleKey
+	generation uint64        // of the latest add
 	dispatched chan struct{} // closed when the latest command is in all its shards
 
 	_            [cacheLine]byte
@@ -65,7 +67,10 @@ type Engine struct {
 }
 
 // ruleKey is what the engine knows of a live rule.
-type ruleKey struct{ owner, symbol string }
+type ruleKey struct {
+	owner, symbol string
+	generation    uint64
+}
 
 func NewEngine(s Settings, d Deps) *Engine {
 	e := &Engine{
@@ -77,6 +82,7 @@ func NewEngine(s Settings, d Deps) *Engine {
 		// the sequencer only when it takes an empty batch from free.
 		firings:    make(chan *domain.FiringBatch, s.Shards*firingBatches),
 		ready:      make(chan struct{}),
+		pending:    make(chan struct{}, s.MaxPending),
 		rules:      map[string]ruleKey{},
 		dispatched: make(chan struct{}),
 	}
@@ -121,7 +127,10 @@ func (e *Engine) Run(ctx context.Context) error {
 func (e *Engine) load(ctx context.Context) error {
 	rules, err := e.store.List(ctx, "")
 	if err == nil {
-		_, err = e.create(ctx, rules)
+		var finish func() ([]domain.RuleAck, error)
+		if finish, err = e.create(rules); err == nil {
+			_, err = await(ctx, finish)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("load the stored rules: %w", err)
@@ -155,17 +164,71 @@ func (e *Engine) enterLocked() error {
 	return nil
 }
 
+// admit waits until changes are possible and counts the caller's change as pending until
+// release is called.
+func (e *Engine) admit(ctx context.Context) error {
+	select {
+	case e.pending <- struct{}{}:
+	default:
+		return errBusy
+	}
+	if err := e.waitReady(ctx); err != nil {
+		e.release()
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) release() { <-e.pending }
+
+// await returns the result of finish, which goes on in the background if ctx ends first.
+func await(ctx context.Context, finish func() ([]domain.RuleAck, error)) ([]domain.RuleAck, error) {
+	done := make(chan struct{})
+	var result []domain.RuleAck
+	var failure error
+	go func() {
+		defer close(done)
+		result, failure = finish()
+	}()
+	select {
+	case <-done:
+		return result, failure
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Ready waits until the stored rules are loaded. It returns an error that wraps
+// ports.ErrUnavailable if a change would be refused now.
+func (e *Engine) Ready(ctx context.Context) error {
+	if err := e.admit(ctx); err != nil {
+		return err
+	}
+	e.release()
+	return nil
+}
+
 // CreateRules adds rules or replaces those with the same ID, and returns one ack per
 // rule, in any order. Either all rules are accepted or none. If ctx ends while the
 // shards are busy, the rules take effect later.
 func (e *Engine) CreateRules(ctx context.Context, rules []*domain.Rule) ([]domain.RuleAck, error) {
-	if err := e.waitReady(ctx); err != nil {
+	if err := e.admit(ctx); err != nil {
 		return nil, err
 	}
-	return e.create(ctx, rules)
+	finish, err := e.create(rules)
+	if err != nil {
+		e.release()
+		return nil, err
+	}
+	return await(ctx, func() ([]domain.RuleAck, error) {
+		defer e.release()
+		return finish()
+	})
 }
 
-func (e *Engine) create(ctx context.Context, rules []*domain.Rule) ([]domain.RuleAck, error) {
+// create sends rules to the shards. finish waits for the acks and undoes the add if a
+// shard has refused it; it must be called.
+func (e *Engine) create(rules []*domain.Rule) (finish func() ([]domain.RuleAck, error), err error) {
 	// These checks, with the one on the symbol below, cover the known reasons for a
 	// shard to refuse an add. Undoing one is worse: it also removes updated rules.
 	ids := make(map[string]bool, len(rules))
@@ -198,33 +261,40 @@ func (e *Engine) create(ctx context.Context, rules []*domain.Rule) ([]domain.Rul
 		}
 	}
 	replies, err := e.dispatchLocked(cmds)
+	e.generation++
+	generation := e.generation
 	if err == nil {
 		for _, r := range rules {
-			e.rules[r.ID] = ruleKey{r.Owner, r.Symbol}
+			e.rules[r.ID] = ruleKey{r.Owner, r.Symbol, generation}
 		}
 	}
 	e.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	acks, err := e.wait(ctx, replies)
-	if errors.Is(err, errRefused) {
-		return nil, errors.Join(err, e.undo(ctx, rules))
-	}
-	return acks, err
+	return func() ([]domain.RuleAck, error) {
+		acks, err := replies.wait()
+		if err != nil {
+			return nil, errors.Join(err, e.undo(rules, generation))
+		}
+		return acks, nil
+	}, nil
 }
 
-// undo removes rules, which some shards have applied and others not.
-func (e *Engine) undo(ctx context.Context, rules []*domain.Rule) error {
+// undo removes the rules of one add, which some shards have applied and others not. It
+// leaves out those that have been replaced since.
+func (e *Engine) undo(rules []*domain.Rule, generation uint64) error {
 	symbols := make(map[string]string, len(rules))
-	for _, r := range rules {
-		symbols[r.ID] = r.Symbol
-	}
 	e.mu.Lock()
+	for _, r := range rules {
+		if e.rules[r.ID].generation == generation {
+			symbols[r.ID] = r.Symbol
+		}
+	}
 	replies, err := e.deleteLocked(symbols)
 	e.mu.Unlock()
 	if err == nil {
-		_, err = e.wait(ctx, replies)
+		_, err = replies.wait()
 	}
 	return err
 }
@@ -251,23 +321,28 @@ func (e *Engine) deleteLocked(symbols map[string]string) (replies, error) {
 
 // DeleteRule returns the ack, which names the last tick the rule could fire on, or
 // ports.ErrRuleNotFound if owner has no rule with the ID. If ctx ends while the shards
-// are busy, the deletion takes effect later.
+// are busy, the deletion takes effect later, but the rule is already unknown here.
 func (e *Engine) DeleteRule(ctx context.Context, owner, id string) (domain.RuleAck, error) {
-	if err := e.waitReady(ctx); err != nil {
+	if err := e.admit(ctx); err != nil {
 		return domain.RuleAck{}, err
 	}
 	e.mu.Lock()
 	live, ok := e.rules[id]
 	if !ok || live.owner != owner {
 		e.mu.Unlock()
+		e.release()
 		return domain.RuleAck{}, ports.ErrRuleNotFound
 	}
 	replies, err := e.deleteLocked(map[string]string{id: live.symbol})
 	e.mu.Unlock()
 	if err != nil {
+		e.release()
 		return domain.RuleAck{}, err
 	}
-	acks, err := e.wait(ctx, replies)
+	acks, err := await(ctx, func() ([]domain.RuleAck, error) {
+		defer e.release()
+		return replies.wait()
+	})
 	if err != nil {
 		return domain.RuleAck{}, err
 	}
@@ -313,20 +388,15 @@ func (e *Engine) dispatchLocked(cmds []*domain.Command) (replies, error) {
 	return replies{acks, n}, nil
 }
 
-func (e *Engine) wait(ctx context.Context, r replies) ([]domain.RuleAck, error) {
+// wait always ends when the shards move on: Run lets them finish every command.
+func (r replies) wait() ([]domain.RuleAck, error) {
 	acks := make([]domain.Ack, 0, r.n)
-	for len(acks) < r.n {
-		select {
-		case ack := <-r.acks:
-			if ack.Err != nil {
-				return nil, fmt.Errorf("%w: shard %d: %w", errRefused, ack.Shard, ack.Err)
-			}
-			acks = append(acks, ack)
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-e.stopped.Done():
-			return nil, ErrStopped
+	for range r.n {
+		ack := <-r.acks
+		if ack.Err != nil {
+			return nil, fmt.Errorf("shard %d: %w", ack.Shard, ack.Err)
 		}
+		acks = append(acks, ack)
 	}
 	return merge(acks), nil
 }

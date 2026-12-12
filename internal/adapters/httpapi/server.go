@@ -17,17 +17,27 @@ import (
 const (
 	defaultAddr       = "127.0.0.1:8080"
 	defaultMaxOwners  = 1_000_000
+	defaultAckTimeout = 5 * time.Second
+	defaultMaxPending = 1024
+	maxKeys           = 100_000  // finished requests whose Idempotency-Key is remembered
+	maxKeyedBytes     = 64 << 20 // of their replies
 	readHeaderTimeout = 10 * time.Second
 	// tcpWriteBuffer holds several stream writes, so that one slow read of a
 	// client does not stall its stream.
 	tcpWriteBuffer = 4 << 20
 )
 
-// Rules is the part of the engine that changes live rules.
+// Rules is the part of the engine that changes live rules. An error that wraps
+// ports.ErrUnavailable means that nothing has changed and a retry may succeed.
 type Rules interface {
-	// CreateRules returns one ack per rule, in any order.
+	// Ready returns when the engine has loaded the stored rules, or an error if it
+	// would refuse a change now.
+	Ready(ctx context.Context) error
+	// CreateRules returns one ack per rule, in any order. After an error, unless it is
+	// that of ctx, none of the rules is live.
 	CreateRules(ctx context.Context, rules []*domain.Rule) ([]domain.RuleAck, error)
-	// DeleteRule returns an ack that names the last tick the rule could fire on.
+	// DeleteRule returns an ack that names the last tick the rule could fire on, or
+	// ports.ErrRuleNotFound.
 	DeleteRule(ctx context.Context, owner, id string) (domain.RuleAck, error)
 }
 
@@ -45,26 +55,65 @@ type Deps struct {
 	// stream then ends when it has delivered everything. nil = never.
 	Complete context.Context
 	// MaxOwners limits the distinct owner names streams may ask for: the journal
-	// keeps every name for good. 0 = 1,000,000.
+	// keeps every name for good. Owners with rules are never refused. 0 = 1,000,000.
 	MaxOwners int
+	// AckTimeout is how long a client waits for a rule change before it gets 503. The
+	// change goes on. 0 = 5 s.
+	AckTimeout time.Duration
+	// MaxPending limits the unfinished rule changes, from before their store write until
+	// their cleanup. It must not be above the limit of Rules, which would otherwise
+	// refuse rules that are already stored. 0 = 1024.
+	MaxPending int
+}
+
+// Handler serves all routes.
+type Handler struct {
+	http.Handler
+	api *api
+}
+
+// Drain waits for the rule changes that go on without their clients. Afterwards no new one
+// is accepted, and the store is not used by any.
+func (h *Handler) Drain(ctx context.Context) error {
+	for range cap(h.api.pending) {
+		select {
+		case h.api.pending <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 type api struct {
 	Deps
+	keys    *keyedChanges
+	pending chan struct{} // holds one element per unfinished change, see Deps.MaxPending
 
-	mu     sync.Mutex
-	owners map[string]struct{} // names streams have asked for
+	mu       sync.Mutex
+	owners   map[string]struct{}  // names streams have asked for
+	creating map[ruleKey]struct{} // from before they are stored until they are live or removed
+	deleting map[ruleKey]*change
 }
 
 // New returns the handler of all routes.
-func New(d Deps) http.Handler {
+func New(d Deps) *Handler {
 	if d.MaxOwners <= 0 {
 		d.MaxOwners = defaultMaxOwners
 	}
 	if d.Complete == nil {
 		d.Complete = context.Background()
 	}
-	a := &api{Deps: d, owners: map[string]struct{}{}}
+	if d.AckTimeout <= 0 {
+		d.AckTimeout = defaultAckTimeout
+	}
+	if d.MaxPending <= 0 {
+		d.MaxPending = defaultMaxPending
+	}
+	a := &api{
+		Deps: d, keys: newKeyedChanges(maxKeys, maxKeyedBytes), pending: make(chan struct{}, d.MaxPending),
+		owners: map[string]struct{}{}, creating: map[ruleKey]struct{}{}, deleting: map[ruleKey]*change{},
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /rules", a.createRules)
 	mux.HandleFunc("GET /rules", a.listRules)
@@ -77,7 +126,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
-	return mux
+	return &Handler{mux, a}
 }
 
 // NewServer returns a server for h; addr "" means 127.0.0.1:8080. It has no
@@ -99,17 +148,28 @@ func NewServer(addr string, h http.Handler) *http.Server {
 	}
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	body, err := json.Marshal(v)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(append(body, '\n'))
+// reply is a complete JSON answer, which can be sent more than once.
+type reply struct {
+	status int
+	body   []byte
 }
 
-func writeError(w http.ResponseWriter, status int, err error) {
-	writeJSON(w, status, map[string]string{"error": err.Error()})
+func newReply(status int, v any) reply {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return newReply(http.StatusInternalServerError, errorJSON(err))
+	}
+	return reply{status, append(body, '\n')}
 }
+
+func (r reply) send(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(r.status)
+	_, _ = w.Write(r.body)
+}
+
+func errorJSON(err error) map[string]string { return map[string]string{"error": err.Error()} }
+
+func writeJSON(w http.ResponseWriter, status int, v any) { newReply(status, v).send(w) }
+
+func writeError(w http.ResponseWriter, status int, err error) { writeJSON(w, status, errorJSON(err)) }

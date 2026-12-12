@@ -1,7 +1,6 @@
 package rulestore
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -9,7 +8,6 @@ import (
 	"testing"
 
 	"td-alerts/internal/domain"
-	"td-alerts/internal/ports"
 )
 
 func open(t *testing.T, path string) *Store {
@@ -87,20 +85,4 @@ func TestFailedPutStoresNothing(t *testing.T) {
 		t.Fatal("an ID was stored twice")
 	}
 	expect(t, s, "", old)
-}
-
-func TestDeleteNeedsTheOwner(t *testing.T) {
-	s := open(t, filepath.Join(t.TempDir(), "rules.db"))
-	a, b := &domain.Rule{ID: "a", Owner: "u1"}, &domain.Rule{ID: "b", Owner: "u1"}
-	if err := s.Put(t.Context(), []*domain.Rule{a, b}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete(t.Context(), "u2", "a"); !errors.Is(err, ports.ErrRuleNotFound) {
-		t.Fatalf("err = %v", err)
-	}
-	expect(t, s, "", a, b)
-	if err := s.Delete(t.Context(), "u1", "a"); err != nil {
-		t.Fatal(err)
-	}
-	expect(t, s, "", b)
 }

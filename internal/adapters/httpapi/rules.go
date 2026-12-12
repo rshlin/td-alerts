@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"td-alerts/internal/domain"
-	"td-alerts/internal/ports"
 )
 
 const (
@@ -78,7 +78,8 @@ func encodeAck(ack *domain.RuleAck) ackJSON {
 }
 
 func (a *api) createRules(w http.ResponseWriter, r *http.Request) {
-	rules, err := decodeRules(http.MaxBytesReader(w, r.Body, maxRulesBody), a.TSResolution)
+	hash := sha256.New()
+	rules, err := decodeRules(io.TeeReader(http.MaxBytesReader(w, r.Body, maxRulesBody), hash), a.TSResolution)
 	if err != nil {
 		status := http.StatusBadRequest
 		if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
@@ -87,35 +88,28 @@ func (a *api) createRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err)
 		return
 	}
-	// A client that leaves must not stop the change halfway between the store and
-	// the engine.
 	ctx := context.WithoutCancel(r.Context())
-	if err := a.Store.Put(ctx, rules); err != nil {
-		writeError(w, http.StatusInternalServerError, err)
+	create := func() (reply, bool) {
+		defer a.release()
+		return a.create(ctx, rules)
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		a.serve(w, r, digest{}, func() *change { return nil }, func() (*change, bool) {
+			c := newChange()
+			go func() {
+				out, _ := create()
+				c.finish(out)
+			}()
+			return c, true
+		})
 		return
 	}
-	acks, err := a.Rules.CreateRules(ctx, rules)
-	if err != nil {
-		for _, rule := range rules {
-			err = errors.Join(err, a.Store.Delete(ctx, rule.Owner, rule.ID))
-		}
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	byID := make(map[string]*domain.RuleAck, len(acks))
-	for i := range acks {
-		byID[acks[i].RuleID] = &acks[i]
-	}
-	reply := make([]ackJSON, len(rules))
-	for i, rule := range rules {
-		ack := byID[rule.ID]
-		if ack == nil {
-			writeError(w, http.StatusInternalServerError, fmt.Errorf("rule %d: no ack for %s", i, rule.ID))
-			return
-		}
-		reply[i] = encodeAck(ack)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": reply})
+	// A batch belongs to the owner of its first rule. A header cannot contain the NUL,
+	// so different pairs of key and owner stay different.
+	id, sum := sha256.Sum256([]byte(key+"\x00"+rules[0].Owner)), digest(hash.Sum(nil))
+	a.serve(w, r, sum, func() *change { return a.keys.get(id) },
+		func() (*change, bool) { return a.keys.do(id, sum, create) })
 }
 
 func (a *api) listRules(w http.ResponseWriter, r *http.Request) {
@@ -132,32 +126,20 @@ func (a *api) listRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) deleteRule(w http.ResponseWriter, r *http.Request) {
-	ctx := context.WithoutCancel(r.Context()) // as in createRules
-	owner, id := r.URL.Query().Get("owner"), r.PathValue("id")
-	err := a.Store.Delete(ctx, owner, id)
-	if errors.Is(err, ports.ErrRuleNotFound) {
-		writeError(w, http.StatusNotFound, err)
-		return
-	}
-	var ack domain.RuleAck
-	if err == nil {
-		ack, err = a.Rules.DeleteRule(ctx, owner, id)
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": []ackJSON{encodeAck(&ack)}})
+	key := ruleKey{r.URL.Query().Get("owner"), r.PathValue("id")}
+	a.serve(w, r, digest{}, func() *change { return a.deletion(key) },
+		func() (*change, bool) { return a.startDelete(context.WithoutCancel(r.Context()), key) })
 }
 
 // decodeRules reads one rule or an array of rules. Errors name the index of the
 // rule and the field.
 func decodeRules(body io.Reader, tsResolution int64) ([]*domain.Rule, error) {
 	in := bufio.NewReader(body)
-	isArray, err := startsArray(in)
+	first, err := peekValue(in)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("no rules: %w", err)
 	}
+	isArray := first == '['
 	dec := json.NewDecoder(in)
 	dec.DisallowUnknownFields()
 	if isArray {
@@ -188,8 +170,12 @@ func decodeRules(body io.Reader, tsResolution int64) ([]*domain.Rule, error) {
 			return nil, fmt.Errorf("end of the array: %w", err)
 		}
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	// dec.Token would take quadratic time for a long run of white space.
+	switch _, err := peekValue(bufio.NewReader(io.MultiReader(dec.Buffered(), in))); {
+	case err == nil:
 		return nil, errors.New("unexpected data after the rules")
+	case !errors.Is(err, io.EOF):
+		return nil, err
 	}
 	if len(rules) == 0 {
 		return nil, errors.New("no rules")
@@ -197,15 +183,15 @@ func decodeRules(body io.Reader, tsResolution int64) ([]*domain.Rule, error) {
 	return rules, nil
 }
 
-// startsArray skips white space and looks at the first byte of the JSON value.
-func startsArray(in *bufio.Reader) (bool, error) {
+// peekValue skips white space and returns the first byte of the JSON value after it.
+func peekValue(in *bufio.Reader) (byte, error) {
 	for {
 		c, err := in.ReadByte()
 		if err != nil {
-			return false, fmt.Errorf("no rules: %w", err)
+			return 0, err
 		}
-		if !strings.ContainsRune(" \t\r\n", rune(c)) {
-			return c == '[', in.UnreadByte()
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+			return c, in.UnreadByte()
 		}
 	}
 }
@@ -238,8 +224,18 @@ func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
 	if r.Rearm != domain.Cooldown && cooldown != 0 {
 		return nil, fmt.Errorf("cooldown_ms: not used by rearm %q", j.Rearm)
 	}
-	return r, r.Validate(tsResolution)
+	if err := r.Validate(tsResolution); err != nil {
+		field, problem, _ := strings.Cut(err.Error(), ": ")
+		if name, ok := jsonFields[field]; ok {
+			field = name
+		}
+		return nil, fmt.Errorf("%s: %s", field, problem)
+	}
+	return r, nil
 }
+
+// jsonFields has the fields that domain.Rule.Validate calls by another name.
+var jsonFields = map[string]string{"cooldown": "cooldown_ms", "n": "series.n", "window": "series.window_ms"}
 
 func (j *seriesJSON) decode() (s domain.SeriesSpec, err error) {
 	kind, err := parseName("series.kind", kindNames, j.Kind)

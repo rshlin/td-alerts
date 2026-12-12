@@ -24,7 +24,7 @@ import (
 )
 
 // drainTimeout bounds how long open streams may take to deliver the rest of the
-// journal at shutdown.
+// journal at shutdown, and rule changes to finish their store writes.
 const drainTimeout = 5 * time.Second
 
 // Service must be run to release what New has opened.
@@ -32,6 +32,7 @@ type Service struct {
 	Engine *app.Engine
 
 	feed     bool
+	api      *httpapi.Handler
 	store    *rulestore.Store
 	listener net.Listener
 	server   *http.Server
@@ -55,16 +56,20 @@ func New(s app.Settings) (*Service, error) {
 	complete, finish := context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Page)
-	mux.Handle("/", httpapi.New(httpapi.Deps{
+	api := httpapi.New(httpapi.Deps{
 		Rules: engine, Store: store, Journal: journal,
 		Stats:         func() any { return engine.Stats() },
 		RecordLatency: engine.RecordLatency,
 		TSResolution:  int64(s.TSResolution),
 		Complete:      complete,
-	}))
+		AckTimeout:    s.AckTimeout,
+		MaxPending:    s.MaxPending,
+	})
+	mux.Handle("/", api)
 	return &Service{
 		Engine:   engine,
 		feed:     s.Feed != "none",
+		api:      api,
 		store:    store,
 		listener: listener,
 		server:   httpapi.NewServer(s.HTTPAddr, mux),
@@ -100,6 +105,9 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.server.Shutdown(closing) != nil {
 		slog.Warn("connections cut off at shutdown", "after", drainTimeout)
 		_ = s.server.Close()
+	}
+	if s.api.Drain(closing) != nil {
+		slog.Warn("rule changes cut off at shutdown", "after", drainTimeout)
 	}
 	if serveErr := <-serving; !errors.Is(serveErr, http.ErrServerClosed) {
 		err = errors.Join(err, serveErr)
