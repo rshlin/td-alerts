@@ -1,6 +1,7 @@
 // Package worker runs the live daily rules: it checks each symbol's rules when a new closed daily
 // candle can have come, that is when the symbol's cached daily data expires, and at once when a rule
-// is created.
+// is created. With several instances it checks only the symbols this instance owns, and a symbol it
+// gains at once.
 package worker
 
 import (
@@ -8,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
+	clusterdomain "td-alerts/app/cluster/domain"
+	cluster "td-alerts/app/cluster/service"
 	"td-alerts/app/daily/service"
 )
 
@@ -47,6 +51,21 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+// Ownership tells which symbols this instance checks; app/cluster implements it.
+type Ownership interface {
+	// Owns reports whether this instance holds symbol.
+	Owns(symbol string) bool
+	// Changes delivers the symbols this instance gains and loses.
+	Changes() <-chan cluster.Change
+}
+
+// Option configures the worker.
+type Option func(*Worker)
+
+// WithOwnership makes the worker check only the symbols o owns and check a gained symbol at once.
+// Without it the worker owns every symbol (a single instance).
+func WithOwnership(o Ownership) Option { return func(w *Worker) { w.own = o } }
+
 // Worker schedules the live daily checks.
 type Worker struct {
 	checker Checker
@@ -54,11 +73,25 @@ type Worker struct {
 	now     func() time.Time
 	log     *slog.Logger
 	wake    chan struct{}
+	own     Ownership
 }
 
 // New returns the worker; now is the clock the due times are read against.
-func New(checker Checker, cfg Config, now func() time.Time, log *slog.Logger) *Worker {
-	return &Worker{checker: checker, cfg: cfg, now: now, log: log, wake: make(chan struct{}, 1)}
+func New(checker Checker, cfg Config, now func() time.Time, log *slog.Logger, opts ...Option) *Worker {
+	w := &Worker{checker: checker, cfg: cfg, now: now, log: log, wake: make(chan struct{}, 1)}
+	for _, o := range opts {
+		o(w)
+	}
+	return w
+}
+
+// owned keeps the rules of the symbols this instance owns.
+func (w *Worker) owned(rules map[string][]service.LiveRule) map[string][]service.LiveRule {
+	if w.own == nil || rules == nil {
+		return rules
+	}
+	maps.DeleteFunc(rules, func(sym string, _ []service.LiveRule) bool { return !w.own.Owns(sym) })
+	return rules
 }
 
 // Wake makes the worker reload the daily rules: a symbol with a rule it has not checked yet is
@@ -78,11 +111,17 @@ type result struct {
 
 // Run checks symbols as they come due until ctx is done; then it waits for the checks in flight.
 func (w *Worker) Run(ctx context.Context) error {
+	var changes <-chan cluster.Change // nil without ownership: never ready
+	if w.own != nil {
+		changes = w.own.Changes()
+	}
 	s := newSchedule()
 	results := make(chan result)
 	running := 0
 	reload, loaded := true, false
-	var reloadAt time.Time // when a failed reload is retried
+	var gained []string       // symbols gained since the last reload: checked at once
+	var lost []cluster.Change // changes whose lost symbols still have a check in flight
+	var reloadAt time.Time    // when a failed reload is retried
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
@@ -93,15 +132,21 @@ func (w *Worker) Run(ctx context.Context) error {
 			if err != nil && ctx.Err() == nil {
 				w.log.ErrorContext(ctx, "daily rules", "err", err)
 			}
+			rules = w.owned(rules)
 			if rules == nil && err != nil {
 				reloadAt = now.Add(w.cfg.RetryAfter)
 			} else {
 				// The first load is the backlog of every symbol; later ones bring new rules, which go first.
 				s.update(rules, loaded)
 				loaded = true
+				for _, sym := range gained {
+					s.touch(sym)
+				}
+				gained = nil
 			}
 			s.promote(now)
 		}
+		lost = s.settle(lost)
 		for running < w.cfg.Concurrency {
 			symbol, rules, ok := s.pop()
 			if !ok {
@@ -129,12 +174,31 @@ func (w *Worker) Run(ctx context.Context) error {
 			for ; running > 0; running-- {
 				<-results
 			}
+			for _, c := range lost {
+				c.Done()
+			}
 			return nil
 		case <-w.wake:
 			reload = true
+		case ch, ok := <-changes:
+			if !ok { // the cluster service has left
+				changes = nil
+				continue
+			}
+			// The reload drops a lost symbol and adds a gained one, which is then checked at once.
+			// A lost symbol's lease is released (Done) once its check in flight has committed.
+			reload = true
+			gained = append(gained, ch.Gained...)
+			lost = append(lost, ch)
 		case r := <-results:
 			running--
-			if r.err != nil && ctx.Err() == nil {
+			var fenced clusterdomain.ErrFenced
+			switch {
+			case errors.As(r.err, &fenced):
+				// Another instance holds the symbol now: nothing was written; reload to drop it.
+				w.log.InfoContext(ctx, "daily check fenced; symbol moved", "symbol", r.symbol)
+				reload = true
+			case r.err != nil && ctx.Err() == nil:
 				w.log.WarnContext(ctx, "daily check failed; retrying later", "symbol", r.symbol, "err", r.err, "retry_after", w.cfg.RetryAfter)
 			}
 			now := w.now()
@@ -225,6 +289,32 @@ func (s *schedule) enqueue(sym string, e *entry, urgent bool) {
 		s.urgent = append(s.urgent, it)
 	} else {
 		s.ready = append(s.ready, it)
+	}
+}
+
+// settle reports done every change none of whose lost symbols has a check in flight, and returns the
+// others.
+func (s *schedule) settle(changes []cluster.Change) []cluster.Change {
+	var keep []cluster.Change
+	for _, c := range changes {
+		if slices.ContainsFunc(c.Lost, func(sym string) bool { e, ok := s.entries[sym]; return ok && e.running }) {
+			keep = append(keep, c)
+			continue
+		}
+		c.Done()
+	}
+	return keep
+}
+
+// touch checks sym at once: queued ahead of the due symbols, or again right after its running check.
+func (s *schedule) touch(sym string) {
+	e, ok := s.entries[sym]
+	switch {
+	case !ok, e.queued:
+	case e.running:
+		e.again = true
+	default:
+		s.enqueue(sym, e, true)
 	}
 }
 
