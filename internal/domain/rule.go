@@ -9,7 +9,6 @@ import (
 // Mode says which side changes fire a rule.
 type Mode uint8
 
-// Modes.
 const (
 	CrossAny Mode = iota
 	CrossUp
@@ -21,7 +20,6 @@ const (
 // Rearm says when a rule may fire again.
 type Rearm uint8
 
-// Rearm policies.
 const (
 	Once Rearm = iota
 	Every
@@ -41,9 +39,10 @@ type Rule struct {
 	Cooldown  int64 // ns of event time, for Rearm == Cooldown
 }
 
-// Validate reports why r could never be evaluated as written. The error starts
-// with the name of the offending field. tsResolution is the step of the feed's
-// timestamps in ns: a shorter window or cooldown cannot be observed.
+// Validate checks the owner, the symbol and the numeric fields. It does not check
+// that Mode, Rearm, Series.Kind and Series.Base are declared constants. The error
+// starts with the name of the offending field. tsResolution is the step of the
+// feed's timestamps in ns: a shorter window or cooldown cannot be observed.
 func (r *Rule) Validate(tsResolution int64) error {
 	shortest := max(tsResolution, 1)
 	switch {
