@@ -63,9 +63,10 @@ type Journal interface {
 	// Open starts a cursor; owner "" means all owners. docs/semantics.md, rules 22
 	// and 23, defines the start position.
 	Open(owner string, lastEventID uint64, hasLast bool) Cursor
-	// OpenLossy starts a cursor over all owners at the current head. It never holds
-	// the log: when it falls behind it skips to the newest firings without a resync.
-	OpenLossy() (Cursor, error)
+	// OpenLossy starts a cursor at the current head; owner "" means all owners. It
+	// never holds the log and never moves the owner's cursor. One Next returns at most
+	// the 20 newest firings and skips the older ones without a resync.
+	OpenLossy(owner string) (Cursor, error)
 	// Owner interns name. Only the first call for a name registers the owner's
 	// cursor, at the current head.
 	Owner(name string) uint32

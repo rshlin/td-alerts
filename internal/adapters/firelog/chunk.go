@@ -105,6 +105,23 @@ func (x *index) after(seq uint64) []uint64 {
 	return seqs[sort.Search(len(seqs), func(i int) bool { return seqs[i] > seq }):]
 }
 
+// beforeNewest returns a position with at most n seqs between it and head. It
+// holds the mutex of the deque, so that no chunk is recycled meanwhile.
+func (x *index) beforeNewest(n int, head uint64) uint64 {
+	x.chunks.mu.Lock()
+	defer x.chunks.mu.Unlock()
+	for i := x.chunks.n - 1; i >= 0; i-- {
+		c := x.chunks.at(i)
+		seqs := c.seqs[:c.n.Load()]
+		seqs = seqs[:sort.Search(len(seqs), func(i int) bool { return seqs[i] > head })]
+		if n < len(seqs) {
+			return seqs[len(seqs)-n-1]
+		}
+		n -= len(seqs)
+	}
+	return 0
+}
+
 // deque is a ring of pointers. Append is the only one to change it; it
 // allocates only to hold more elements than ever before.
 type deque[T any] struct {
