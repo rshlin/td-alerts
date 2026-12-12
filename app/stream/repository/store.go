@@ -19,8 +19,10 @@ type Store struct {
 // NewStore returns a store that writes through db, the single-connection writer.
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
-// Commit writes step in one transaction. It is not cancelled with ctx: memory is
-// already ahead of the disk, and a half-done step must not depend on a client.
+// Commit writes step in one transaction, in the order the Step documents, and
+// trims the stored bars of every series that closed a bar. It is not cancelled
+// with ctx: memory is already ahead of the disk, and a half-done step must not
+// depend on a client.
 func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 	ctx = context.WithoutCancel(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -60,6 +62,9 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 			return fmt.Errorf("commit step: bar %s %s: %w", c.Symbol, c.Interval, err)
 		}
 	}
+	if err := trim(ctx, tx, step.Bars); err != nil {
+		return fmt.Errorf("commit step: %w", err)
+	}
 	for _, sym := range step.Forget {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM symbol_state WHERE symbol = ?`, sym); err != nil {
 			return fmt.Errorf("commit step: forget %s: %w", sym, err)
@@ -67,6 +72,30 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit step: %w", err)
+	}
+	return nil
+}
+
+// trim bounds the stored closed bars of every series that closed a bar in the
+// step (it appears twice or more) to domain.MaxRetention, plus the open candle.
+// Memory keeps fewer for most rules; a restart replays at most MaxRetention.
+func trim(ctx context.Context, tx *sql.Tx, bars []domain.Candle) error {
+	type series struct{ symbol, interval string }
+	seen := map[series]int{}
+	for _, c := range bars {
+		k := series{c.Symbol, c.Interval}
+		seen[k]++
+		if seen[k] != 2 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM bars WHERE symbol = ?1 AND interval = ?2 AND start < (
+				SELECT start FROM bars WHERE symbol = ?1 AND interval = ?2
+				ORDER BY start DESC LIMIT 1 OFFSET ?3)`,
+			k.symbol, k.interval, domain.MaxRetention,
+		); err != nil {
+			return fmt.Errorf("trim bars %s %s: %w", k.symbol, k.interval, err)
+		}
 	}
 	return nil
 }

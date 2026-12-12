@@ -14,6 +14,7 @@ import (
 
 	"td-alerts/app/platform/sqlite"
 	"td-alerts/app/server"
+	streamservice "td-alerts/app/stream/service"
 )
 
 // rulesAPI serves only the rules controller, wired as in production, over a real database and router.
@@ -25,6 +26,10 @@ func rulesAPI(t *testing.T) string {
 		t.Fatal(err)
 	}
 	w := &wiring{db: db}
+	w.cfg.Stream.Config = streamservice.DefaultConfig()
+	if err := wireStream(w); err != nil {
+		t.Fatal(err)
+	}
 	if err := wireRules(w); err != nil {
 		t.Fatal(err)
 	}

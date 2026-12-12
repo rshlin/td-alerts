@@ -2,11 +2,14 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	alerts "td-alerts/app/alerts/domain"
+	"td-alerts/app/condition"
 	"td-alerts/app/indicator"
 	"td-alerts/app/platform/sqlite"
 	rules "td-alerts/app/rules/domain"
@@ -103,5 +106,112 @@ func TestCommitForgetSurvivesRestart(t *testing.T) {
 		if n := count(c.table, c.where); n != c.want {
 			t.Errorf("%s where %s: %d rows, want %d", c.table, c.where, n, c.want)
 		}
+	}
+}
+
+// TestLoadReturnsWhatCommitWrote reads back stream rules only, their states
+// with held frames, last ticks, and bars oldest first per series.
+func TestLoadReturnsWhatCommitWrote(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Write.Exec(`INSERT INTO rules VALUES
+		('s1', 'u1', 'n', '["EVAL:A","BTC/USD"]', '{"left":{"price":{}},"op":"gt","right":{"value":1}}', 'stream', 5),
+		('d1', 'u1', 'n', '["AAPL"]', '{}', 'daily', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 12, 12, 15, 0, 30, 0, time.UTC)
+	held := condition.Frame{"price": condition.Of(1.5), "rsi": {}}
+	bar := func(sym, iv string, min int) domain.Candle {
+		return domain.Candle{Symbol: sym, Interval: iv, Bar: indicator.Bar{Start: ts.Truncate(time.Minute).Add(time.Duration(min) * time.Minute), Open: 1, High: 2, Low: 0.5, Close: float64(min)}}
+	}
+	store := NewStore(db.Write)
+	if err := store.Commit(ctx, domain.Step{
+		RuleStates: []rules.RuleState{{RuleID: "s1", Symbol: "EVAL:A", Active: true}, {RuleID: "s1", Symbol: "BTC/USD", Held: held},
+			{RuleID: "d1", Symbol: "AAPL", Active: true}},
+		Symbols: []domain.SymbolState{{Symbol: "EVAL:A", LastTick: ts, LastPrice: 2}},
+		Bars:    []domain.Candle{bar("EVAL:A", "5min", 0), bar("EVAL:A", "1min", 2), bar("EVAL:A", "1min", 0), bar("EVAL:A", "1min", 1)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := store.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Rules) != 1 || snap.Rules[0].ID != "s1" || len(snap.Rules[0].Symbols) != 2 || !snap.Rules[0].CreatedAt.Equal(time.Unix(0, 5)) {
+		t.Fatalf("rules %+v, want only the stream rule s1", snap.Rules)
+	}
+	if len(snap.States) != 2 {
+		t.Fatalf("states %+v, want the two of s1", snap.States)
+	}
+	for _, st := range snap.States {
+		switch st.Symbol {
+		case "EVAL:A":
+			if !st.Active || st.Held != nil {
+				t.Errorf("EVAL:A state %+v", st)
+			}
+		case "BTC/USD":
+			if st.Active || len(st.Held) != 2 || st.Held["price"] != condition.Of(1.5) || st.Held["rsi"].State != condition.Unknown {
+				t.Errorf("BTC/USD state %+v, want held %v", st, held)
+			}
+		}
+	}
+	if len(snap.Symbols) != 1 || !snap.Symbols[0].LastTick.Equal(ts) || snap.Symbols[0].LastPrice != 2 {
+		t.Fatalf("symbols %+v", snap.Symbols)
+	}
+	var got []string
+	for _, c := range snap.Bars {
+		got = append(got, fmt.Sprintf("%s %s %v", c.Symbol, c.Interval, c.Bar.Close))
+	}
+	if want := []string{"EVAL:A 1min 0", "EVAL:A 1min 1", "EVAL:A 1min 2", "EVAL:A 5min 0"}; !slices.Equal(got, want) {
+		t.Fatalf("bars %v, want %v", got, want)
+	}
+}
+
+// TestCommitTrimsBarsOfClosingSeries keeps MaxRetention closed bars and the open
+// one of a series that closed a bar in the step, and leaves other series alone.
+func TestCommitTrimsBarsOfClosingSeries(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	series := func(sym string, from, n int) []domain.Candle {
+		var out []domain.Candle
+		for i := from; i < from+n; i++ {
+			out = append(out, domain.Candle{Symbol: sym, Interval: "1min", Bar: indicator.Bar{Start: start.Add(time.Duration(i) * time.Minute), Close: float64(i)}})
+		}
+		return out
+	}
+	store := NewStore(db.Write)
+	if err := store.Commit(ctx, domain.Step{Bars: series("EVAL:A", 0, domain.MaxRetention+3)}); err != nil {
+		t.Fatal(err)
+	}
+	// Another series over the bound, not in the step, stays as it is.
+	if _, err := db.Write.Exec(`WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n < ?)
+		INSERT INTO bars SELECT 'EVAL:B', '1min', n, 0, 0, 0, 0 FROM i`, domain.MaxRetention+2); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Commit(ctx, domain.Step{Bars: series("EVAL:A", domain.MaxRetention+3, 2)}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	var oldest int64
+	if err := db.Read.QueryRow(`SELECT count(*), min(start) FROM bars WHERE symbol = 'EVAL:A'`).Scan(&n, &oldest); err != nil {
+		t.Fatal(err)
+	}
+	if n != domain.MaxRetention+1 || oldest != start.Add(4*time.Minute).UnixNano() {
+		t.Fatalf("EVAL:A keeps %d bars from %v, want %d from minute 4", n, time.Unix(0, oldest).UTC(), domain.MaxRetention+1)
+	}
+	if err := db.Read.QueryRow(`SELECT count(*) FROM bars WHERE symbol = 'EVAL:B'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != domain.MaxRetention+3 {
+		t.Fatalf("EVAL:B keeps %d bars, want all %d", n, domain.MaxRetention+3)
 	}
 }
