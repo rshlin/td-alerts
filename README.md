@@ -207,7 +207,7 @@ LoadBalancer Service stays as it was:
 
 ```sh
 helm upgrade --install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml \
-  --set edge.enabled=true --set edge.host=pending.sslip.io
+  --set edge.enabled=true --set edge.host=pending.sslip.io --set edge.tls=internal   # placeholder, no ACME
 kubectl get svc td-alerts-edge                      # EXTERNAL-IP a.b.c.d
 helm upgrade td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml \
   --set edge.enabled=true --set edge.host=a-b-c-d.sslip.io

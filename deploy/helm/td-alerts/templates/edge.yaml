@@ -45,6 +45,9 @@ metadata:
   name: {{ $fullname }}-edge-data
   labels:
     {{- include "td-alerts.labels" . | nindent 4 }}
+  annotations:
+    # Kept on uninstall: the certificate and ACME account outlive the release (Let's Encrypt rate limits).
+    helm.sh/resource-policy: keep
 spec:
   accessModes: [ReadWriteOnce]
   {{- with .Values.edge.persistence.storageClass }}
