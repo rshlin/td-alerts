@@ -1,0 +1,42 @@
+// Package sqlite stores alerts in SQLite.
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+
+	"td-alerts/app/alerts/domain"
+	"td-alerts/app/alerts/repository/internal/codec"
+)
+
+// Insert adds alerts inside the caller's transaction, so that they commit together
+// with the state that produced them. An alert whose rule no longer exists is
+// skipped: a worker may finish a step after the rule was deleted. DetectedAt is
+// stored truncated to microseconds, the precision the API prints, so a `since`
+// taken from a response matches the stored value. A stored DetectedAt is never lower
+// than one already stored: workers stamp before their transaction commits, so a
+// stamp can be older than an alert that committed first, and a client polling with
+// `since` would miss it. Raising it to the latest stored value makes commit order
+// equal detected_at order. Insert runs on the single writer connection, so the
+// read of the latest value and the write do not interleave.
+func Insert(ctx context.Context, tx *sql.Tx, alerts ...domain.Alert) error {
+	for _, a := range alerts {
+		var latest int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(detected_at), 0) FROM alerts`).Scan(&latest); err != nil {
+			return fmt.Errorf("insert alert %s: latest detected_at: %w", a.ID, err)
+		}
+		values, err := codec.MarshalValues(a)
+		if err != nil {
+			return fmt.Errorf("insert alert %s: %w", a.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO alerts (alert_id, user_id, rule_id, symbol, triggered_at, detected_at, "values")
+			SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM rules WHERE id = ?)`,
+			a.ID, a.UserID, a.RuleID, a.Symbol, a.TriggeredAt.UnixNano(), max(codec.Detected(a), latest), string(values), a.RuleID,
+		); err != nil {
+			return fmt.Errorf("insert alert %s: %w", a.ID, err)
+		}
+	}
+	return nil
+}

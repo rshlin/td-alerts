@@ -25,7 +25,7 @@ func rulesAPI(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &wiring{db: db}
+	w := &wiring{store: liteStorage(db)}
 	w.cfg.Stream.Config = streamservice.DefaultConfig()
 	if err := wireStream(w); err != nil {
 		t.Fatal(err)

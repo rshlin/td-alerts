@@ -7,6 +7,7 @@ import (
 
 	"github.com/caarlos0/env/v11"
 
+	"td-alerts/app/platform/secret"
 	"td-alerts/app/server"
 )
 
@@ -17,6 +18,10 @@ type Config struct {
 
 	// DBPath is the SQLite file shared by every module.
 	DBPath string `env:"DB_PATH" envDefault:"var/td-alerts.db"`
+	// DatabaseURL, when set, is the Postgres database every module uses instead of DBPath.
+	DatabaseURL secret.Secret `env:"DATABASE_URL"`
+	// DatabaseMaxConns caps the Postgres connection pool.
+	DatabaseMaxConns int `env:"DATABASE_MAX_CONNS" envDefault:"10"`
 
 	HTTP       server.Config    `envPrefix:"HTTP_"`
 	Stream     streamConfig     `envPrefix:"STREAM_"`
@@ -44,6 +49,9 @@ func loadConfig(environ map[string]string) (Config, error) {
 func (c Config) Validate() error {
 	type validator interface{ Validate() error }
 	var errs []error
+	if c.DatabaseMaxConns < 1 {
+		errs = append(errs, errors.New("DATABASE_MAX_CONNS must be at least 1"))
+	}
 	for _, part := range []any{c.HTTP, c.Stream, c.Feed, c.MarketData, c.Daily, c.News} {
 		if v, ok := part.(validator); ok {
 			errs = append(errs, v.Validate())

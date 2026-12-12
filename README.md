@@ -33,6 +33,12 @@ variable, so the exported key is inherited by each restart. The stub replays rec
   through `POST /eval/ticks`, once with `kill -9` after random acknowledged batches and once without, and
   requires identical alerts (no loss, no repeat). It prints PASS or FAIL.
 
+### Storage
+
+SQLite by default: one file at `DB_PATH`, one instance. With `DATABASE_URL` set the same data lives in
+Postgres instead; still one instance. The multi-instance path stays as described in "Running several
+instances".
+
 ### Settings
 
 Environment only, parsed into one typed config (`app/cli/config.go`); a bad start prints every problem
@@ -44,6 +50,8 @@ at once. Every setting has a default that works locally; only the API key is req
 | `TWELVEDATA_API_KEY` | none, required | Twelve Data key |
 | `LOG_LEVEL` | `info` | slog level |
 | `DB_PATH` | `var/td-alerts.db` | the SQLite file |
+| `DATABASE_URL` | empty | Postgres connection URL (a secret, never logged); empty means SQLite at `DB_PATH` |
+| `DATABASE_MAX_CONNS` | `10` | Postgres connection pool size |
 | `HTTP_ADDR` | `127.0.0.1:10000` | listen address |
 | `HTTP_MAX_BODY_BYTES` | `1048576` | request body cap (413 above) |
 | `HTTP_SHUTDOWN_TIMEOUT` | `10s` | graceful shutdown bound |
@@ -87,7 +95,7 @@ With the engine running, start it with `cd web && npm ci && npm run dev`.
 |---|---|
 | 1 Daily data | `app/daily`: `GET .../backtest?days=` evaluates a rule on every closed daily candle of its window; the live daily worker checks new closed candles. Data comes through `app/marketdata`. |
 | 2 Stream | `app/stream/worker`: one WebSocket client subscribes to the symbols that have stream rules and feeds the same durable engine as `POST /eval/ticks`. |
-| 3 Restart | State is committed to SQLite before anything is acknowledged and restored before the server starts (see duplicates, below). `scripts/kill9-check.py` proves it. |
+| 3 Restart | State is committed to the store (SQLite or Postgres) before anything is acknowledged and restored before the server starts (see duplicates, below). `scripts/kill9-check.py` proves it. |
 | 4 Indicators on the stream | The engine builds candles from ticks, updates `sma`, `ema`, `rsi`, `macd`, `bbands`, `roc` incrementally (`app/indicator`), and warms them up from `/time_series`. A live (symbol, interval) pair warms up when a rule first needs it, after a restart, and when the feed confirms a subscription again (reconnect, regained slot) with a gap that crossed the pair's interval boundary. It takes one `/time_series` call per pair, asked again after 15 s while the bar before the first local candle may still change; until it is done its indicators are unknown and rules on them neither fire nor re-arm. Nothing about warm-up is stored. Other indicators are not computed on the stream: such a rule gets a 400. |
 | 5 Stream at scale | A tick reads only the rules of its symbol; candle retention, idle symbols and subscriptions are bounded (see settings). Measured on the stub with 500 live symbols and 10 000 rules (run A, 10 min, before warm-up): about 320 live ticks/s plus 500 `EVAL:` ticks/s, live alert latency from price rules (arrival to `detected_at`; run A, 10 min, before warm-up) p99 2.5 ms, `POST /eval/ticks` of 100 ticks p99 45 ms ([docs/load.md](docs/load.md)). |
 | 6 Fundamentals | `field` operands in daily rules: endpoint plus path, array indexes allowed; a missing path (or an ETF's `earnings`) is absent, so every comparison with it is false. |
@@ -125,14 +133,14 @@ relative difference 4.6e-7.
 - **State per (rule, symbol).** `active` says whether the condition is true since the rule last fired.
   A rule fires on false to true only, and again only after it was false.
 - **One transaction per step.** A stream step writes its alerts, rule states (`active` and `held`), last
-  ticks and candles in one SQLite transaction (`app/stream/repository/store.go`). A daily check writes
+  ticks and candles in one store transaction (`app/stream/repository/store.go`). A daily check writes
   alerts, states and the date cursor in one; a news step writes alerts and the decided news ids in one.
   A crash leaves either all of a step or none of it, so no alert is written without the state that
   suppresses it.
 - **Commit before acknowledgement.** `POST /eval/ticks` answers `200` only after its step is committed.
   A live step with a transition is committed before the next tick is processed. If a commit fails, memory
   is ahead of the disk, so the process exits and `scripts/run.sh` restarts it from the disk.
-- **Restore before serve.** On start the engine is rebuilt from SQLite (rules, states, last ticks,
+- **Restore before serve.** On start the engine is rebuilt from the store (rules, states, last ticks,
   candles; indicators are replayed from the stored bars) before the HTTP server and the feed start.
 - **Held across warm-up.** While a pair warms up, a rule keeps its last complete step (`held`, stored with
   the state) and compares against it, so a crossing is not invented or repeated across the gap.
@@ -176,13 +184,22 @@ PersistentVolumeClaim for the SQLite file (`DB_PATH=/data/td-alerts.db`), a Clus
 ServiceMonitor, and `/metrics` annotated for Prometheus. Every setting from the table above goes in
 `values.env`; the API key comes only from an existing Secret.
 
-Replicas are fixed at 1: one process owns one SQLite file (see "Running several instances" below).
+Replicas are fixed at 1: one process owns the store, a SQLite file or one Postgres database (see "Running several instances" below).
 
 ```sh
 docker build -t registry.example.com/td-alerts:0.1.0 . && docker push registry.example.com/td-alerts:0.1.0
 # the key from a file with one line TWELVEDATA_API_KEY=..., never a literal on the command line
 kubectl create secret generic td-alerts-twelvedata --from-env-file=twelvedata.env
 helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-example.yaml
+```
+
+Postgres instead of the SQLite file (the file's volume stays, unused): put `DATABASE_URL=postgres://...` in a file, create a Secret from it
+(never the URL as a literal on the command line) and point the chart at it. The PVC stays, unused.
+
+```sh
+kubectl create secret generic td-alerts-database --from-env-file=database.env
+helm upgrade --install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-example.yaml \
+  --set database.existingSecret=td-alerts-database
 ```
 
 `values-example.yaml` sets the image, the Secret and an Ingress (the host is a placeholder).
@@ -262,9 +279,10 @@ Each decision is an ADR in `docs/adr`:
 
 ### Running several instances (a path, not built)
 
-- Today one process owns one SQLite file.
-- All durable state goes through ports (the stream's `Store.Commit`, the repositories), so a Postgres
-  adapter replaces SQLite without touching the services.
+- Today one process owns the store: a SQLite file, or a Postgres database when `DATABASE_URL` is set.
+- All durable state goes through ports (the stream's `Store.Commit`, the repositories), and the Postgres
+  adapter already exists. What is not built is the multi-instance part: symbol leases, `SKIP LOCKED`
+  workers and a credit limiter shared between instances.
 - Symbols would be sharded between instances with a lease per symbol; the daily and news workers would
   claim their work with `SELECT … FOR UPDATE SKIP LOCKED`.
 - Warm-up keeps no persisted state, so a symbol moving to another instance behaves like a restart: the

@@ -20,7 +20,7 @@ import (
 	newsworker "td-alerts/app/news/worker"
 	"td-alerts/app/platform/secret"
 	"td-alerts/app/platform/sqlite"
-	rulesrepo "td-alerts/app/rules/repository"
+	ruleslite "td-alerts/app/rules/repository/sqlite"
 	rulesservice "td-alerts/app/rules/service"
 	"td-alerts/internal/tdstub"
 )
@@ -48,7 +48,7 @@ func liveNews(t *testing.T, dbPath, restURL string, vc *vclock) (*wiring, func()
 	cfg := Config{}
 	cfg.News.Worker = newsworker.Config{Interval: 20 * time.Millisecond, RetryAfter: 20 * time.Millisecond, Concurrency: 2}
 	cfg.News.PageSize, cfg.News.MaxPages = 1, 50 // one item per page: every list spans several pages
-	w := &wiring{cfg: cfg, db: db, marketData: md, logger: slog.New(slog.DiscardHandler)}
+	w := &wiring{cfg: cfg, store: liteStorage(db), marketData: md, logger: slog.New(slog.DiscardHandler)}
 	if w.dailyData, err = marketdata.NewDaily(md, marketdata.DefaultDailyConfig()); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func liveNews(t *testing.T, dbPath, restURL string, vc *vclock) (*wiring, func()
 		}
 	}
 	// Rules are created on the virtual clock, which the stub's press releases are dated against.
-	w.rules = rulesservice.New(rulesrepo.NewStore(db.Write, db.Read), w.parser, w.stream, w.ruleChanged, vc.Now, rand.Text)
+	w.rules = rulesservice.New(ruleslite.NewStore(db.Write, db.Read), w.parser, w.stream, w.ruleChanged, vc.Now, rand.Text)
 	live := newNewsWorker(w, vc.Now)
 	w.onRuleChange = append(w.onRuleChange, live.Wake)
 	done := make(chan error, 1)
@@ -80,7 +80,7 @@ func liveNews(t *testing.T, dbPath, restURL string, vc *vclock) (*wiring, func()
 // newsAlerts returns "rule news_id triggered_at" for every stored alert, sorted.
 func newsAlerts(t *testing.T, w *wiring) []string {
 	t.Helper()
-	rows, err := w.db.Read.Query(`SELECT rule_id, "values", triggered_at FROM alerts`)
+	rows, err := w.store.read.Query(`SELECT rule_id, "values", triggered_at FROM alerts`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func newsAlerts(t *testing.T, w *wiring) []string {
 func baselineTaken(t *testing.T, w *wiring, rule, symbol string) bool {
 	t.Helper()
 	var n int
-	if err := w.db.Read.QueryRow(`SELECT count(*) FROM news WHERE rule_id = ? AND symbol = ? AND id = ''`, rule, symbol).Scan(&n); err != nil {
+	if err := w.store.read.QueryRow(`SELECT count(*) FROM news WHERE rule_id = ? AND symbol = ? AND id = ''`, rule, symbol).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n == 1

@@ -21,6 +21,14 @@ twelvedata:
   restURL: ""
   wsURL: ""
 
+# Optional Postgres storage. Empty means SQLite on the volume below. Otherwise an existing Secret holding
+# the key DATABASE_URL (create it with kubectl create secret generic ... --from-env-file; the chart never
+# takes the URL as a value). The volume stays (unused for data) so a release can switch back.
+database:
+  existingSecret: ""
+  # DATABASE_MAX_CONNS; empty means the app's default (10).
+  maxConns: ""
+
 persistence:
   size: 2Gi
   # Empty means the cluster's default StorageClass.

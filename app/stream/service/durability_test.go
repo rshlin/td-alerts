@@ -23,7 +23,7 @@ import (
 	"td-alerts/app/platform/sqlite"
 	rules "td-alerts/app/rules/domain"
 	"td-alerts/app/stream/domain"
-	"td-alerts/app/stream/repository"
+	streamlite "td-alerts/app/stream/repository/sqlite"
 	"td-alerts/app/stream/service"
 )
 
@@ -49,7 +49,7 @@ func openDurable(t testing.TB, path string, cfg service.Config, gen int) *durabl
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := repository.NewStore(db.Write)
+	store := streamlite.NewStore(db.Write)
 	snap, err := store.Load(ctx)
 	if err != nil {
 		t.Fatal(err)

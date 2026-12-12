@@ -1,7 +1,7 @@
 GOLANGCI_VERSION := v2.16.0
 GOLANGCI := $(CURDIR)/bin/golangci-lint
 
-.PHONY: tools fmt lint test check web-check load image k8s-local
+.PHONY: tools fmt lint test check web-check load image k8s-local pg-local
 
 # The linter must be built with the module's Go version or newer, otherwise it refuses to run.
 tools:
@@ -47,3 +47,8 @@ image:
 # the restart check (scripts/k8s-local.sh; about 5 minutes). Not part of check.
 k8s-local:
 	scripts/k8s-local.sh
+
+# The evals and the kill -9 restart check on Postgres in Docker (scripts/pg-local.sh; about 2 minutes).
+# Not part of check.
+pg-local:
+	scripts/pg-local.sh
