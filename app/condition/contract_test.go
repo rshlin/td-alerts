@@ -70,6 +70,7 @@ var contractTable = []struct {
 	{"news", `{"news":{}}`, accept},
 	{"news max age", `{"news":{"max_age_hours":24}}`, accept},
 	{"news max age 0", `{"news":{"max_age_hours":0}}`, accept},
+	{"news max age at the cap", `{"news":{"max_age_hours":720}}`, accept},
 	{"news in any", `{"any":[{"news":{}},{"left":{"price":{}},"op":"gt","right":{"value":500}}]}`, accept},
 
 	// Rejected by both: shape.
@@ -138,6 +139,7 @@ var contractTable = []struct {
 	{"news bool", `{"news":true}`, reject},
 	{"news key", `{"news":{"x":1}}`, reject},
 	{"news negative", `{"news":{"max_age_hours":-1}}`, reject},
+	{"news max age above the cap", `{"news":{"max_age_hours":720.5}}`, reject},
 	{"news string hours", `{"news":{"max_age_hours":"1"}}`, reject},
 	{"news extra key", `{"news":{},"x":1}`, reject},
 

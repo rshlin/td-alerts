@@ -249,3 +249,23 @@ func TestCheckTakesTheBaseline(t *testing.T) {
 		t.Error("a French item was decided")
 	}
 }
+
+// The text keys of a news alert share the values object with operand keys, so no key the parser can
+// produce may equal one: every key it produces is canonical and round-trips through ParseKey, and
+// ParseKey rejects each text key; neither a field nor an indicator by that name parses either.
+func TestTextKeysAreNeverOperandKeys(t *testing.T) {
+	p := parser(t)
+	for _, k := range []string{service.TextID, service.TextTitle, service.TextURL} {
+		if op, err := p.ParseKey(condition.OperandKey(k)); err == nil {
+			t.Errorf("%q parses as an operand key: %+v", k, op)
+		}
+		for _, operand := range []string{`{"field":"` + k + `"}`, `{"indicator":{"name":"` + k + `","interval":"1day"}}`} {
+			cond := `{"left":` + operand + `,"op":"gt","right":{"value":1}}`
+			if c, err := p.Parse(json.RawMessage(cond)); err == nil {
+				if slices.Contains(c.Operands(), condition.OperandKey(k)) {
+					t.Errorf("%s yields the operand key %q", cond, k)
+				}
+			}
+		}
+	}
+}

@@ -47,7 +47,7 @@ func liveNews(t *testing.T, dbPath, restURL string, vc *vclock) (*wiring, func()
 	}
 	cfg := Config{}
 	cfg.News.Worker = newsworker.Config{Interval: 20 * time.Millisecond, RetryAfter: 20 * time.Millisecond, Concurrency: 2}
-	cfg.News.PageSize, cfg.News.MaxPages = 2, 20 // the stub's recorded page size: the AAPL list has two pages
+	cfg.News.PageSize, cfg.News.MaxPages = 1, 50 // one item per page: every list spans several pages
 	w := &wiring{cfg: cfg, db: db, marketData: md, logger: slog.New(slog.DiscardHandler)}
 	if w.dailyData, err = marketdata.NewDaily(md, marketdata.DefaultDailyConfig()); err != nil {
 		t.Fatal(err)
@@ -211,20 +211,17 @@ func TestNewsRulesOnTheStub(t *testing.T) {
 	}
 	plain := create("plain", "AAPL", `{"news":{}}`)
 	anyRule := create("any", "AAPL", `{"any":[{"news":{}},{"left":{"price":{}},"op":"gt","right":{"value":500}}]}`)
-	// 1000 hours reach back to 2026-10-31: all four recorded AAPL releases, on two pages.
-	wide := create("wide", "AAPL", `{"news":{"max_age_hours":1000}}`)
+	// 720 hours (the cap) reach back to 2026-11-12 10:00: the recorded 12-03 release and the injected one.
+	wide := create("wide", "AAPL", `{"news":{"max_age_hours":720}}`)
 	// The MSFT recording holds one release in seven non-English versions and three English releases.
-	msft := create("msft", "MSFT", `{"news":{"max_age_hours":1000}}`)
+	msft := create("msft", "MSFT", `{"news":{"max_age_hours":720}}`)
 	btc := create("btc", "BTC/USD", `{"news":{}}`) // the first answer is empty
 	for _, r := range []struct{ id, sym string }{{plain, "AAPL"}, {anyRule, "AAPL"}, {wide, "AAPL"}, {msft, "MSFT"}, {btc, "BTC/USD"}} {
 		waitFor(t, "the baseline of "+r.id, 5*time.Second, func() bool { return baselineTaken(t, w, r.id, r.sym) })
 	}
 	want := []string{
 		wide + " " + preID + " " + pre.Format(time.RFC3339),
-		wide + " 20261203FL11710 2026-12-03T14:57:00Z",
-		wide + " 20261111LN94956 2026-11-11T13:37:00Z",
-		wide + " 20261109LN92712 2026-11-09T16:46:00Z", // second page
-		wide + " 20261102LN86530 2026-11-02T12:30:00Z", // third page
+		wide + " 20261203FL11710 2026-12-03T14:57:00Z", // second page
 		msft + " 20261208EN14596 2026-12-08T13:30:00Z",
 		msft + " 20261203FL11710 2026-12-03T14:57:00Z",
 		msft + " 20261202NY10969 2026-12-02T22:37:00Z",
