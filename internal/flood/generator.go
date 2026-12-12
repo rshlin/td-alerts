@@ -86,7 +86,7 @@ type Generator struct {
 	symbols []Symbol
 	walk    walk
 	sent    int       // including the messages of other parts
-	start   time.Time // when message 0 is due
+	start   time.Time // when message 0 is due; without a monotonic reading, see StartAt
 	maxLag  time.Duration
 
 	second     int64 // in secondText
@@ -165,7 +165,10 @@ func (g *Generator) write(dst []byte, end int) int {
 
 // StartAt sets when the first message is due, so that the parts of a flood share one
 // schedule. Without it that is at the first Fill.
-func (g *Generator) StartAt(t time.Time) { g.start = t }
+//
+// The schedule follows the wall clock, because receipts are compared with it and may be
+// taken in another process. The monotonic clock drifts from it while NTP adjusts it.
+func (g *Generator) StartAt(t time.Time) { g.start = t.Round(0) }
 
 // DueAfter returns how long after the start a message is due. It needs a Rate.
 func (g *Generator) DueAfter(message int) time.Duration {
@@ -179,7 +182,7 @@ func (g *Generator) MaxLag() time.Duration { return g.maxLag }
 // waitDue blocks until a message is due and returns how many are due since the start.
 func (g *Generator) waitDue() int {
 	if g.start.IsZero() {
-		g.start = time.Now()
+		g.StartAt(time.Now())
 	}
 	next := g.DueAfter(g.sent)
 	for {

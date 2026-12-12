@@ -28,26 +28,29 @@ type report struct {
 	TickToReceiptNS app.Quantiles `json:"tick_to_receipt_ns"`
 	// From the moment a tick was due: all waiting is in it. Only with a rate.
 	DueToReceiptNS *app.Quantiles `json:"due_to_receipt_ns,omitempty"`
-	MaxLagNS       *int64         `json:"max_lag_ns,omitempty"` // of the engine's reads, or of the writes of cmd/flood, behind the schedule
-	CPUNS          int64          `json:"cpu_ns"`               // of the engine, the clients and a feed in this process, during the flood
-	Collections    uint32         `json:"collections"`          // of garbage during the flood
-	Expected       int            `json:"expected"`
-	Received       int            `json:"received"`
-	Duplicates     int            `json:"duplicates"`
-	Missing        int            `json:"missing"`
-	Unexpected     int            `json:"unexpected"`
-	Misrouted      int            `json:"misrouted"`    // received on the stream of another owner
-	RuleChanges    int64          `json:"rule_changes"` // that took effect during the flood
-	Reconnects     int            `json:"reconnects"`
-	Resyncs        int            `json:"resyncs"`
-	LongestPauseNS int64          `json:"longest_pause_ns"` // of the engine during the flood, within 0.1 s
-	LogBlockedNS   int64          `json:"log_blocked_ns"`   // how long the log has waited for clients
-	PeakLogBytes   int64          `json:"peak_log_bytes"`
-	LogEvicted     uint64         `json:"log_evicted"`
-	Stuck          *stuckReport   `json:"stuck,omitempty"`
-	PeakRSS        int64          `json:"peak_rss"`      // of the engine, the clients and the prepared feed
-	PreparedFeed   int64          `json:"prepared_feed"` // bytes
-	Problems       []string       `json:"problems"`
+	// Alerts whose tick the engine has read before it was due. That cannot be: the clocks of
+	// the schedule and of the receipts disagree, and DueToReceiptNS is wrong.
+	ReadBeforeDue  int          `json:"read_before_due"`
+	MaxLagNS       *int64       `json:"max_lag_ns,omitempty"` // of the engine's reads, or of the writes of cmd/flood, behind the schedule
+	CPUNS          int64        `json:"cpu_ns"`               // of the engine, the clients and a feed in this process, during the flood
+	Collections    uint32       `json:"collections"`          // of garbage during the flood
+	Expected       int          `json:"expected"`
+	Received       int          `json:"received"`
+	Duplicates     int          `json:"duplicates"`
+	Missing        int          `json:"missing"`
+	Unexpected     int          `json:"unexpected"`
+	Misrouted      int          `json:"misrouted"`    // received on the stream of another owner
+	RuleChanges    int64        `json:"rule_changes"` // that took effect during the flood
+	Reconnects     int          `json:"reconnects"`
+	Resyncs        int          `json:"resyncs"`
+	LongestPauseNS int64        `json:"longest_pause_ns"` // of the engine during the flood, within 0.1 s
+	LogBlockedNS   int64        `json:"log_blocked_ns"`   // how long the log has waited for clients
+	PeakLogBytes   int64        `json:"peak_log_bytes"`
+	LogEvicted     uint64       `json:"log_evicted"`
+	Stuck          *stuckReport `json:"stuck,omitempty"`
+	PeakRSS        int64        `json:"peak_rss"`      // of the engine, the clients and the prepared feed
+	PreparedFeed   int64        `json:"prepared_feed"` // bytes
+	Problems       []string     `json:"problems"`
 }
 
 // stuckReport is what happened to the client of -stuck-client.
@@ -122,6 +125,7 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 		scheduled = b.remote.start
 	}
 	var fromRead, fromDue app.HDR
+	withDue := 0
 	var lastAt int64
 	var got []oracle.Fire
 	for _, s := range b.subscribers {
@@ -153,6 +157,10 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 			if place := places[at.symbol]; f.n-1 < uint64(len(place)) {
 				due := scheduled + int64(generator.DueAfter(int(place[f.n-1])))
 				fromDue.Record(f.at - due)
+				withDue++
+				if min(f.recv, f.at) < due {
+					r.ReadBeforeDue++
+				}
 			}
 		}
 		if misrouted > 0 {
@@ -170,6 +178,9 @@ func (b *bench) collect(r *report, generator *flood.Generator) []oracle.Fire {
 			lag = max(lag, f.maxLag.Load())
 		}
 		r.DueToReceiptNS, r.MaxLagNS = &due, &lag
+		if r.ReadBeforeDue*1000 > withDue {
+			r.problem("%d of %d alerts are for ticks read before they were due: due to receipt is wrong", r.ReadBeforeDue, withDue)
+		}
 	}
 	if r.Received > 0 && start > 0 {
 		r.AlertsPerSecond = float64(r.Received) / time.Duration(lastAt-start).Seconds()
@@ -251,7 +262,8 @@ func (r *report) print(w io.Writer, asJSON bool) error {
 	}
 	due := "(only with -rate)"
 	if r.DueToReceiptNS != nil {
-		due = fmt.Sprintf("%s; feed at most %v behind schedule", line(*r.DueToReceiptNS), us(*r.MaxLagNS))
+		due = fmt.Sprintf("%s; feed at most %v behind schedule, %d read before due",
+			line(*r.DueToReceiptNS), us(*r.MaxLagNS), r.ReadBeforeDue)
 	}
 	stuck := "none"
 	if s := r.Stuck; s != nil {
