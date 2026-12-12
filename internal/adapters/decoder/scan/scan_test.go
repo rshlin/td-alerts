@@ -51,6 +51,9 @@ func FuzzScanMatchesStdjson(f *testing.F) {
 	} {
 		f.Add([]byte(msg), true)
 	}
+	for _, timestamp := range timestamps {
+		f.Add([]byte(`{"symbol":"A","price":1,"timestamp":`+timestamp.text+`}`), false)
+	}
 	for _, msg := range flood.Corpus(1, 200) {
 		f.Add(msg, false)
 		f.Add(bytes.ReplaceAll(bytes.ReplaceAll(msg, []byte(`":`), []byte(`": `)), []byte(`,"`), []byte(`, "`)), true)
@@ -98,6 +101,66 @@ func identical(a, b domain.Tick) bool {
 	return a == b && // no value is NaN, so only the sign of zero is left to compare
 		sameSign(a.Price, b.Price) && sameSign(a.Bid, b.Bid) &&
 		sameSign(a.Ask, b.Ask) && sameSign(a.DayVolume, b.DayVolume)
+}
+
+// timestamps are those of a feed in every form that decoders accept, and some that they do
+// not, which have no time.
+var timestamps = []struct {
+	text string
+	ns   int64
+}{
+	{`1592249566`, 1592249566e9},
+	{`1592249566123`, 1592249566123e6},
+	{`1592249566123456`, 1592249566123456e3},
+	{`1592249566123456789`, 1592249566123456789},
+	{`"1592249566"`, 1592249566e9},
+	{`"1592249566123456"`, 1592249566123456e3},
+	{`"1592249566123456789"`, 1592249566123456789},
+	{`1592249566123.5`, 1592249566123500000},
+	{`1592249566123456.7`, 1592249566123456700},
+	{`1592249566123456788.5`, 1592249566123456789},
+	{`1.592249566123456e15`, 1592249566123456e3},
+	{`100000000001`, 100000000001e6}, // the smallest of each unit
+	{`100000000000001`, 100000000000001e3},
+	{`100000000000000001`, 100000000000000001},
+	{`-100000000000000001`, 0}, // before 1970 only seconds
+	{`9223372036854775807`, math.MaxInt64},
+	{`9223372036854775808`, 0},
+
+	{`"2020-06-15T19:32:46Z"`, 1592249566e9},
+	{`"2020-06-15T21:32:46.123456789+02:00"`, 1592249566123456789},
+	{`"2020-06-15T14:02:46.5-05:30"`, 1592249566500e6},
+	{`"2020-06-15 19:32:46"`, 1592249566e9},
+	{`"2020-06-15 19:32:46.25"`, 1592249566250e6},
+	{`"2020-06-15 19:32"`, 0},
+	{`"2020-06-15"`, 0},
+	{`"2020-02-30 00:00:00"`, 0},
+	{`"2020-06-15 19:32:46 EST"`, 0},
+	{`"2020-06-15T19:32:46+24:00"`, 0},
+	{`"2020-06-15T19:32:46+02:60"`, 0},
+	{`"2020-06-15T19:32:46+0200"`, 0},
+	{`"9999-06-15T19:32:46Z"`, 0}, // not in int64 nanoseconds
+	{`"0001-06-15T19:32:46Z"`, 0},
+	{`"yesterday"`, 0},
+	{`""`, 0},
+}
+
+func TestTimestampForms(t *testing.T) {
+	for _, d := range decoders {
+		for _, tt := range timestamps {
+			var b domain.Batch
+			err := d.new(decoder.Options{}).Decode(&b, []byte(`{"symbol":"A","price":1,"timestamp":`+tt.text+`}`))
+			if tt.ns == 0 {
+				if err == nil {
+					t.Errorf("%s: %s: no error, %d", d.name, tt.text, b.Ticks[0].TS)
+				}
+				continue
+			}
+			if err != nil || b.Ticks[0].TS != tt.ns {
+				t.Errorf("%s: %s: %+v, %v, want %d", d.name, tt.text, b.Ticks, err, tt.ns)
+			}
+		}
+	}
 }
 
 // TestDecodedValues pins what the fuzz target cannot see: both decoders being
@@ -165,6 +228,11 @@ func TestScanDoesNotAllocate(t *testing.T) {
 	}
 	msgs := flood.Corpus(1, 1000)
 	msgs = append(msgs, []byte(`{"symbol": "BTC\/USD", "exchange": "X", "timestamp": "1592249566.5", "price": "1.5"}`))
+	for _, timestamp := range timestamps {
+		if timestamp.ns != 0 {
+			msgs = append(msgs, []byte(`{"symbol":"A","price":1,"timestamp":`+timestamp.text+`}`))
+		}
+	}
 	b := domain.Batch{Ticks: make([]domain.Tick, 0, len(msgs))}
 	d := scan.New(decoder.Options{KeyExchange: true})
 	allocs := testing.AllocsPerRun(20, func() {

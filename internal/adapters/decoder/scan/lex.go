@@ -10,6 +10,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
+
+	"td-alerts/internal/adapters/decoder"
 )
 
 // The functions below take the position of a token in b and return the position
@@ -278,10 +280,6 @@ func parseUint(b []byte, i int) (n uint64, end int) {
 // change while the string is in use.
 func view(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b)) }
 
-// Timestamps above this are milliseconds. In seconds it is the year 5138, which
-// does not fit in int64 nanoseconds anyway.
-const maxSeconds = 1e11
-
 func parseNanos(b []byte, i int) (ns int64, end int) {
 	m, frac, neg, exact, end := scanNumber(b, i)
 	if end < 0 {
@@ -291,8 +289,15 @@ func parseNanos(b []byte, i int) (ns int64, end int) {
 		return decimalNanos(b, i, end)
 	}
 	unit := uint64(1e9)
-	if m > maxSeconds && !neg {
-		unit = 1e6
+	if m > decoder.MaxSeconds && !neg {
+		switch {
+		case m > decoder.MaxMicros:
+			unit = 1
+		case m > decoder.MaxMillis:
+			unit = 1e3
+		default:
+			unit = 1e6
+		}
 	}
 	if m > math.MaxInt64/unit {
 		return 0, -1
@@ -334,8 +339,19 @@ func decimalNanos(b []byte, i, end int) (int64, int) {
 
 	// The value is now 0.DIGITS * 10^point, and the first digit is not zero.
 	shift := point + 9
-	if !neg && (point > 12 || point == 12 && (digits[0] > '1' || bytes.ContainsAny(digits[1:], "123456789"))) {
-		shift = point + 6 // above maxSeconds
+	if !neg {
+		magnitude := point // of the least power of ten that is not below the value
+		if digits[0] == '1' && !bytes.ContainsAny(digits[1:], "123456789") {
+			magnitude--
+		}
+		switch {
+		case magnitude > 17: // above decoder.MaxMicros
+			shift = point
+		case magnitude > 14:
+			shift = point + 3
+		case magnitude > 11:
+			shift = point + 6
+		}
 	}
 	if shift < 0 {
 		return 0, end
