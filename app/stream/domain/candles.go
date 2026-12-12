@@ -119,6 +119,9 @@ func (s *Series) Indicator(key string) (indicator.Indicator, bool) {
 // Bars returns a copy of the retained closed bars, oldest first.
 func (s *Series) Bars() []indicator.Bar { return slices.Clone(s.bars) }
 
+// Len returns the number of closed bars.
+func (s *Series) Len() int { return len(s.bars) }
+
 // Open returns the candle being built, if any.
 func (s *Series) Open() (indicator.Bar, bool) { return s.open, s.hasOpen }
 

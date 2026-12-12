@@ -528,12 +528,20 @@ func (e *Engine) use(s *symState, op operand) {
 		return
 	}
 	s.keys[op.key] = &keyUse{op: op, n: 1}
-	if s.ivs[op.iv.Name]++; s.ivs[op.iv.Name] == 1 && !s.eval {
+	ser := s.sym.Track(op.iv)
+	s.ivs[op.iv.Name]++
+	switch {
+	case s.eval:
+	case s.ivs[op.iv.Name] == 1:
 		// A live pair has no history yet (new rule) or a gap since the stored
 		// bars (restart): it is unknown until warm-up merges the API's bars.
 		e.startWarming(pairKey{s.name, op.iv.Name})
+	case ser.Len() < op.period:
+		// A warm live pair with less history than the new indicator needs
+		// fetches it, rather than waiting for period candles to close.
+		e.startWarming(pairKey{s.name, op.iv.Name})
 	}
-	e.attach(s.sym.Track(op.iv), op)
+	e.attach(ser, op)
 }
 
 func (e *Engine) attach(ser *domain.Series, op operand) {

@@ -464,3 +464,21 @@ func countRows(t *testing.T, d *durable, query string, args ...any) int {
 	}
 	return n
 }
+
+// A new indicator on a warm live pair with less history than it needs warms the
+// pair up again; one the history covers does not.
+func TestNewLongerIndicatorOnAWarmPairWarmsItUp(t *testing.T) {
+	e := newEngine(t, service.DefaultConfig())
+	create(t, e, streamRule("r1", cmp(sma("1min", 2), "gt", val(0)), "BTC/USD"))
+	apply(t, e, feedTick("BTC/USD", 3, 2, 10))
+	merge(t, e, onlyPair(t, e), apiBars(time.Minute, -2, 1, 2, 3, 4, 5, 6), at(3, 5), service.MergeDone)
+
+	create(t, e, streamRule("r2", cmp(sma("1min", 5), "gt", val(0)), "BTC/USD"))
+	if ps := e.Warming(); len(ps) != 0 {
+		t.Fatalf("warming %+v, want none: 5 closed bars cover sma 5", ps)
+	}
+	create(t, e, streamRule("r3", cmp(sma("1min", 6), "gt", val(0)), "BTC/USD"))
+	if p := onlyPair(t, e); p.Symbol != "BTC/USD" || p.Interval != "1min" {
+		t.Fatalf("pair %+v", p)
+	}
+}
