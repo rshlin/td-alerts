@@ -3,7 +3,6 @@ package service
 import (
 	"fmt"
 	"strconv"
-	"strings"
 
 	"td-alerts/app/condition"
 	"td-alerts/app/indicator"
@@ -32,11 +31,7 @@ func parseOperand(p *condition.Parser, key condition.OperandKey) (dailyOperand, 
 	if o.Indicator.Interval != dailyInterval {
 		return op, fmt.Errorf("operand key %q: interval %q is not daily", key, o.Indicator.Interval)
 	}
-	for pn, v := range o.Indicator.Params {
-		if f, ok := v.(float64); ok && strings.HasSuffix(pn, "period") {
-			op.period = max(op.period, int(f))
-		}
-	}
+	op.period = indicator.Lookback(o.Indicator.Name, o.Indicator.Params)
 	return op, nil
 }
 

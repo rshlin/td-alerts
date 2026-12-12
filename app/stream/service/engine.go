@@ -473,28 +473,13 @@ func (e *Engine) compile(def rules.Rule) (*rule, error) {
 			if _, err := indicator.New(desc.Indicator.Name, desc.Indicator.Params); err != nil {
 				return nil, apperr.Errorf(apperr.Invalid, "rule %s: %w", def.ID, err)
 			}
-			op.ind, op.iv, op.period = desc.Indicator, iv, period(desc.Indicator)
+			op.ind, op.iv, op.period = desc.Indicator, iv, indicator.Lookback(desc.Indicator.Name, desc.Indicator.Params)
 		default:
 			return nil, apperr.Errorf(apperr.Invalid, "rule %s: %s is not a stream operand", def.ID, key)
 		}
 		r.ops = append(r.ops, op)
 	}
 	return r, nil
-}
-
-// period is the largest look-back of an indicator, which sizes the retention.
-func period(ind condition.Indicator) int {
-	num := func(k string) int { f, _ := ind.Params[k].(float64); return int(f) }
-	p := 0
-	for k := range ind.Params {
-		if strings.HasSuffix(k, "_period") {
-			p = max(p, num(k))
-		}
-	}
-	if ind.Name == "macd" {
-		p = max(p, num("slow_period")+num("signal_period"))
-	}
-	return p
 }
 
 // add indexes a compiled rule on its symbols. A symbol that has a previous tick

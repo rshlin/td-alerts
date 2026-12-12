@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"td-alerts/app/indicator"
 	"td-alerts/app/marketdata/domain"
 )
 
@@ -98,7 +99,7 @@ type tableEntry struct {
 }
 
 // maxOutputsize is the most rows the API returns in one call.
-const maxOutputsize = 5000
+const maxOutputsize = indicator.MaxBars
 
 // dailyTable returns the daily answer of endpoint for symbol with at least size rows (or every row the
 // API has), from the cache when it is still good. A symbol the API has no data for gives an empty table.

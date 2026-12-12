@@ -45,7 +45,7 @@ func (iv Interval) Start(ts time.Time) time.Time {
 // Retention bounds, in closed bars per series.
 const (
 	MinRetention = 500
-	MaxRetention = 5000
+	MaxRetention = indicator.MaxBars
 )
 
 // ErrOutOfOrder is returned for a tick older than the previous tick of its symbol.
