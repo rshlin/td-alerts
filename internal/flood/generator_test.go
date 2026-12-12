@@ -1,0 +1,135 @@
+package flood
+
+import (
+	"bytes"
+	"encoding/json"
+	"math"
+	"strconv"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"td-alerts/internal/oracle"
+	"td-alerts/internal/race"
+)
+
+func TestReplayIsWhatWasSent(t *testing.T) {
+	g := New(Config{Seed: 7, Symbols: 5, Ticks: 20_000, Skew: 0.5, GapProb: 0.01, TSStep: 300 * time.Millisecond})
+	replay := map[string][]oracle.Tick{}
+	for symbol, ticks := range g.Replay() {
+		replay[symbol] = ticks
+	}
+	band := map[string]map[float64]bool{}
+	for _, s := range g.Symbols() {
+		band[s.Name] = map[float64]bool{}
+		for step := range Steps {
+			band[s.Name][s.Price(step)] = true
+		}
+	}
+
+	sent := map[string]int{}
+	total, gaps := 0, 0
+	buf := make([]byte, 4*MaxMessage+17)
+	for done := false; !done; {
+		var n int
+		n, done = g.Fill(buf)
+		for line := range bytes.Lines(buf[:n]) {
+			var m struct {
+				Event, Symbol, Currency, Exchange, Type string
+
+				Timestamp int64
+				Price     json.Number
+				DayVolume json.Number `json:"day_volume"`
+				N         uint64
+			}
+			if err := json.Unmarshal(line, &m); err != nil || line[len(line)-1] != '\n' {
+				t.Fatalf("not a whole message: %q (%v)", line, err)
+			}
+			if m.Event != "price" || m.Currency == "" || m.Exchange == "" || m.Type == "" {
+				t.Fatalf("unexpected shape: %s", line)
+			}
+			price, err := strconv.ParseFloat(m.Price.String(), 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			volume, err := strconv.ParseFloat(m.DayVolume.String(), 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := sent[m.Symbol]
+			if i >= len(replay[m.Symbol]) {
+				t.Fatalf("%s: more ticks than in the replay", m.Symbol)
+			}
+			want := replay[m.Symbol][i]
+			if math.Float64bits(price) != math.Float64bits(want.Price) || volume != want.DayVolume ||
+				m.N != want.N || m.N != uint64(i+1) || m.Timestamp*1e9 != want.TS {
+				t.Fatalf("sent %s, replay %+v", line, want)
+			}
+			if !band[m.Symbol][price] {
+				t.Fatalf("%s: %v is not a price of the symbol", m.Symbol, price)
+			}
+			if i > 0 {
+				previous := replay[m.Symbol][i-1]
+				if volume <= previous.DayVolume {
+					t.Fatalf("%s: day_volume did not grow", m.Symbol)
+				}
+				if step := g.Symbols()[0].Price(1) - g.Symbols()[0].Price(0); m.Symbol == g.Symbols()[0].Name &&
+					math.Abs(price-previous.Price) > 10*step {
+					gaps++
+				}
+			}
+			sent[m.Symbol]++
+			total++
+		}
+	}
+	if total != 20_000 || len(sent) != 5 {
+		t.Errorf("%d ticks of %d symbols", total, len(sent))
+	}
+	first := sent[g.Symbols()[0].Name]
+	if first < 9_500 || first > 10_500 {
+		t.Errorf("%d ticks of the first symbol, want about half", first)
+	}
+	if gaps < 50 || gaps > 150 {
+		t.Errorf("%d gaps in %d ticks, want about 1%%", gaps, first)
+	}
+}
+
+func TestRateCatchesUpAfterAStall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := New(Config{Symbols: 1, Ticks: 5_001, Rate: 1_000})
+		buf := make([]byte, 64*MaxMessage)
+		start := time.Now()
+		g.Fill(buf)
+		time.Sleep(2 * time.Second)
+		for done := false; !done; {
+			_, done = g.Fill(buf)
+		}
+		if took := time.Since(start); took < 5*time.Second || took > 5*time.Second+time.Millisecond {
+			t.Errorf("took %v, want 5s", took)
+		}
+	})
+}
+
+func TestFillDoesNotAllocate(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector allocates")
+	}
+	g := New(Config{Symbols: 100, Ticks: math.MaxInt, GapProb: 0.01, TSStep: time.Second})
+	buf := make([]byte, 64<<10)
+	if n := testing.AllocsPerRun(100, func() { g.Fill(buf) }); n != 0 {
+		t.Errorf("%v allocations per call, want 0", n)
+	}
+}
+
+func BenchmarkFill(b *testing.B) {
+	g := New(Config{Symbols: 100, Ticks: math.MaxInt, GapProb: 0.001, TSStep: time.Millisecond})
+	buf := make([]byte, 256<<10)
+	written, messages := 0, 0
+	for b.Loop() {
+		n, _ := g.Fill(buf)
+		written += n
+		messages += bytes.Count(buf[:n], []byte{'\n'})
+	}
+	b.ReportMetric(float64(messages)/b.Elapsed().Seconds(), "msg/s")
+	b.SetBytes(int64(written / b.N))
+}

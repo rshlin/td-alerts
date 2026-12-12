@@ -1,0 +1,508 @@
+package oracle
+
+import (
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"td-alerts/internal/domain"
+)
+
+const second = int64(1e9)
+
+// kindVolumeOnly is the price on ticks with a volume and no value on the others.
+const kindVolumeOnly domain.SeriesKind = 200
+
+type volumeOnly struct{}
+
+func (volumeOnly) Update(t *Tick) (float64, bool) {
+	return t.Price, t.Flags&domain.FlagVolume != 0
+}
+
+func init() {
+	domain.RegisterSeries(kindVolumeOnly, func(domain.SeriesSpec) (domain.Series, error) {
+		return volumeOnly{}, nil
+	})
+}
+
+// path parses "price[@seconds][-]" items; "-" marks a tick without a volume.
+// Without "@" the timestamp is the tick's number.
+func path(t *testing.T, spec string) []Tick {
+	t.Helper()
+	items := strings.Fields(spec)
+	ticks := make([]Tick, 0, len(items))
+	for i, item := range items {
+		tick := Tick{N: uint64(i + 1), TS: int64(i+1) * second, Flags: domain.FlagVolume}
+		if rest, found := strings.CutSuffix(item, "-"); found {
+			item, tick.Flags = rest, 0
+		}
+		price, at, hasTime := strings.Cut(item, "@")
+		var err error
+		if tick.Price, err = strconv.ParseFloat(price, 64); err != nil {
+			t.Fatal(err)
+		}
+		if hasTime {
+			s, err := strconv.ParseInt(at, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tick.TS = s * second
+		}
+		ticks = append(ticks, tick)
+	}
+	return ticks
+}
+
+// rule returns a rule "r" at level 100 that fires every time, edited by edit.
+func rule(mode domain.Mode, edit ...func(*Rule)) Rule {
+	r := Rule{Rule: domain.Rule{ID: "r", Symbol: "AAPL", Mode: mode, Level: 100, Rearm: domain.Every}}
+	for _, e := range edit {
+		e(&r)
+	}
+	return r
+}
+
+func TestSemanticsExamples(t *testing.T) {
+	once := func(r *Rule) { r.Rearm = domain.Once }
+	cooldown10 := func(r *Rule) { r.Rearm, r.Cooldown = domain.Cooldown, 10*second }
+	wildcard := func(r *Rule) { r.Symbol = "*" }
+	from := func(n uint64) func(*Rule) { return func(r *Rule) { r.From = n } }
+	until := func(n uint64) func(*Rule) { return func(r *Rule) { r.Until = n } }
+	level := func(l float64) func(*Rule) {
+		return func(r *Rule) { r.Level, r.ID = l, fmt.Sprintf("r%v", l) }
+	}
+	sparse := func(r *Rule) { r.Series.Kind, r.SeriesFromStart = kindVolumeOnly, true }
+	up := func(fireNo, n uint64) Fire { return Fire{"r", "AAPL", fireNo, n, true} }
+	down := func(fireNo, n uint64) Fire { return Fire{"r", "AAPL", fireNo, n, false} }
+
+	tests := []struct {
+		name  string // starts with the number of the rule in docs/semantics.md
+		ticks map[string]string
+		rules []Rule
+		want  []Fire
+	}{
+		{
+			"2 late tick",
+			map[string]string{"AAPL": "99@10 101@8"},
+			[]Rule{rule(domain.CrossAny)},
+			[]Fire{up(1, 2)},
+		},
+		{
+			"3 cooldown on the symbol clock",
+			map[string]string{"AAPL": "99@0 101@20 99@5 101@29 99@30"},
+			[]Rule{rule(domain.CrossAny, cooldown10)},
+			[]Fire{up(1, 2), down(2, 5)},
+		},
+		{
+			"4 tick without a value",
+			map[string]string{"AAPL": "99- 101- 102 99- 98"},
+			[]Rule{rule(domain.CrossAny, sparse)},
+			[]Fire{down(1, 5)},
+		},
+		{
+			"4 tick without a value advances the clock",
+			map[string]string{"AAPL": "99@0 101@1 101@50- 99@2"},
+			[]Rule{rule(domain.CrossAny, sparse, cooldown10)},
+			[]Fire{up(1, 2), down(2, 4)},
+		},
+		{
+			"6 equality is above",
+			map[string]string{"AAPL": "99 100 100 99 100"},
+			[]Rule{rule(domain.CrossAny)},
+			[]Fire{up(1, 2), down(2, 4), up(3, 5)},
+		},
+		{
+			"6 gap",
+			map[string]string{"AAPL": "99 103"},
+			[]Rule{
+				rule(domain.CrossAny, level(99)), rule(domain.CrossAny, level(100)),
+				rule(domain.CrossAny, level(101)), rule(domain.CrossAny, level(102)),
+				rule(domain.CrossAny, level(103)), rule(domain.CrossAny, level(103.5)),
+			},
+			[]Fire{
+				{"r100", "AAPL", 1, 2, true},
+				{"r101", "AAPL", 1, 2, true},
+				{"r102", "AAPL", 1, 2, true},
+				{"r103", "AAPL", 1, 2, true},
+			},
+		},
+		{
+			"7 is_above",
+			map[string]string{"AAPL": "101 102 99 100"},
+			[]Rule{rule(domain.IsAbove)},
+			[]Fire{up(1, 1), up(2, 4)},
+		},
+		{
+			"7 is_below",
+			map[string]string{"AAPL": "100 99 98 100"},
+			[]Rule{rule(domain.IsBelow)},
+			[]Fire{down(1, 2)},
+		},
+		{
+			"8 baseline is silent",
+			map[string]string{"AAPL": "101 102"},
+			[]Rule{rule(domain.CrossUp)},
+			nil,
+		},
+		{
+			"9 is_above fires on insertion",
+			map[string]string{"AAPL": "99 101 102"},
+			[]Rule{rule(domain.IsAbove, from(2))},
+			[]Fire{up(1, 2)},
+		},
+		{
+			"9 crosses waits for a change",
+			map[string]string{"AAPL": "99 101 102 99"},
+			[]Rule{rule(domain.CrossAny, from(2))},
+			[]Fire{down(1, 4)},
+		},
+		{
+			"9 insertion without a value",
+			map[string]string{"AAPL": "101- 102- 103"},
+			[]Rule{rule(domain.IsAbove, from(1), sparse)},
+			[]Fire{up(1, 3)},
+		},
+		{
+			"10 insertion uses the latest value",
+			map[string]string{"AAPL": "101 99- 99"},
+			[]Rule{rule(domain.IsAbove, from(2), sparse)},
+			[]Fire{up(1, 2)},
+		},
+		{
+			"12 wildcard",
+			map[string]string{"AAPL": "150 151", "MSFT": "50 50", "TSLA": "200"},
+			[]Rule{rule(domain.IsAbove, wildcard, func(r *Rule) {
+				r.FromBySymbol = map[string]uint64{"AAPL": 2, "MSFT": 1}
+			})},
+			[]Fire{up(1, 2), {"r", "TSLA", 1, 1, true}},
+		},
+		{
+			"13 every",
+			map[string]string{"AAPL": "99 101 99 101"},
+			[]Rule{rule(domain.CrossUp)},
+			[]Fire{up(1, 2), up(2, 4)},
+		},
+		{
+			"14 once per symbol",
+			map[string]string{"AAPL": "101 99 101", "MSFT": "99 101 99 101"},
+			[]Rule{rule(domain.IsAbove, wildcard, once)},
+			[]Fire{up(1, 1), {"r", "MSFT", 1, 2, true}},
+		},
+		{
+			"15 cooldown ends inclusively",
+			map[string]string{"AAPL": "101@0 99@9 101@10"},
+			[]Rule{rule(domain.IsAbove, cooldown10)},
+			[]Fire{up(1, 1), up(2, 3)},
+		},
+		{
+			"15 insertion firing starts a cooldown",
+			map[string]string{"AAPL": "101@20 101@5 99@29 101@29 99@30"},
+			[]Rule{rule(domain.IsAbove, cooldown10, from(2)), rule(domain.CrossDown, func(r *Rule) { r.ID = "s" })},
+			[]Fire{up(1, 2), {"s", "AAPL", 1, 3, false}, {"s", "AAPL", 2, 5, false}},
+		},
+		{
+			"16 crossing inside a cooldown",
+			map[string]string{"AAPL": "99@0 101@1 99@5 99@11 101@12"},
+			[]Rule{rule(domain.CrossAny, cooldown10)},
+			[]Fire{up(1, 2), up(2, 5)},
+		},
+		{
+			"17 update",
+			map[string]string{"AAPL": "99 101 99"},
+			[]Rule{
+				rule(domain.IsAbove, once, until(2)),
+				rule(domain.IsAbove, once, from(2), func(r *Rule) { r.Level = 100.5 }),
+			},
+			[]Fire{up(1, 2), up(2, 2)},
+		},
+		{
+			"18 deletion",
+			map[string]string{"AAPL": "99 101 99", "MSFT": "99 101"},
+			[]Rule{
+				rule(domain.CrossAny, until(2)),
+				rule(domain.CrossAny, wildcard, func(r *Rule) {
+					r.ID, r.UntilBySymbol = "w", map[string]uint64{"AAPL": 1}
+				}),
+			},
+			[]Fire{up(1, 2)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ticks := map[string][]Tick{}
+			for symbol, spec := range tt.ticks {
+				ticks[symbol] = path(t, spec)
+			}
+			report, err := Check(tt.rules, maps.All(ticks), tt.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !report.Clean() || report.Expected != len(tt.want) {
+				t.Errorf("%+v", report)
+			}
+		})
+	}
+}
+
+// naive evaluates one slot by walking docs/semantics.md literally: it keeps the
+// side and looks at every tick.
+func naive(r *Rule, symbol string, ticks []Tick) []Fire {
+	var fires []Fire
+	var value float64
+	var hasValue, above, hasSide bool
+	var now, quietUntil int64
+	series, err := domain.NewSeries(r.Series)
+	if err != nil {
+		panic(err)
+	}
+	from, until := r.From, r.Until
+	if r.Symbol == "*" {
+		from, until = r.FromBySymbol[symbol], r.UntilBySymbol[symbol]
+	}
+	fire := func(n uint64, up bool) {
+		if r.Rearm == domain.Once && len(fires) > 0 ||
+			r.Rearm == domain.Cooldown && len(fires) > 0 && now < quietUntil {
+			return
+		}
+		quietUntil = now + r.Cooldown
+		fires = append(fires, Fire{r.ID, symbol, uint64(len(fires) + 1), n, up})
+	}
+	for i := range ticks {
+		t := &ticks[i]
+		now = max(now, t.TS)
+		v, ok := series.Update(t)
+		if ok {
+			value, hasValue = v, true
+		}
+		if t.N < from || until != 0 && t.N > until {
+			continue
+		}
+		if t.N > from && !ok || !hasValue {
+			continue
+		}
+		side := value >= r.Level
+		switch {
+		case !hasSide:
+			if r.Mode == domain.IsAbove && side || r.Mode == domain.IsBelow && !side {
+				fire(t.N, side)
+			}
+		case side && !above && r.Mode != domain.CrossDown && r.Mode != domain.IsBelow:
+			fire(t.N, true)
+		case !side && above && r.Mode != domain.CrossUp && r.Mode != domain.IsAbove:
+			fire(t.N, false)
+		}
+		above, hasSide = side, true
+	}
+	return fires
+}
+
+// randomCase returns a world small enough for every combination of mode,
+// rearm, insertion and deletion to meet equal prices, gaps and late ticks.
+func randomCase(rng *rand.Rand, symbols, ticksPerSymbol, rules int) (map[string][]Tick, []Rule) {
+	ticks := map[string][]Tick{}
+	for s := range symbols {
+		ts := make([]Tick, ticksPerSymbol)
+		price, clock := 10, int64(100)
+		for i := range ts {
+			price = min(max(price+rng.IntN(5)-2, 0), 20)
+			if rng.IntN(20) == 0 {
+				price = rng.IntN(21)
+			}
+			clock += int64(rng.IntN(3))
+			ts[i] = Tick{N: uint64(i + 1), Price: float64(price) / 10, TS: (clock - int64(rng.IntN(3))) * second}
+			if rng.IntN(3) > 0 {
+				ts[i].Flags = domain.FlagVolume
+			}
+		}
+		ticks[fmt.Sprintf("S%d", s)] = ts
+	}
+	life := func() (from, until uint64) {
+		if rng.IntN(2) == 0 {
+			from = uint64(rng.IntN(ticksPerSymbol + 1))
+		}
+		if rng.IntN(3) == 0 {
+			until = max(from, 1) + uint64(rng.IntN(ticksPerSymbol))
+		}
+		return from, until
+	}
+	rs := make([]Rule, rules)
+	for i := range rs {
+		r := &rs[i]
+		r.Rule = domain.Rule{
+			ID:       fmt.Sprintf("r%d", i),
+			Symbol:   fmt.Sprintf("S%d", rng.IntN(symbols)),
+			Mode:     domain.Mode(rng.IntN(5)),
+			Level:    float64(rng.IntN(45)-2) / 20,
+			Rearm:    domain.Rearm(rng.IntN(3)),
+			Cooldown: int64(1+rng.IntN(5)) * second,
+		}
+		r.From, r.Until = life()
+		if rng.IntN(3) == 0 {
+			r.Series.Kind, r.SeriesFromStart = kindVolumeOnly, true
+		}
+		if rng.IntN(5) == 0 {
+			r.Symbol = "*"
+			r.FromBySymbol = map[string]uint64{}
+			deleted := rng.IntN(2) == 0
+			if deleted {
+				r.UntilBySymbol = map[string]uint64{}
+			}
+			for symbol := range ticks {
+				from, until := life()
+				r.FromBySymbol[symbol] = from
+				if deleted {
+					r.UntilBySymbol[symbol] = max(from, until, 1)
+				}
+			}
+		}
+	}
+	return ticks, rs
+}
+
+func TestCheckMatchesNaiveEvaluation(t *testing.T) {
+	fired := 0
+	for seed := range uint64(300) {
+		ticks, rules := randomCase(rand.New(rand.NewPCG(seed, 1)), 3, 60, 40)
+		var want []Fire
+		for i := range rules {
+			for symbol := range ticks {
+				if rules[i].Symbol == symbol || rules[i].Symbol == "*" {
+					want = append(want, naive(&rules[i], symbol, ticks[symbol])...)
+				}
+			}
+		}
+		report, err := Check(rules, maps.All(ticks), want)
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		if !report.Clean() {
+			t.Fatalf("seed %d: %+v", seed, report)
+		}
+		fired += len(want)
+	}
+	if fired == 0 {
+		t.Fatal("no rule ever fired")
+	}
+}
+
+func TestOracleCatchesFaults(t *testing.T) {
+	ticks := map[string][]Tick{"AAPL": path(t, "99 101 99 101 99"), "MSFT": path(t, "99 101")}
+	rules := []Rule{rule(domain.CrossAny, func(r *Rule) { r.Symbol = "*" })}
+	correct := []Fire{
+		{"r", "AAPL", 1, 2, true},
+		{"r", "MSFT", 1, 2, true},
+		{"r", "AAPL", 2, 3, false},
+		{"r", "AAPL", 3, 4, true},
+		{"r", "AAPL", 4, 5, false},
+	}
+	tests := []struct {
+		name                            string
+		fault                           func([]Fire) []Fire
+		duplicates, missing, unexpected int
+	}{
+		{"none", func(f []Fire) []Fire { return f }, 0, 0, 0},
+		{"lost", func(f []Fire) []Fire { return slices.Delete(f, 2, 3) }, 0, 1, 0},
+		{"repeated", func(f []Fire) []Fire { return append(f, f[2]) }, 1, 0, 0},
+		{"shifted n", func(f []Fire) []Fire { f[2].N++; return f }, 0, 0, 1},
+		{"wrong direction", func(f []Fire) []Fire { f[2].Up = true; return f }, 0, 0, 1},
+		{"one too many", func(f []Fire) []Fire { return append(f, Fire{"r", "AAPL", 5, 5, true}) }, 0, 0, 1},
+		{"fire_no 0", func(f []Fire) []Fire { f[0].FireNo = 0; return f }, 0, 1, 1},
+		{"unknown rule", func(f []Fire) []Fire { f[0].RuleID = "x"; return f }, 0, 1, 1},
+		{"unknown symbol", func(f []Fire) []Fire { f[0].Symbol = "TSLA"; return f }, 0, 1, 1},
+		{"all lost", func([]Fire) []Fire { return nil }, 0, 5, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.fault(slices.Clone(correct))
+			report, err := Check(rules, maps.All(ticks), got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Expected != len(correct) || report.Got != len(got) ||
+				report.Duplicates != tt.duplicates || report.Missing != tt.missing || report.Unexpected != tt.unexpected ||
+				len(report.FirstDuplicates) != tt.duplicates || len(report.FirstMissing) != tt.missing ||
+				len(report.FirstUnexpected) != tt.unexpected {
+				t.Errorf("%+v", report)
+			}
+			if clean := tt.duplicates+tt.missing+tt.unexpected == 0; report.Clean() != clean {
+				t.Errorf("Clean() = %v", report.Clean())
+			}
+		})
+	}
+}
+
+func TestCheckRefusesToGuess(t *testing.T) {
+	at := func(from, until uint64) Rule {
+		return rule(domain.CrossAny, func(r *Rule) { r.From, r.Until = from, until })
+	}
+	tests := []struct {
+		name  string
+		rules []Rule
+	}{
+		{"series with an unknown start", []Rule{rule(domain.CrossAny, func(r *Rule) { r.From, r.Series.Kind = 1, kindVolumeOnly })}},
+		{"inserted at a tick that never came", []Rule{at(4, 0)}},
+		{"inserted at a tick of an unseen symbol", []Rule{rule(domain.CrossAny, func(r *Rule) { r.Symbol, r.From = "MSFT", 1 })}},
+		{"deleted before it was inserted", []Rule{at(2, 1)}},
+		{"two live versions of one rule", []Rule{at(0, 0), at(2, 0)}},
+		{"ID reused after a deletion", []Rule{at(0, 1), at(2, 0)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ticks := map[string][]Tick{"AAPL": path(t, "99 101 99")}
+			if report, err := Check(tt.rules, maps.All(ticks), nil); err == nil {
+				t.Errorf("no error, report %+v", report)
+			}
+		})
+	}
+}
+
+// BenchmarkCheck has the size of the slice gate: 5 million ticks of 100 symbols
+// against 10,000 rules, a tenth of them wildcards.
+func BenchmarkCheck(b *testing.B) {
+	const symbols, perSymbol, rulesTotal = 100, 50_000, 10_000
+	rng := rand.New(rand.NewPCG(1, 1))
+	ticks := map[string][]Tick{}
+	for s := range symbols {
+		ts, step := make([]Tick, perSymbol), 500
+		for i := range ts {
+			step = min(max(step+rng.IntN(5)-2, 0), 999)
+			ts[i] = Tick{N: uint64(i + 1), TS: int64(i) * second, Price: float64(step) / 20}
+		}
+		ticks[fmt.Sprintf("S%d", s)] = ts
+	}
+	rules := make([]Rule, rulesTotal)
+	for i := range rules {
+		rules[i].Rule = domain.Rule{
+			ID: fmt.Sprintf("r%d", i), Symbol: fmt.Sprintf("S%d", i%symbols),
+			Level: float64(rng.IntN(1000)) / 20, Rearm: domain.Every,
+		}
+		if i%10 == 0 {
+			rules[i].Symbol = "*"
+		}
+	}
+	var got []Fire
+	rulesOn := groupBySymbol(rules)
+	for symbol, ts := range ticks {
+		slots, err := evaluate(symbol, livesOn(symbol, rulesOn), ts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		for _, s := range slots {
+			for i, e := range s.events {
+				got = append(got, Fire{s.ruleID, symbol, uint64(i + 1), e.n, e.up})
+			}
+		}
+	}
+	for b.Loop() {
+		report, err := Check(rules, maps.All(ticks), got)
+		if err != nil || !report.Clean() {
+			b.Fatal(report, err)
+		}
+	}
+	b.ReportMetric(float64(symbols*perSymbol)*float64(b.N)/b.Elapsed().Seconds(), "ticks/s")
+	b.ReportMetric(float64(len(got)), "firings")
+}
