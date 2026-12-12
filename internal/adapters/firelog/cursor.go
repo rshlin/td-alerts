@@ -3,94 +3,266 @@ package firelog
 import (
 	"context"
 	"fmt"
-	"sort"
 	"sync"
+	"time"
 
 	"td-alerts/internal/ports"
 )
 
-// cursor is used by one goroutine, except for wakeup.
+// lossyBehind is how many firings a lossy cursor may be behind the head, about
+// as many as fit in the 256 KiB buffer of one write.
+const lossyBehind = 1024
+
+// cursor is used by one goroutine, except for wakeup and what mu guards.
 type cursor struct {
 	log    *Log
 	owner  *owner // nil = all owners
+	lossy  bool
 	set    *cursorSet
 	wakeup chan struct{} // capacity 1
+	recv   []int64       // reused by every Next
 
+	mu sync.Mutex // held while copying out of the log
 	// scan is the position up to which the log has been looked through. It moves
 	// to the head even when nothing on the way belonged to the owner.
-	scan   uint64
-	resync bool    // the start position does not exist
-	recv   []int64 // reused by every Next
+	scan uint64
+	// held is the position up to which the cursor no longer needs the log: scan
+	// as of the last Commit.
+	held      uint64
+	aboveHead bool // the start position does not exist
+	closed    bool
+	inNext    bool
+	pending   bool      // Next returned something that is not committed yet
+	since     time.Time // when pending became true, or else the last sign of life
 }
 
 // Open implements ports.Journal. An owner not seen before is registered.
 func (l *Log) Open(name string, lastEventID uint64, hasLast bool) ports.Cursor {
-	c := &cursor{log: l, set: &l.all, wakeup: make(chan struct{}, 1)}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c := &cursor{set: &l.all}
 	if name != "" {
-		idx := l.Owner(name)
-		c.owner = l.owners.load()[idx]
+		idx := l.owner(name)
+		c.owner = (*l.owners.Load())[idx]
 		c.set = &c.owner.cursors
+		c.owner.open++
 	}
+	head := l.head.Load()
 	switch {
 	case hasLast:
-		head := l.head.Load()
 		c.scan = min(lastEventID, head)
-		c.resync = lastEventID > head
+		c.aboveHead = lastEventID > head
 	case c.owner != nil:
 		c.scan = c.owner.committed.Load()
 	default:
-		c.scan = l.head.Load()
+		c.scan = head
 	}
-	c.set.add(c)
+	l.register(c)
 	return c
 }
 
-// Next implements ports.Cursor. It fills at most cap(dst) bytes, but returns at
-// least one frame even if that is larger. recv has the receive time of each
-// frame and is valid until the following call. On resync out is the resync
-// event and recv is empty.
-func (c *cursor) Next(ctx context.Context, dst []byte) (out []byte, recv []int64, resync bool, err error) {
-	if c.resync {
-		c.resync = false
-		c.scan = c.log.head.Load()
-		return fmt.Appendf(dst[:0], "id: %d\nevent: resync\ndata: {\"head\":%d}\n\n", c.scan, c.scan), nil, true, nil
+// OpenLossy implements ports.Journal. It fails only on a closed log.
+func (l *Log) OpenLossy() (ports.Cursor, error) {
+	if l.closed() {
+		return nil, ErrClosed
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c := &cursor{set: &l.all, lossy: true, scan: l.head.Load()}
+	l.register(c)
+	return c, nil
+}
+
+// register needs mu.
+func (l *Log) register(c *cursor) {
+	c.log = l
+	c.wakeup = make(chan struct{}, 1)
+	c.held = c.scan
+	c.since = l.cfg.Clock.Now()
+	l.open[c] = struct{}{}
+	c.set.add(c)
+}
+
+// Next implements ports.Cursor. It fills at most cap(dst) bytes, but returns at
+// least one frame even if that is larger. recv is empty on resync.
+func (c *cursor) Next(ctx context.Context, dst []byte) (out []byte, recv []int64, resync bool, err error) {
 	for {
-		// The cursor is registered since Open, so an Append that this load
-		// misses leaves a token in wakeup.
-		if head := c.log.head.Load(); head > c.scan {
-			if out = c.collect(dst[:0], head); len(out) > 0 {
-				return out, c.recv, false, nil
-			}
+		// Looked at before the log, so that the last firings are still delivered.
+		closed := c.log.closed()
+		out, resync, err = c.poll(dst[:0])
+		if err != nil {
+			return out, nil, false, err
 		}
+		if len(out) > 0 {
+			c.log.signal() // its write deadline starts now
+			return out, c.recv, resync, nil
+		}
+		if closed {
+			c.leave()
+			return out, nil, false, ErrClosed
+		}
+		// The cursor is registered since Open, so an Append that poll missed
+		// leaves a token in wakeup.
 		select {
 		case <-c.wakeup:
+		case <-c.log.done:
 		case <-ctx.Done():
-			return dst[:0], nil, false, ctx.Err()
+			c.leave()
+			return out, nil, false, ctx.Err()
 		}
+	}
+}
+
+// poll returns what is ready, if anything.
+func (c *cursor) poll(dst []byte) (out []byte, resync bool, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return dst, false, ErrClosed
+	}
+	c.inNext = true
+	c.recv = c.recv[:0]
+	evicted := c.evicted()
+	head := c.log.head.Load() // after evicted, so it is not below it
+	switch {
+	case c.lossy:
+		if c.scan < evicted || head-c.scan > lossyBehind {
+			// Not to the head itself: in a storm nothing would ever be delivered.
+			c.scan = max(head-1, evicted)
+		}
+	case c.aboveHead || c.scan < evicted:
+		c.aboveHead = false
+		c.scan, c.held = head, head
+		c.log.resyncs.Add(1)
+		c.handOut()
+		return fmt.Appendf(dst, "id: %d\nevent: resync\ndata: {\"head\":%d}\n\n", head, head), true, nil
+	}
+	if out = c.collect(dst, head); len(out) > 0 {
+		c.handOut()
+	} else if !c.pending {
+		c.settle()
+	}
+	return out, false, nil
+}
+
+// evicted returns the latest evicted seq among those the cursor would deliver.
+func (c *cursor) evicted() uint64 {
+	if c.owner != nil {
+		return c.owner.lost.Load()
+	}
+	return c.log.evicted.Load()
+}
+
+func (c *cursor) handOut() {
+	c.inNext = false
+	if !c.pending {
+		c.pending = true
+		c.since = c.log.cfg.Clock.Now()
+	}
+}
+
+// settle records that everything up to scan was delivered. It needs mu: evict
+// must not see the new held before the owner's position has moved.
+func (c *cursor) settle() {
+	if c.owner != nil {
+		c.owner.commit(c.scan)
+	}
+	c.held = c.scan
+}
+
+// leave ends a Next that returns nothing.
+func (c *cursor) leave() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.inNext = false
+	if !c.pending {
+		c.since = c.log.cfg.Clock.Now()
 	}
 }
 
 // Commit implements ports.Cursor.
 func (c *cursor) Commit() {
-	if c.owner != nil {
-		c.owner.commit(c.scan)
-	}
+	c.mu.Lock()
+	c.settle()
+	c.pending = false
+	c.since = c.log.cfg.Clock.Now()
+	c.mu.Unlock()
+	c.log.signal()
 }
 
 // Close implements ports.Cursor.
-func (c *cursor) Close() { c.set.remove(c) }
+func (c *cursor) Close() {
+	l := c.log
+	l.mu.Lock()
+	if _, ok := l.open[c]; ok {
+		delete(l.open, c)
+		c.set.remove(c)
+		if c.owner != nil {
+			c.owner.open--
+			c.owner.idleSince = l.cfg.Clock.Now()
+		}
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+	}
+	l.mu.Unlock()
+	l.signal()
+}
+
+// needs reports whether a firing up to last is still to be delivered, and until
+// when the cursor is live if it does not move.
+func (c *cursor) needs(last uint64, now time.Time) (needs bool, until time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.held >= last {
+		return false, time.Time{}
+	}
+	if c.held < c.evicted() {
+		return true, now // it gets a resync, so nothing is worth keeping for it
+	}
+	if c.owner != nil {
+		if seqs := c.owner.index.after(c.held); len(seqs) == 0 || seqs[0] > last {
+			return false, time.Time{}
+		}
+	}
+	return true, c.deadline(now)
+}
+
+func (c *cursor) liveUntil(now time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.deadline(now)
+}
+
+// deadline needs mu. A cursor waiting in Next is not late: the next move is ours.
+func (c *cursor) deadline(now time.Time) time.Time {
+	switch {
+	case c.lossy:
+		return now
+	case c.inNext && !c.pending:
+		return now.Add(c.log.cfg.WriteDeadline)
+	default:
+		return c.since.Add(c.log.cfg.WriteDeadline)
+	}
+}
+
+// waitForCopy returns when a copy that was going on has ended.
+func (c *cursor) waitForCopy() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+}
 
 // collect appends the frames after scan to out until out is full or scan
-// reaches head.
+// reaches head. It needs mu, and scan must not be evicted.
 func (c *cursor) collect(out []byte, head uint64) []byte {
 	limit := cap(out) // a first frame that is larger makes out grow
-	c.recv = c.recv[:0]
-	chunks := c.log.chunks.load()
+	var from *chunk
 	// take reports whether seq still fitted.
 	take := func(seq uint64) bool {
-		chunks = chunks[sort.Search(len(chunks)-1, func(i int) bool { return chunks[i+1].first > seq }):]
-		frame, recv := chunks[0].frame(seq)
+		if from == nil || seq >= from.end.Load() {
+			from = c.log.chunks.find(func(k *chunk) bool { return seq < k.end.Load() })
+		}
+		frame, recv := from.frame(seq)
 		if len(out) > 0 && len(out)+len(frame) > limit {
 			return false
 		}
@@ -125,8 +297,7 @@ func (c *cursor) collect(out []byte, head uint64) []byte {
 	return out
 }
 
-// cursorSet holds the open cursors with the same filter. The lock is held only
-// to change or to signal the set, never while a cursor reads.
+// cursorSet holds the open cursors with the same filter, to be woken together.
 type cursorSet struct {
 	mu      sync.Mutex
 	cursors map[*cursor]struct{}
