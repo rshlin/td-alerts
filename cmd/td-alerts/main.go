@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -27,9 +26,6 @@ func run() error {
 		return err
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: settings.LogLevel})))
-	if settings.Feed != "none" {
-		return fmt.Errorf("FEED: %s is not connected yet", settings.Feed)
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -39,6 +35,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	slog.Info("started", "http", s.Addr(), "shards", settings.Shards)
+	slog.Info("started", "http", s.Addr(), "shards", settings.Shards, "feed", settings.Feed)
 	return s.Run(ctx)
 }

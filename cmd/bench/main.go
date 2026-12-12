@@ -2,6 +2,8 @@
 // once. The engine runs in this process and reads the feed from memory, but its rules
 // and its alerts go over HTTP on the loopback interface. The environment variables of
 // cmd/td-alerts apply, except for those of the feed, the address and the rule store.
+// With -flood-url the feed comes from a cmd/flood process instead, which must have been
+// started with -runs 0 and decides about the ticks.
 // The exit code is 1 if anything is wrong.
 package main
 
@@ -34,7 +36,9 @@ type options struct {
 
 	clients, reconnects int
 
-	seed       uint64
+	seed           uint64
+	floodURL, feed string
+
 	cpuProfile string
 	json       bool
 }
@@ -59,6 +63,8 @@ func parseOptions() (options, error) {
 	flag.IntVar(&o.clients, "clients", 4, "alert streams; the rules are divided between their owners")
 	flag.IntVar(&o.reconnects, "reconnects", 0, "connections of clients to cut during the flood")
 	flag.Uint64Var(&o.seed, "seed", 1, "seed of the flood, the rules and the cuts")
+	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections, -skew, -late and -duplicates, and due to receipt is not measured")
+	flag.StringVar(&o.feed, "feed", "ws", "format of the feed from -flood-url: ws, ndjson or sse")
 	flag.StringVar(&o.cpuProfile, "cpuprofile", "", "write a CPU profile of the flood to this file")
 	flag.BoolVar(&o.json, "json", false, "print the report as JSON")
 	flag.Parse()
@@ -71,8 +77,6 @@ func parseOptions() (options, error) {
 		return o, errors.New("-symbols, -connections and -clients must be positive")
 	case o.rate < 0 || o.rules < 0 || o.wildcard < 0 || o.pairs < 0 || o.churn < 0 || o.reconnects < 0:
 		return o, errors.New("a count must not be negative")
-	case o.pairs > 0 && o.connections > 1:
-		return o, errors.New("-pairs: the order of two symbols is defined only with -connections 1")
 	case o.skew < 0 || o.skew > 1 || o.reachable < 0 || o.reachable > 1:
 		return o, errors.New("-skew and -reachable must be between 0 and 1")
 	case o.late < 0 || o.duplicates < 0 || o.late+o.duplicates > 1:

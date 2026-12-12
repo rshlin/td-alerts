@@ -456,7 +456,7 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 	if _, err := e.CreateRules(t.Context(), nil); err != nil { // the engine is up
 		t.Fatal(err)
 	}
-	c := e.newConnection()
+	c := e.newConnection(new(notices))
 	framer := framing.NDJSON().NewFramer(io.Discard)
 	once := func() {
 		if _, err := c.consume(framer, feed, 1); err != nil {

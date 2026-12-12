@@ -139,9 +139,9 @@ func (c *client) handshake(raw net.Conn, u *url.URL) ([]byte, error) {
 	_ = resp.Body.Close()
 	switch got := resp.Header; {
 	case !strings.EqualFold(got.Get("Upgrade"), "websocket"),
-		!strings.Contains(strings.ToLower(got.Get("Connection")), "upgrade"):
+		!strings.Contains(strings.ToLower(strings.Join(got.Values("Connection"), ",")), "upgrade"):
 		return nil, errors.New("the server did not upgrade to websocket")
-	case got.Get("Sec-WebSocket-Accept") != acceptKey(key):
+	case got.Get("Sec-WebSocket-Accept") != AcceptKey(key):
 		return nil, errors.New("wrong Sec-WebSocket-Accept")
 	case got.Get("Sec-WebSocket-Extensions") != "":
 		return nil, errors.New("the server chose an extension that was not offered")
@@ -156,7 +156,8 @@ func (c *client) handshake(raw net.Conn, u *url.URL) ([]byte, error) {
 	return br.Peek(br.Buffered())
 }
 
-func acceptKey(key string) string {
+// AcceptKey returns the server's answer to a Sec-WebSocket-Key.
+func AcceptKey(key string) string {
 	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 	return base64.StdEncoding.EncodeToString(sum[:])
 }
