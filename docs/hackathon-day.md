@@ -87,7 +87,7 @@ jq -Rn '[inputs | fromjson? | if type=="array" then .[] else . end | select(.pri
 Both skip lines that are not JSON, such as a last one that Ctrl-C has cut. `compared: 0` means
 that the names are others: change `.price`, `.symbol`, `.timestamp` and `.day_volume` in the
 second command, `.event` and `.symbol` in the first. If the ticks are inside an envelope,
-write `fromjson? | .data? |` for `fromjson? |`, with the name of its key.
+write `fromjson? | .data? // empty |` for `fromjson? |`, with the name of its key.
 
 **Then answer these:**
 
