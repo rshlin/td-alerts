@@ -104,8 +104,8 @@ independently. In the examples `L` is the rule's level, and the mode is
     insertion under rules 9 and 10. A symbol seen later starts with its first
     value as the baseline. Each shard creates wildcard slots only for the first
     symbols it sees, up to a configured number. Later symbols are not evaluated by
-    wildcard rules and are counted in `wildcard_overflow`; rules that name a symbol
-    are not affected by the limit.
+    wildcard rules: each of their ticks is counted in `wildcard_overflow` while a
+    wildcard rule is live. Rules that name a symbol are not affected by the limit.
     *Example: `is_above *` at L=100, added when AAPL is 150 and MSFT 50, fires for
     AAPL at once; TSLA appears later at 200 and fires on its first tick.*
 

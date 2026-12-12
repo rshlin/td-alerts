@@ -108,7 +108,7 @@ func (s *Shard) remove(ids []string) []RuleAck {
 
 		for _, slotID := range live.slots {
 			s.withdraw(slotID)
-			*s.slots.at(slotID) = slot{}
+			s.slots.remove(slotID)
 		}
 		s.stats.Slots -= len(live.slots)
 		live.rule = nil

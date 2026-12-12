@@ -66,7 +66,7 @@ func NewShard(cfg ShardConfig, sink FiringSink, first *FiringBatch) *Shard {
 // slot is the state of one (rule, symbol) pair. It fills one cache line, with what
 // a firing needs copied from the rule.
 type slot struct {
-	rule   *Rule   // nil once the rule is deleted
+	rule   *Rule
 	series *series // where the slot is indexed
 	fireNo uint64  // of the latest firing; survives updates
 	until  int64   // silent while the symbol clock is below it
@@ -80,9 +80,11 @@ const slotChunk = 4096
 
 // slotTable is an array of slots that grows without moving them: doubling a flat
 // one would stall the shard while a flood of new symbols meets wildcard rules.
+// Slots are not reused, but a chunk goes when all slotChunk of them are removed.
 type slotTable struct {
-	chunks []*[slotChunk]slot
-	n      uint32
+	chunks  []*[slotChunk]slot
+	removed []uint32 // per chunk
+	n       uint32
 }
 
 func (t *slotTable) at(id uint32) *slot { return &t.chunks[id/slotChunk][id%slotChunk] }
@@ -90,9 +92,20 @@ func (t *slotTable) at(id uint32) *slot { return &t.chunks[id/slotChunk][id%slot
 func (t *slotTable) add() (id uint32) {
 	if t.n%slotChunk == 0 {
 		t.chunks = append(t.chunks, new([slotChunk]slot))
+		t.removed = append(t.removed, 0)
 	}
 	t.n++
 	return t.n - 1
+}
+
+// remove must be called once per slot; at(id) is invalid afterwards.
+func (t *slotTable) remove(id uint32) {
+	*t.at(id) = slot{}
+	chunk := id / slotChunk
+	t.removed[chunk]++
+	if t.removed[chunk] == slotChunk {
+		t.chunks[chunk] = nil
+	}
 }
 
 // event is the value change a firing comes from.

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -373,8 +374,15 @@ func TestShardMatchesNaive(t *testing.T) {
 			switch rng.IntN(8) {
 			case 0, 1:
 				var rules []*domain.Rule
-				for range 1 + rng.IntN(4) {
+				size, large := 1+rng.IntN(4), rng.IntN(100) == 0
+				if large { // finished slots then make LevelIndex.Remove compact
+					size = 300
+				}
+				for range size {
 					r := randomRule()
+					if large && rng.IntN(8) > 0 {
+						r.Rearm, r.Cooldown = domain.Once, 0
+					}
 					if !slices.ContainsFunc(rules, func(o *domain.Rule) bool { return o.ID == r.ID }) {
 						rules = append(rules, r)
 					}
@@ -501,6 +509,31 @@ func TestInsertAboveLevelFiresOnce(t *testing.T) {
 	if !slices.Equal(rec.got, want) {
 		t.Errorf("got %q, want %q", rec.got, want)
 	}
+}
+
+func TestDeletedWildcardRulesReleaseTheirMemory(t *testing.T) {
+	const symbols, cycles = 1000, 200
+	shard, _ := newCountedShard(0)
+	for i := range symbols {
+		shard.Apply(ticks(fmt.Sprintf("SYM%d", i), 1))
+	}
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := heap()
+	for i := range cycles {
+		id := fmt.Sprint(i)
+		shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{{ID: id, Symbol: "*", Level: 2}}})
+		shard.Exec(domain.Command{Kind: domain.CmdDelete, RuleIDs: []string{id}})
+	}
+	// Every cycle uses 1000 new slots of 64 bytes.
+	if grown := heap() - before; grown > cycles*symbols*64/10 {
+		t.Errorf("the heap grew by %d bytes", grown)
+	}
+	runtime.KeepAlive(shard)
 }
 
 // countingSink counts firings and hands the same batches back.
