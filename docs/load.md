@@ -56,13 +56,13 @@ from the injected release.
 
 ### Memory
 
-RSS is not flat while the daily worker makes its first pass over 5000 symbols. That pass takes about
-11–14 minutes at the daily share of the budget (549 a minute).
+RSS is not flat while the daily worker makes its first pass over 5000 symbols. That pass is estimated at
+10–14 minutes at the daily share of the budget (549 a minute); no run completed it.
 
 In both heap profiles the largest entry is `marketdata/service.parseTable`, the daily candle cache: about
 500+ bars × 5 columns for each daily symbol. It held 153 MB after 10 minutes and 196 MB after 16 minutes,
-and it grows by about 40–60 KB per daily symbol loaded. The cache is bounded by the symbols with live
-rules: an entry is dropped once it has expired. So it should level off at about 5000 × 60 KB ≈ 300 MB
+about 36 KB per daily answer (run A: 153 MB / 4201 calls). The cache is bounded by the symbols with live
+rules: an entry is dropped once it has expired. So it should level off at about 5000 × 36 KB ≈ 180 MB
 when every daily symbol is cached. These runs did not last long enough to show that plateau; the
 warm-up run was stopped at 16 minutes.
 
