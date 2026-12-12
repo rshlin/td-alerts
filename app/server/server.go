@@ -116,7 +116,7 @@ func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface, o
 	// not a bare redirect.
 	r.RedirectTrailingSlash = false
 	r.RedirectFixedPath = false
-	// Handlers get *gin.Context as their context; let it carry the request's cancellation.
+	// The access log and recovery log with *gin.Context; let it see the request context.
 	r.ContextWithFallback = true
 
 	r.Use(requestID, accessLog(logger), recovery(logger), unescapePathParams, limitBody(cfg.MaxBodyBytes))
@@ -131,7 +131,7 @@ func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface, o
 		r.GET("/metrics", gin.WrapH(o.metrics))
 	}
 
-	handler := api.NewStrictHandlerWithOptions(ssi, nil, api.StrictGinServerOptions{
+	handler := api.NewStrictHandlerWithOptions(requestContext{ssi}, nil, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc:  requestError,
 		HandlerErrorFunc:         handlerError(logger),
 		ResponseErrorHandlerFunc: responseError(logger),
