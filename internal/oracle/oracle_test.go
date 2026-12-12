@@ -17,13 +17,23 @@ const second = int64(1e9)
 // kindVolumeOnly is the price on ticks with a volume and no value on the others.
 const kindVolumeOnly domain.SeriesKind = 200
 
+// kindClock is the timestamp in seconds.
+const kindClock domain.SeriesKind = 201
+
 type volumeOnly struct{}
 
 func (volumeOnly) Update(t *Tick) (float64, bool) {
 	return t.Price, t.Flags&domain.FlagVolume != 0
 }
 
+type clock struct{}
+
+func (clock) Update(t *Tick) (float64, bool) { return float64(t.TS / second), true }
+
 func init() {
+	domain.RegisterSeries(kindClock, func(domain.SeriesSpec) (domain.Series, error) {
+		return clock{}, nil
+	})
 	domain.RegisterSeries(kindVolumeOnly, func(domain.SeriesSpec) (domain.Series, error) {
 		return volumeOnly{}, nil
 	})
@@ -76,6 +86,8 @@ func TestSemanticsExamples(t *testing.T) {
 		return func(r *Rule) { r.Level, r.ID = l, fmt.Sprintf("r%v", l) }
 	}
 	sparse := func(r *Rule) { r.Series.Kind, r.SeriesFromStart = kindVolumeOnly, true }
+	// keepsSeries never fires; it keeps the series of the other rule running.
+	keepsSeries := rule(domain.CrossAny, sparse, func(r *Rule) { r.ID, r.Level = "k", 0 })
 	up := func(fireNo, n uint64) Fire { return Fire{"r", "AAPL", fireNo, n, true} }
 	down := func(fireNo, n uint64) Fire { return Fire{"r", "AAPL", fireNo, n, false} }
 
@@ -96,6 +108,12 @@ func TestSemanticsExamples(t *testing.T) {
 			map[string]string{"AAPL": "99@0 101@20 99@5 101@29 99@30"},
 			[]Rule{rule(domain.CrossAny, cooldown10)},
 			[]Fire{up(1, 2), down(2, 5)},
+		},
+		{
+			"3 series on the symbol clock",
+			map[string]string{"AAPL": "1@99 1@101 1@98 1@102"},
+			[]Rule{rule(domain.CrossAny, func(r *Rule) { r.Series.Kind, r.SeriesFromStart = kindClock, true })},
+			[]Fire{up(1, 2)},
 		},
 		{
 			"4 tick without a value",
@@ -163,13 +181,13 @@ func TestSemanticsExamples(t *testing.T) {
 		{
 			"9 insertion without a value",
 			map[string]string{"AAPL": "101- 102- 103"},
-			[]Rule{rule(domain.IsAbove, from(1), sparse)},
+			[]Rule{keepsSeries, rule(domain.IsAbove, from(1), sparse)},
 			[]Fire{up(1, 3)},
 		},
 		{
 			"10 insertion uses the latest value",
 			map[string]string{"AAPL": "101 99- 99"},
-			[]Rule{rule(domain.IsAbove, from(2), sparse)},
+			[]Rule{keepsSeries, rule(domain.IsAbove, from(2), sparse)},
 			[]Fire{up(1, 2)},
 		},
 		{
@@ -274,7 +292,9 @@ func naive(r *Rule, symbol string, ticks []Tick) []Fire {
 	for i := range ticks {
 		t := &ticks[i]
 		now = max(now, t.TS)
-		v, ok := series.Update(t)
+		clocked := *t
+		clocked.TS = now
+		v, ok := series.Update(&clocked)
 		if ok {
 			value, hasValue = v, true
 		}
@@ -329,7 +349,7 @@ func randomCase(rng *rand.Rand, symbols, ticksPerSymbol, rules int) (map[string]
 		}
 		return from, until
 	}
-	rs := make([]Rule, rules)
+	rs := make([]Rule, rules, rules+1)
 	for i := range rs {
 		r := &rs[i]
 		r.Rule = domain.Rule{
@@ -360,6 +380,10 @@ func randomCase(rng *rand.Rand, symbols, ticksPerSymbol, rules int) (map[string]
 			}
 		}
 	}
+	// Keeps the series running, so that rules inserted later are predictable.
+	rs = append(rs, rule(domain.CrossAny, func(r *Rule) {
+		r.Symbol, r.Level, r.Series.Kind, r.SeriesFromStart = "*", 1, kindVolumeOnly, true
+	}))
 	return ticks, rs
 }
 
@@ -449,6 +473,13 @@ func TestCheckRefusesToGuess(t *testing.T) {
 		{"deleted before it was inserted", []Rule{at(2, 1)}},
 		{"two live versions of one rule", []Rule{at(0, 0), at(2, 0)}},
 		{"ID reused after a deletion", []Rule{at(0, 1), at(2, 0)}},
+		{"update changes the symbol", []Rule{at(0, 1), rule(domain.CrossAny, func(r *Rule) { r.Symbol = "MSFT" })}},
+		{"series without a live rule in between", []Rule{
+			rule(domain.CrossAny, func(r *Rule) { r.Series.Kind, r.SeriesFromStart, r.Until = kindVolumeOnly, true, 1 }),
+			rule(domain.CrossAny, func(r *Rule) {
+				r.ID, r.Series.Kind, r.SeriesFromStart, r.From = "s", kindVolumeOnly, true, 2
+			}),
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

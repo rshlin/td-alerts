@@ -39,7 +39,8 @@ type Rule struct {
 	UntilBySymbol map[string]uint64
 
 	// SeriesFromStart states that the series has run since the first tick of the
-	// symbol. Every rule on a series other than last needs it.
+	// symbol. Every rule on a series other than last needs it. Check also needs
+	// the rules that kept the series running until this one was inserted.
 	SeriesFromStart bool
 }
 
@@ -87,10 +88,16 @@ func firstSamples(a, b []string) []string {
 // ticks in arrival order; Check reads the slices concurrently while it iterates.
 // An error means that the input does not determine the firings.
 func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, error) {
+	symbolOf := make(map[string]string, len(rules))
 	for i := range rules {
-		if r := &rules[i]; r.Series.Kind != domain.KindLast && !r.SeriesFromStart {
+		r := &rules[i]
+		if r.Series.Kind != domain.KindLast && !r.SeriesFromStart {
 			return Report{}, fmt.Errorf("rule %s: the first tick of its series is unknown", r.ID)
 		}
+		if symbol, ok := symbolOf[r.ID]; ok && symbol != r.Symbol {
+			return Report{}, fmt.Errorf("rule %s: an update changes its symbol from %s to %s", r.ID, symbol, r.Symbol)
+		}
+		symbolOf[r.ID] = r.Symbol
 	}
 	rulesOn := groupBySymbol(rules)
 	gotOn := map[string][]*Fire{}
@@ -214,11 +221,12 @@ func livesOn(symbol string, rulesOn map[string][]*Rule) []*life {
 // seriesRules is a series with the rules on it. All of them see the same values,
 // so the side a rule was on before a tick follows from the previous value.
 type seriesRules struct {
-	series   domain.Series
-	value    float64 // the latest one, if hasValue
-	hasValue bool
-	byLevel  []*life // including those not inserted yet and those deleted
-	waiting  []*life // inserted before the first value
+	series    domain.Series
+	runsUntil uint64  // the last tick with a live rule, among the rules added so far
+	value     float64 // the latest one, if hasValue
+	hasValue  bool
+	byLevel   []*life // including those not inserted yet and those deleted
+	waiting   []*life // inserted before the first value
 }
 
 // evaluate returns the firings of every slot of symbol.
@@ -240,6 +248,10 @@ func evaluate(symbol string, lives []*life, ticks []Tick) ([]*slot, error) {
 			bySpec[l.rule.Series] = s
 			all = append(all, s)
 		}
+		if l.rule.Series.Kind != domain.KindLast && l.from > s.runsUntil {
+			return nil, fmt.Errorf("rule %s was inserted after tick %d, when no rule had kept its series running", l.rule.ID, l.from)
+		}
+		s.runsUntil = max(s.runsUntil, l.until)
 		s.byLevel = append(s.byLevel, l)
 	}
 	for _, s := range all {
@@ -260,14 +272,16 @@ func evaluate(symbol string, lives []*life, ticks []Tick) ([]*slot, error) {
 	}
 	insert(0, 0)
 	lastN, now := uint64(0), int64(math.MinInt64)
+	var t Tick
 	for i := range ticks {
-		t := &ticks[i]
+		t = ticks[i]
 		if t.N <= lastN {
 			return nil, fmt.Errorf("tick %d follows tick %d", t.N, lastN)
 		}
 		lastN, now = t.N, max(now, t.TS)
+		t.TS = now
 		for _, s := range all {
-			if v, ok := s.series.Update(t); ok {
+			if v, ok := s.series.Update(&t); ok {
 				s.next(v, t.N, now)
 			}
 		}
@@ -296,7 +310,7 @@ func linkVersions(lives []*life) ([]*slot, error) {
 			s = &slot{ruleID: l.rule.ID}
 			byID[l.rule.ID] = s
 			slots = append(slots, s)
-		} else if s.last.until != l.from || s.last.rule.Symbol != l.rule.Symbol {
+		} else if s.last.until != l.from {
 			return nil, fmt.Errorf("rule %s: the version inserted after tick %d does not continue the one before it", l.rule.ID, l.from)
 		}
 		l.slot, s.last = s, l
