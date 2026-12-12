@@ -117,8 +117,8 @@ parseComparison 6.5 MB, `(*Series).apply` 4.1 MB.
 1. **`tdalerts_alert_latency_seconds` is never observed.** Nothing calls `Metrics.AlertLatency`.
 2. **`tdalerts_api_credits_total` and `_left` stay 0.** `wireMarketData` builds the service with
    `marketdata.Options{}` and no metrics, and `CreditsLeft` has no caller.
-3. **The daily cache keeps 500+ bars × 5 columns for each daily symbol** (≈ 60 KB). With 5000 symbols
-   that is about 300 MB of RSS. It is bounded, but it is the largest memory cost. It could keep only the
+3. **The daily cache keeps 500+ bars × 5 columns for each daily symbol** (≈ 36 KB). With 5000 symbols
+   that is about 180 MB. It is bounded, but it is the largest memory cost. It could keep only the
    tail that the rules need.
 4. **The feed takes 20–30 s to resubscribe 500 symbols after a drop.** The stub keeps a dropped
    connection's symbols for 10 s, so the first subscribe hits the 500 limit; it is retried after
