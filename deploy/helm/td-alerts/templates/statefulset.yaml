@@ -6,8 +6,6 @@ metadata:
   labels:
     {{- include "td-alerts.labels" . | nindent 4 }}
 spec:
-  # Fixed at 1, not a value: one process owns one SQLite file. More replicas would need the
-  # path in README "Running several instances" (Postgres, symbol leases), which is not built.
   {{- /* More than one replica needs the Postgres store (checked in _helpers: td-alerts.replicas). */}}
   replicas: {{ include "td-alerts.replicas" . }}
   {{- /* Pod DNS names (CLUSTER_ADVERTISE_URL) need a headless governing Service. serviceName is immutable on a live StatefulSet, so it only switches with replicaCount > 1. */}}

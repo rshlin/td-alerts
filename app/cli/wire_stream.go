@@ -52,6 +52,7 @@ func wireStream(w *wiring) error {
 	cfg := w.cfg.Stream.Config
 	var store streamStore
 	if w.store.pg {
+		// SHARDING(S2): pass the fence: streampg.NewStore(w.store.write, streampg.WithFence(w.fence)).
 		store = streampg.NewStore(w.store.write)
 	} else {
 		store = streamlite.NewStore(w.store.write)
@@ -65,6 +66,7 @@ func wireStream(w *wiring) error {
 		// A live correction for a candle no longer kept or an untracked interval (ADR 0009).
 		deps.CorrectionIgnored = func() { w.metrics.TickDropped("correction_ignored") }
 	}
+	// SHARDING(S2): pass the ownership to the engine and the stream: service.WithOwnership(w.ownership).
 	w.engine = service.New(cfg, w.parser, deps)
 	for _, sk := range w.engine.Restore(snap) {
 		// The rule stays stored and listed; it is not evaluated until it compiles again.

@@ -48,10 +48,12 @@ func newNewsWorker(w *wiring, now func() time.Time) *newsworker.Worker {
 	cfg := w.cfg.News
 	var store service.Store
 	if w.store.pg {
+		// SHARDING(S5): pass the fence: newspg.WithFence(w.fence).
 		store = newspg.NewStore(w.store.write, w.store.read)
 	} else {
 		store = newslite.NewStore(w.store.write, w.store.read)
 	}
+	// SHARDING(S5): pass the ownership to the checker/worker: WithOwnership(w.ownership).
 	checker := service.NewChecker(w.marketData, w.dailyData, store, w.parser,
 		service.Paging{PageSize: cfg.PageSize, MaxPages: cfg.MaxPages}, now, rand.Text)
 	return newsworker.New(checker, cfg.Worker, now, w.logger)
