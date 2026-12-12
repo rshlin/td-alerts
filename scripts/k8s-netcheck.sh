@@ -49,7 +49,11 @@ pod="$release-0"
 svc="$release"
 
 # a. the engine pod and its volume
-read -r ready restarts pod_ip < <(k get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status} {.status.containerStatuses[0].restartCount} {.status.podIP}' 2>/dev/null)
+# One field per call: a missing field (no Ready condition or IP yet) is then empty, never a shifted word.
+field() { k get pod "$pod" -o jsonpath="$1" 2>/dev/null || true; }
+ready=$(field '{.status.conditions[?(@.type=="Ready")].status}')
+restarts=$(field '{.status.containerStatuses[0].restartCount}')
+pod_ip=$(field '{.status.podIP}')
 if [ "${ready:-}" = True ]; then pass "a pod $pod Ready"; else fail "a pod $pod Ready (got '${ready:-missing}')"; fi
 if [ "${restarts:-}" = 0 ]; then pass "a pod $pod restarts 0"; else fail "a pod $pod restarts 0 (got '${restarts:-missing}')"; fi
 phase=$(k get pvc "data-$pod" -o jsonpath='{.status.phase}' 2>/dev/null)
@@ -139,10 +143,11 @@ fi
 
 # e. what the policy must block. Each target is known to listen (checked from a pod the policy does not
 # restrict, or from inside the target itself).
-if k get networkpolicy "$release" >/dev/null 2>&1; then
-	pass "e NetworkPolicy $release present"
+policies=$(k get networkpolicy -l "app.kubernetes.io/instance=$release" -o name 2>/dev/null | xargs)
+if [ -n "$policies" ]; then
+	pass "e NetworkPolicy of release $release present ($policies)"
 else
-	fail "e NetworkPolicy $release present (networkPolicy.enabled=false?)"
+	fail "e NetworkPolicy of release $release present (networkPolicy.enabled=false?)"
 fi
 negatives=() # "label|pod|host|port"
 if in_client nc -z -w 3 "$client_ip" 443; then
@@ -161,7 +166,7 @@ else
 	fail "e baseline: probe listener :8080 is up"
 fi
 blocked=() leaked=()
-for n in "${negatives[@]}"; do
+for n in "${negatives[@]+"${negatives[@]}"}"; do
 	IFS='|' read -r label from host port <<<"$n"
 	if k exec "$from" -- nc -z -w 3 "$host" "$port" >/dev/null 2>&1; then leaked+=("$label"); else blocked+=("$label"); fi
 done
