@@ -37,7 +37,7 @@ type Config struct {
 	// BackoffBase is the first pause between tries; it doubles up to BackoffMax.
 	BackoffBase time.Duration `env:"BACKOFF_BASE" envDefault:"500ms"`
 	BackoffMax  time.Duration `env:"BACKOFF_MAX" envDefault:"8s"`
-	// NoDataTTL is how long "the API has no data" is remembered.
+	// NoDataTTL is how long "the API has no data" or "invalid request" is remembered.
 	NoDataTTL time.Duration `env:"NO_DATA_TTL" envDefault:"24h"`
 }
 
@@ -248,7 +248,9 @@ func (s *Service) run(ctx context.Context, key string, req domain.Request, f *fl
 		delete(s.flights, key)
 	}
 	var de *domain.Error
-	if errors.As(f.err, &de) && de.Reason == domain.ReasonNoData {
+	// "No data" and an invalid request (an API 400 for parameters the catalog accepted) are answers
+	// the next identical call would get again: remembered, they cost no credits until NoDataTTL.
+	if errors.As(f.err, &de) && (de.Reason == domain.ReasonNoData || de.Reason == domain.ReasonInvalid) {
 		if len(s.noData) >= maxNoData {
 			s.pruneNoDataLocked()
 		}
