@@ -41,7 +41,7 @@ func rulesAPI(t *testing.T) string {
 	go func() { done <- srv.Serve(ctx, ln) }()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		_ = <-done
 		_ = db.Close()
 	})
 	return "http://" + ln.Addr().String()
