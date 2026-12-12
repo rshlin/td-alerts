@@ -40,6 +40,9 @@ feed ─> transport ─> framing ─> decoder ─> router ─> shard 0..3 ─> s
 - Every queue blocks when it is full. A slow consumer slows the feed down; it does not
   make the engine drop ticks or alerts.
 
+A tick needs a symbol, a price and a timestamp: seconds, ms, µs or ns since 1970, or text such
+as `2026-12-12T18:00:00Z`.
+
 A rule compares a **series** with a **level**. Series: last price, change in % over a
 window, simple and exponential average, volume in a window. Modes: `crosses`,
 `crosses_up`, `crosses_down`, `is_above`, `is_below`. It fires `once`, `every` time or with
@@ -65,6 +68,11 @@ ratio of two series (`pair`) and extra conditions (`all`).
 
 The limits:
 
+- A series may cover at most 100,000 ticks (`MAX_SERIES_N`) or 7 days (`MAX_WINDOW`). Rules on
+  `*` get at most 20 million pairs of a rule and a symbol (`MAX_WILDCARD_SLOTS`); further ones
+  are not evaluated, but counted as `wildcard_refused` (12).
+- A tick more than 24 h (`MAX_TIME_JUMP`, 0 = off) ahead of both the latest time of its symbol
+  and the clock is skipped and counted in `time_outliers` (3).
 - Alerts, averages and the state of `once` and `cooldown` are lost in a restart. Only the
   rules remain, and they start afresh.
 - After a restart, an old `Last-Event-ID` is recognised only if it is above the new head (22).
@@ -96,6 +104,9 @@ curl -X POST 127.0.0.1:8080/rules -d '{
   "owner": "u1", "symbol": "*",
   "series": {"kind": "pct_change", "window_ms": 60000, "base": "min"},
   "mode": "is_above", "level": 1, "rearm": "cooldown", "cooldown_ms": 10000}'
+
+# The reply to a rule on * has the number of its symbols. With /rules?symbol_n=1 it also has the
+# tick number of each one, which can be megabytes.
 
 curl '127.0.0.1:8080/rules?owner=u1'                  # list
 curl -X DELETE '127.0.0.1:8080/rules/RULE_ID?owner=u1'
