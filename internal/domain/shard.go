@@ -174,9 +174,16 @@ func (m Mode) fires(up, baseline bool) bool {
 		return !up && !baseline
 	case IsAbove:
 		return up
-	default:
+	case IsBelow:
 		return !up
 	}
+	return false
+}
+
+// Known reports whether rules can have the mode: it has a name and a case in fires.
+func (m Mode) Known() bool {
+	return ModeNames.Of(m) != "" &&
+		(m.fires(true, true) || m.fires(true, false) || m.fires(false, true) || m.fires(false, false))
 }
 
 // Apply evaluates the ticks of b in order. It does not retain b. Firings may stay

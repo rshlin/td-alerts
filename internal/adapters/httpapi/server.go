@@ -51,7 +51,8 @@ type Deps struct {
 	// Stats answers /stats as JSON; clients is the number of open streams.
 	Stats func(clients int) any
 	// RecordLatency gets the receive times of firings flushed at now, both in ns.
-	// Insertion firings are left out. It must not retain recv.
+	// Left out are insertion firings and those that are older than their stream. It must
+	// not retain recv.
 	RecordLatency func(recv []int64, now int64)
 	Limits        domain.Limits // of the rules that POST accepts
 	// WriteDeadline is how long a stream may take for one write before its client

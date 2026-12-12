@@ -63,7 +63,7 @@ type Engine struct {
 	_            [cacheLine]byte
 	malformed    atomic.Uint64
 	other        atomic.Uint64
-	lastBadInput atomic.Int64
+	malformedLog malformedLog
 	_            [cacheLine]byte
 	blockedNS    atomic.Int64
 	_            [cacheLine]byte
@@ -250,6 +250,12 @@ func (e *Engine) create(rules []*domain.Rule) (finish func() ([]domain.RuleAck, 
 			return nil, fmt.Errorf("rule %s: given twice", r.ID)
 		}
 		ids[r.ID] = true
+		if !r.Mode.Known() {
+			return nil, fmt.Errorf("rule %s: mode %d is not implemented", r.ID, r.Mode)
+		}
+		if domain.RearmNames.Of(r.Rearm) == "" || r.Pair != nil && domain.OpNames.Of(r.Pair.Op) == "" {
+			return nil, fmt.Errorf("rule %s: its rearm or its pair.op is not implemented", r.ID)
+		}
 		for spec := range r.AllSeries() {
 			if _, err := domain.NewSeries(spec); err != nil {
 				return nil, fmt.Errorf("rule %s: %w", r.ID, err)

@@ -20,6 +20,7 @@ type cursor struct {
 	set    *cursorSet
 	wakeup chan struct{} // capacity 1
 	recv   []int64       // reused by every Next
+	opened uint64        // the head when the cursor was opened
 
 	mu sync.Mutex // held while copying out of the log
 	// scan is the position up to which the log has been looked through. It moves
@@ -44,6 +45,7 @@ func (l *Log) Open(name string, lastEventID uint64, hasLast bool) ports.Cursor {
 		c.owner.open++
 	}
 	head := l.head.Load()
+	c.opened = head
 	switch {
 	case hasLast:
 		c.scan = min(lastEventID, head)
@@ -277,6 +279,9 @@ func (c *cursor) collect(out []byte, head uint64) []byte {
 		frame, recv := from.frame(seq)
 		if len(out) > 0 && len(out)+len(frame) > limit {
 			return false
+		}
+		if seq <= c.opened {
+			recv = 0 // it has waited for the client to connect
 		}
 		out = append(out, frame...)
 		c.recv = append(c.recv, recv)

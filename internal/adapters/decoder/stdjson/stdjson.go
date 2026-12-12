@@ -34,8 +34,11 @@ func (d stdDecoder) Decode(dst *domain.Batch, msg []byte) error {
 		objects = make([]object, 1)
 		err = json.Unmarshal(msg, &objects[0])
 	}
+	if syntax, ok := errors.AsType[*json.SyntaxError](err); ok {
+		return fmt.Errorf("invalid JSON at byte %d", syntax.Offset)
+	}
 	if err != nil {
-		return err
+		return errors.New("not an object or an array of objects")
 	}
 	ticks, long := len(dst.Ticks), len(dst.Long)
 	for _, o := range objects {
@@ -101,7 +104,7 @@ func (d stdDecoder) appendTick(dst *domain.Batch, o object) error {
 	}
 	if o.has("n") {
 		if t.N, err = strconv.ParseUint(string(o["n"]), 10, 64); err != nil {
-			return fmt.Errorf("n: %w", err)
+			return errors.New("n: not an unsigned 64-bit integer")
 		}
 	}
 
@@ -115,29 +118,30 @@ func (o object) has(key string) bool {
 	return ok && string(raw) != "null"
 }
 
-func (o object) unmarshal(key string, v any) error {
+// unmarshal does not pass on the errors of encoding/json, which quote the value.
+func (o object) unmarshal(key string, v any, want string) error {
 	if !o.has(key) {
 		return fmt.Errorf("%s: missing", key)
 	}
-	if err := json.Unmarshal(o[key], v); err != nil {
-		return fmt.Errorf("%s: %w", key, err)
+	if json.Unmarshal(o[key], v) != nil {
+		return fmt.Errorf("%s: not a %s", key, want)
 	}
 	return nil
 }
 
 func (o object) text(key string) (s string, err error) {
-	err = o.unmarshal(key, &s)
+	err = o.unmarshal(key, &s, "string")
 	return s, err
 }
 
 func (o object) float(key string) (float64, error) {
 	var n json.Number // also accepts a string that holds a JSON number
-	if err := o.unmarshal(key, &n); err != nil {
+	if err := o.unmarshal(key, &n, "number"); err != nil {
 		return 0, err
 	}
 	f, err := n.Float64()
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", key, err)
+		return 0, fmt.Errorf("%s: out of range", key)
 	}
 	return f, nil
 }
@@ -157,7 +161,7 @@ func (o object) nanos(key string) (int64, error) {
 		return 0, nil
 	}
 	var n json.Number
-	if err := o.unmarshal(key, &n); err != nil {
+	if err := o.unmarshal(key, &n, "number"); err != nil {
 		return 0, err
 	}
 	v, ok := new(big.Rat).SetString(n.String())

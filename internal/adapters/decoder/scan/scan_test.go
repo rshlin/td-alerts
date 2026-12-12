@@ -206,6 +206,28 @@ func TestDecodedValues(t *testing.T) {
 	}
 }
 
+// The engine logs the errors, and a message may hold a key.
+func TestErrorsDoNotQuoteTheMessage(t *testing.T) {
+	const text, number = `"s3cret"`, `77889911e999`
+	for _, msg := range []string{
+		`s3cret`, text, `["s3cret"]`, `{"s3cret":1,"s3cret"}`, `{"event":` + number + `}`,
+		`{"symbol":` + number + `,"timestamp":1,"price":1}`,
+		`{"symbol":"A","exchange":` + number + `,"timestamp":1,"price":1}`,
+		`{"symbol":"A","timestamp":` + text + `,"price":1}`, `{"symbol":"A","timestamp":` + number + `,"price":1}`,
+		`{"symbol":"A","timestamp":1,"price":` + text + `}`, `{"symbol":"A","timestamp":1,"price":` + number + `}`,
+		`{"symbol":"A","timestamp":1,"price":1,"bid":` + text + `}`,
+		`{"symbol":"A","timestamp":1,"price":1,"n":` + text + `}`, `{"symbol":"A","timestamp":1,"price":1,"n":` + number + `}`,
+	} {
+		for _, d := range decoders {
+			var b domain.Batch
+			err := d.new(decoder.Options{KeyExchange: true}).Decode(&b, []byte(msg))
+			if err == nil || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "77889911") {
+				t.Errorf("%s: %s: error %v", d.name, msg, err)
+			}
+		}
+	}
+}
+
 func TestExchangeSeparatesSymbols(t *testing.T) {
 	const listings = `[{"symbol":"RY","exchange":"NYSE","timestamp":1,"price":98.41},` +
 		`{"symbol":"RY","exchange":"TSX","timestamp":1,"price":133.27}]`

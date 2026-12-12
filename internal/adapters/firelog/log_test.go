@@ -31,6 +31,29 @@ func wantFrame(seq uint64, owner string) string {
 
 func recvOf(seq uint64) int64 { return int64(seq) * 10 }
 
+// session is a cursor and what was in the log when it was opened: at least the firings up
+// to before and at most those up to after.
+type session struct {
+	ports.Cursor
+	before, after uint64
+}
+
+func open(log *Log, owner string, last uint64, hasLast bool) session {
+	s := session{before: log.Head()}
+	s.Cursor = log.Open(owner, last, hasLast)
+	s.after = log.Head()
+	return s
+}
+
+// checkRecv wants a receive time for exactly the firings that are newer than the session.
+func (s *session) checkRecv(seq uint64, recv int64) error {
+	old, live := seq <= s.after && recv == 0, seq > s.before && recv == recvOf(seq)
+	if !old && !live {
+		return fmt.Errorf("seq %d: recv %d, opened at %d to %d", seq, recv, s.before, s.after)
+	}
+	return nil
+}
+
 // feed appends firings with one slot per owner.
 type feed struct {
 	log    *Log
@@ -67,7 +90,7 @@ func follow(ctx context.Context, log *Log, plan []string, owner string, last uin
 			want = append(want, seq)
 		}
 	}
-	c := log.Open(owner, last, true)
+	c := open(log, owner, last, true)
 	defer func() { c.Close() }()
 	for len(want) > 0 {
 		dst := make([]byte, rng.IntN(1500))
@@ -84,8 +107,8 @@ func follow(ctx context.Context, log *Log, plan []string, owner string, last uin
 		var frames strings.Builder
 		for i, r := range recv {
 			frames.WriteString(wantFrame(want[i], plan[want[i]-1]))
-			if r != recvOf(want[i]) {
-				return fmt.Errorf("seq %d: recv %d", want[i], r)
+			if err := c.checkRecv(want[i], r); err != nil {
+				return err
 			}
 		}
 		if string(out) != frames.String() {
@@ -102,7 +125,7 @@ func follow(ctx context.Context, log *Log, plan []string, owner string, last uin
 		}
 		if broken {
 			c.Close()
-			c = log.Open(owner, last, true)
+			c = open(log, owner, last, true)
 		} else {
 			c.Commit()
 		}

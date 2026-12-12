@@ -11,6 +11,8 @@ const (
 	KindSMA
 	KindEMA
 	KindVolumeSum
+
+	kindCount // must stay the last one
 )
 
 // BaseKind selects the reference price of KindPctChange.
@@ -21,6 +23,8 @@ const (
 	BaseMax
 	BaseFirst
 	BaseExact
+
+	baseCount // must stay the last one
 )
 
 // SeriesSpec identifies a series within a symbol. Rules with equal specs share

@@ -33,9 +33,12 @@ type Stats struct {
 	FeedReadBuffer   int       `json:"feed_read_buffer"`  // the kernel's, in bytes, of the latest connection
 	FeedSilentNS     []int64   `json:"feed_silent_ns"`    // by connection, see feedActivity
 	FeedDelayNS      Quantiles `json:"feed_delay_ns"`     // receive time - tick timestamp
-	TickToFlushNS    Quantiles `json:"tick_to_flush_ns"`  // see RecordLatency
-	Rules            int       `json:"rules"`
-	Clients          int       `json:"clients"` // open streams; the engine does not know them and leaves 0
+	// TickToFlushNS is from the receipt of a tick to the flush of its alert to a client. It
+	// leaves out the alerts that were there before the client connected, as they have waited
+	// for it. One that stays connected but reads slowly counts in full.
+	TickToFlushNS Quantiles `json:"tick_to_flush_ns"`
+	Rules         int       `json:"rules"`
+	Clients       int       `json:"clients"` // open streams; the engine does not know them and leaves 0
 
 	Journal ports.JournalStats `json:"journal"`
 }
@@ -109,8 +112,8 @@ func (e *Engine) Stats() Stats {
 }
 
 // RecordLatency counts the times from the receipt of ticks at recv to the flush of their
-// firings to a subscriber at now. Leave out insertion firings, whose FiringMeta.Recv is 0.
-// It may be called by any goroutine.
+// firings to a subscriber at now. Leave out insertion firings, whose FiringMeta.Recv is 0,
+// and those that Stats.TickToFlushNS does not count. It may be called by any goroutine.
 func (e *Engine) RecordLatency(recv []int64, now int64) {
 	for _, at := range recv {
 		e.latency.record(now - at)

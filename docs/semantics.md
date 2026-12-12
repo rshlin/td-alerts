@@ -140,8 +140,8 @@ independently. In the examples `L` is the rule's level, and the mode is
     series that have run since the symbol's first tick.
     *Example: `sma(3)` added after three ticks of which only one was retained has
     no baseline; its first value comes two ticks later.*
-11. **The ack** of an add reports, per rule, `n` (0 if the symbol was not seen) and
-    the baseline, or that there is none. For a wildcard rule it reports only
+11. **The ack** of an add reports, per rule, `n` (0 if the symbol was not seen or if the
+    feed sends no `n`) and the baseline, or that there is none. For a wildcard rule it reports only
     `SymbolN`, the `n` of every symbol seen so far that the rule evaluates. Firings
     on tick `n` may reach a subscriber before the ack reaches the caller. An ack
     with an error means that the shard applied nothing of the command.

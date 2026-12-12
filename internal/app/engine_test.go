@@ -330,6 +330,18 @@ func TestRejectedRulesLeaveNoTrace(t *testing.T) {
 			t.Errorf("an update changed the symbol to %s", symbol)
 		}
 	}
+	// A newer program may have stored such a rule.
+	for what, edit := range map[string]func(*domain.Rule){
+		"mode":    func(r *domain.Rule) { r.Mode = 200 },
+		"rearm":   func(r *domain.Rule) { r.Rearm = 200 },
+		"pair.op": func(r *domain.Rule) { r.Pair = &domain.PairSpec{Op: 200, OtherSymbol: "MSFT"} },
+	} {
+		unknown := every("m", "AAPL", 100)
+		edit(unknown)
+		if _, err := e.CreateRules(t.Context(), []*domain.Rule{every("new", "AAPL", 100), unknown}); err == nil {
+			t.Errorf("no error for a %s that nothing implements", what)
+		}
+	}
 	// The engine makes call 1. One shard refuses this command, the other three apply it.
 	refusedCalls.Store(0)
 	refused := every("w", "*", 100)

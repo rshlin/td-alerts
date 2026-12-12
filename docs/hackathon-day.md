@@ -13,25 +13,29 @@ can rely on in [rule-api.md](rule-api.md).
 | handle repeated or late ticks | [5. Duplicates and disorder](#5-duplicates-and-disorder) |
 | show it | [6. The demo](#6-the-demo) |
 | freeze | [7. The last hour](#7-the-last-hour) |
-| copy code for TCP, UDP, a file, POST, CSV | [8. Snippets](#8-snippets) |
+| copy code for TCP, UDP, a file, POST, a JSON envelope, CSV | [8. Snippets](#8-snippets) |
 
 **Eight traps**
 
 1. Use `127.0.0.1:8080`, never `localhost:8080`: Caddy listens there over IPv6 and answers
-   404. For other machines use a free port: `HTTP_ADDR=0.0.0.0:8090`. `:8080` does not start.
+   404. For other machines use a free port: `HTTP_ADDR=0.0.0.0:8095`. `:8080` does not start.
+   Not 8090: OrbStack has it on 127.0.0.1, so the engine starts, but local requests get
+   OrbStack's 404. Before you take a port, `lsof -nP -iTCP:8095 -sTCP:LISTEN` must be empty.
 2. Rules stay in `var/rules.db`. A test with 100,000 rules comes back at the next start.
    Use one file per purpose: `RULES_DB=var/demo.db`. A new file name is a clean start.
-3. Latency in `/stats` counts from receipt to flush, **since the start**. A client that
-   connects late gets old alerts, and their waiting time is counted. Connect the client
-   before you create rules. To clear the numbers, restart the engine.
+3. Latency in `/stats` counts from receipt to flush, **since the start**. Alerts that were
+   already there when the client connected are left out, so a late or resuming client does
+   not spoil it. A client that stays connected and reads slowly counts in full: that is a
+   real delay. To clear the numbers, restart the engine.
 4. After one `cmd/flood` run, restart the engine before the next run. The second run sends
    the same old timestamps, so windows and cooldowns stand still.
 5. Time is the time **in the ticks**, not the clock. Nothing happens without a tick.
-6. The oracle needs the tick number `n`, which only our flood sends. On the live feed, rely
-   on `journal.fire_no_errors` = 0 and on rules you can check by eye.
+6. The tick number `n` comes from the feed, and only our flood sends it. Without it, `n` is 0
+   in every reply and every alert. Rules still start between two ticks, but the oracle cannot
+   check them: rely on `journal.fire_no_errors` = 0 and on rules you can check by eye.
 7. 12.12.2026 is a Saturday. Stock and forex markets are closed, so a live feed may send
    only crypto. Test with `BTC/USD` before you look for a bug.
-8. `go run` builds each time. Use `go build -o bin ./cmd/...` and `bin/td-alerts`.
+8. `go run` builds each time. Use `go build -o bin/ ./cmd/...` and `bin/td-alerts`.
 
 ## 1. The first 30 minutes
 
@@ -69,28 +73,35 @@ afterwards: `sed -n 's/^data: //p' var/feed.sse > var/feed.ndjson`. TCP:
 ```sh
 head -3 var/feed.ndjson
 # number of messages, values of event, all keys, number of symbols
-jq -cn '[inputs | if type=="array" then .[] else . end] | {messages: length,
+jq -Rcn '[inputs | fromjson? | if type=="array" then .[] else . end] | {messages: length,
   events: (group_by(.event) | map({(.[0].event|tostring): length}) | add),
   keys: (map(keys[]) | unique), symbols: (map(.symbol) | unique | length)}' var/feed.ndjson
 # per symbol, against the tick before: late, repeated, day_volume that fell
-jq -n '[inputs | if type=="array" then .[] else . end | select(.price)] | group_by(.symbol)
-  | map([range(1;length) as $i | [.[$i-1], .[$i]]]) | add
-  | {late: (map(select(.[1].timestamp < .[0].timestamp)) | length),
+jq -Rn '[inputs | fromjson? | if type=="array" then .[] else . end | select(.price)] | group_by(.symbol)
+  | map([range(1;length) as $i | [.[$i-1], .[$i]]]) | add // []
+  | {compared: length, late: (map(select(.[1].timestamp < .[0].timestamp)) | length),
      repeated: (map(select((.[0]|del(.n)) == (.[1]|del(.n)))) | length),
      volume_fell: (map(select(.[1].day_volume < .[0].day_volume)) | length)}' var/feed.ndjson
 ```
+
+Both skip lines that are not JSON, such as a last one that Ctrl-C has cut. `compared: 0` means
+that the names are others: change `.price`, `.symbol`, `.timestamp` and `.day_volume` in the
+second command, `.event` and `.symbol` in the first. If the ticks are inside an envelope,
+write `fromjson? | .data? // empty |` for `fromjson? |`, with the name of its key.
 
 **Then answer these:**
 
 | Question | If so | Setting or file |
 |---|---|---|
-| Timestamp in seconds or ms? | Both work: above 1e11 it is ms | For ms set `TS_RESOLUTION=1ms`, or windows and cooldowns below 1 s are refused |
-| Timestamp in µs or ns, or as text like `2026-12-12T…`? | Every message is malformed | Change `nanos` in `decoder/stdjson/stdjson.go` and `parseNanos` in `decoder/scan/lex.go` |
-| No timestamp? | Malformed: it is required | The same two decoders; then use the time of receipt, in both |
+| Timestamp in seconds, ms, µs or ns? | All work: above 1e11 it is ms, above 1e14 µs, above 1e17 ns | If it is finer than seconds set `TS_RESOLUTION=1ms`, or windows and cooldowns below 1 s are refused |
+| Timestamp as text? | `2026-12-12T18:00:00.5+04:00` works, also with a blank for the `T`. Without a zone it is UTC. Any other text is malformed | `ParseTime` in `decoder/time.go`, which both decoders use |
+| No timestamp? | Malformed: it is required | `interpret` in `decoder/scan/scan.go` and `appendTick` in `decoder/stdjson/stdjson.go`; then use the time of receipt, in both |
+| A made-up feed whose time is more than 24 h ahead of the clock? | It works while the ticks of each symbol are at most 24 h apart. After a larger gap they are skipped, and `time_outliers` grows | `MAX_TIME_JUMP=0` |
 | Blanks after `:` and `,`? | Nothing to do | |
 | Numbers as strings, `null`? | Strings work. `null` means absent, so `null` as `price` is malformed | |
 | Several ticks in one array? | Works, if the array is one message. **One bad element drops the whole array** | Watch `malformed` in `/stats` |
 | JSON over several lines, or objects without a line end? | Works in WebSocket, not in an HTTP stream | New framing, see section 2 |
+| Ticks inside an envelope, `{"type":"trade","data":[{"s":…}]}`? | Malformed, with `keys=["type" "data"]` in the log | Snippet [JSON envelope](#json-envelope) |
 | Other key names? | Malformed: `symbol`, `price`, `timestamp` are required | Section 3, "A decoder" |
 | `event` has another value than `price`? | No tick; `other_messages` grows | `interpret` in `scan.go`, `appendTick` in `stdjson.go` |
 | Symbol format? | Any text. Upper and lower case are the same. Rules must use the same spelling | |
@@ -102,14 +113,24 @@ jq -n '[inputs | if type=="array" then .[] else . end | select(.price)] | group_
 
 (`decoder/` is `internal/adapters/decoder/`.)
 
-**Why is a message refused?** The engine counts malformed messages but does not log their
-text, which may hold a key. Save the program [`var/why/main.go`](#why-is-a-message-refused)
-from section 8, then `go run ./var/why < var/feed.ndjson` names the bad field per message.
+**Why is a message refused?** The engine logs one malformed message in 10 s and counts all:
+
+```
+level=WARN msg="malformed message skipped" err="scan: price is missing, or a number is malformed or out of range"
+  bytes=37 keys="[\"symbol\" \"last\" \"timestamp\"]" suppressed=0 total=1
+```
+
+(One line, wrapped here.) `keys` are the first 16 names at the top of the message, so you
+see at once that the price is called `last`. For an array they are those of its **first**
+element, which need not be the bad one. `suppressed` is the number of malformed messages
+since the line before. Values are never shown, as they may hold a key. To see them, save the
+program [`var/why/main.go`](#why-is-a-message-refused) from section 8, then
+`go run ./var/why < var/feed.ndjson` names the bad field per message.
 
 ## 2. What they give us
 
 The engine takes a feed as `transport -> framing -> decoder`. Build first:
-`go build -o bin ./cmd/...`.
+`go build -o bin/ ./cmd/...`.
 
 | They give us | Transport, framing, decoder | Command |
 |---|---|---|
@@ -155,6 +176,10 @@ Other settings that matter on the day; all are in `internal/app/settings.go`:
 | `LOG_BYTES` | 4 GiB | you want to show eviction: 67108864 |
 | `WRITE_DEADLINE` | 5s | a stuck client must go sooner |
 | `HISTORY_TICKS` | 4096 | a rule added late needs a longer past |
+| `MAX_SERIES_N` | 100000 | a rule with a larger `n` is refused. A series keeps that many ticks in memory per symbol |
+| `MAX_WINDOW` | 168h | a rule with a longer `window_ms` is refused. The same memory |
+| `MAX_WILDCARD_SLOTS` | 20,000,000 | `wildcard_refused` is above 0. It limits `*` rules × symbols, about 200 bytes each |
+| `MAX_TIME_JUMP` | 24h | `time_outliers` grows although the feed is right. 0 turns the check off |
 | `LOG_LEVEL` | `info` | |
 
 ### Cases that need new code
@@ -171,7 +196,8 @@ The interfaces are in `internal/ports/ports.go`. "Wire" means: `LoadSettings` in
 | they POST ticks to us | [snippet](#http-post-ingest) | a handler in `cmd/internal/service/service.go` that writes into one pipe | One pipe keeps the order. Do not call `Engine.Ingest` per request: that costs megabytes each time |
 | they connect to us by WebSocket | `serveWS` in `cmd/flood/server.go` for the handshake | a handler in `service.go`: hijack, then `Engine.Ingest(ctx, rw, framing)` | Read from the buffered reader that `Hijack` returns. `framing.WebSocket()` masks its replies, which only a client may do: add a variant that passes `false` to `AppendFrame` in `wsFramer.send`, or clients fail on a ping |
 | length prefix, or JSON without line ends | `internal/adapters/framing/ndjson.go` | `ports.Framing`, `ports.Framer`; wire | Keep state between calls; `advance == 0` means "more bytes". Add it to `TestFramersAgreeAtAnySplit` |
-| CSV or another layout | [snippet](#csv) | `ports.Decoder`; wire in `newDecoder` in `service.go` and in the values of `DECODER` | Never keep `msg`. `TS` is in **nanoseconds**. Set `FlagVolume`, `FlagBid`, `FlagAsk` for the fields that came |
+| JSON with the ticks inside an envelope | [snippet](#json-envelope) | `ports.Decoder`; wire as for CSV | Change the names in one place. It also takes other key names |
+| CSV or another layout | [snippet](#csv) | `ports.Decoder`; wire in `newDecoder` in `service.go` and in the values of `DECODER` | Never keep `msg`, and never quote it in an error: errors are logged. `TS` is in **nanoseconds**. Set `FlagVolume`, `FlagBid`, `FlagAsk` for the fields that came |
 
 ## 3. Where to add
 
@@ -185,21 +211,25 @@ cheapest change, because the oracle uses the same code.
 
 ### A series
 
-1. `internal/domain/series.go`: the new `Kind…` constant, **at the end** (the number is in
-   the database). A new parameter is a field of `SeriesSpec`; it must be comparable and 0
-   for the other kinds.
-2. `internal/domain/window.go`: a type with `Update(t *Tick) (v float64, ok bool)`, and
+1. `internal/domain/series.go`: the new `Kind…` constant, **after the other kinds and before
+   `kindCount`** (the number is in the database). A new parameter is a field of `SeriesSpec`;
+   it must be comparable and 0 for the other kinds.
+2. `internal/domain/names.go`: its name in `KindNames`, for the API and the alerts.
+3. `internal/domain/window.go`: a type with `Update(t *Tick) (v float64, ok bool)`, and
    `RegisterSeries` in `init`. Copy `sma` (counts ticks) or `volumeSum` (time window).
    Return `finite(v)`. Do not allocate per tick.
-3. `internal/domain/rule.go`: `SeriesSpec.validate`.
-4. `internal/adapters/httpapi/rules.go`: `kindNames`, and `usesN` or `usesWindow` in `decode`.
+4. `internal/domain/rule.go`: `SeriesSpec.validate`.
+5. `internal/adapters/httpapi/rules.go`: `usesN` or `usesWindow` in `seriesJSON.decode`.
    A new parameter: also `seriesJSON` and `encodeSeries`.
-5. `internal/adapters/render/json.go`: `kindNames` and `appendSeries`. **If you forget this,
-   the engine panics at the first such rule.**
-6. Only for a new parameter: a column in `internal/adapters/rulestore/sqlite.go` (see "A rule field").
-7. `internal/adapters/web/index.html`: an `option` in `kind`, and `data-for` of its fields.
-8. `cmd/bench/rules.go`: the name in `encodeSeries`, and a case in `named` so that rules use it.
-9. `docs/semantics.md`, rule 4.
+6. `internal/adapters/render/json.go`: `appendSeries`, so that alerts show its parameters.
+7. Only for a new parameter: a column in `internal/adapters/rulestore/sqlite.go` (see "A rule field").
+8. `internal/adapters/web/index.html`: an `option` in `kind`, and `data-for` of its fields.
+9. `cmd/bench/rules.go`: the name in `encodeSeries`, and a case in `named` so that rules use it.
+10. `docs/semantics.md`, rule 4.
+
+If you forget step 2 or the `RegisterSeries` of step 3, `TestEveryConstantIsNamedAndImplemented`
+fails and `POST /rules` answers 400. Nothing tells you of a forgotten step 6. Without the name
+of step 9 the bench panics, not the engine.
 
 Proof: the oracle shares the series, so it **cannot** find a wrong formula. Add a slow,
 obvious version to `recompute` and the spec to the list in `TestWindowsMatchRecompute`
@@ -214,11 +244,11 @@ add a series like `volumeSum` that adds `t.DayVolume` itself as `delta`.
 
 ### A mode
 
-1. `internal/domain/rule.go`: the constant, after `IsBelow`.
-2. `internal/domain/shard.go`: a case in `Mode.fires`. Its `default` is `IsBelow`, so a
-   forgotten case behaves like that one. `up` is the side entered, `baseline` means first value.
-3. `modeNames` in `internal/adapters/httpapi/rules.go` **and** in `internal/adapters/render/json.go`
-   (if forgotten: panic, as above).
+1. `internal/domain/rule.go`: the constant, after `IsBelow` and before `modeCount`.
+2. `internal/domain/names.go`: its name in `ModeNames`.
+3. `internal/domain/shard.go`: a case in `Mode.fires`. `up` is the side entered, `baseline`
+   means first value. If you forget this step or step 2, the same test as above fails and
+   `POST /rules` answers 400.
 4. `internal/oracle/oracle.go`: `baseline` and `cross`. Write it from the text of the rule,
    not from `fires`.
 5. `cmd/bench/rules.go`: `IntN(5)` in `rule`, and the names in `encodeRules`.
@@ -231,9 +261,10 @@ the mode. Then the bench.
 
 ### A rearm policy
 
-Like a mode, but: the constant after `Cooldown` in `rule.go`; `offer` in `shard.go` (the
-check at the top, the `switch` at the end) and state in `slot`, which `place` resets;
-`rearmNames` in `httpapi/rules.go`; `fire` in `oracle.go`; `IntN(3)` and the names in
+Like a mode, but: the constant after `Cooldown` and before `rearmCount` in `rule.go`; its name
+in `RearmNames` in `names.go`; `offer` in `shard.go` (the check at the top, the `switch` at the
+end; a forgotten case there behaves like `every`) and state in `slot`, which `place` resets;
+`fire` in `oracle.go`; `IntN(3)` and the names in
 `cmd/bench/rules.go`; `rearm` in `index.html`; rules 13 to 16 in the semantics. The payload does not
 name the policy. Proof: the same two tests with `IntN(3)`.
 
@@ -265,6 +296,7 @@ Proof: add a path to `cmd/flood/server.go` and a row to `TestFeedMatchesOracle`
   example `case "price", "p":`. That is all for `scan`. It then leaves its fast path, which
   knows only the documented keys. In `stdjson.go` change the names in `appendTick` too, or
   the fuzz test fails.
+- **Ticks inside an envelope:** a new package, see [JSON envelope](#json-envelope).
 - **Another layout:** a new package, see [CSV](#csv).
 
 Proof: a recorded message as a row in `TestDecodedValues`
@@ -320,15 +352,17 @@ Counters are totals since the start: look at the change, not at the value.
 | No ticks | `feed_connected` 0, `feed_failures` grows | Cannot connect, or the server closes | The log line `feed disconnected err=…`. Status 200, 401, 403: the key |
 | No ticks | `feed_connected` 1, `feed_silent_ns` grows | Not subscribed, market closed, or our flood waits | `FEED_SUBSCRIBE`. Try `BTC/USD` (trap 7). Flood: its `-connections` must equal `FEED_CONNECTIONS`; a finished one needs `curl -X POST 127.0.0.1:9100/run` (trap 4) |
 | No ticks | `other_messages` grows | `event` is not `price` | Section 1, last `event` row |
-| No ticks | `malformed` grows | Layout, key names, timestamp unit | `go run ./var/why < var/feed.ndjson` |
+| No ticks | `malformed` grows | Layout, key names, form of the timestamp | The log line `malformed message skipped err=… keys=…`, section 1. Then `go run ./var/why < var/feed.ndjson` |
+| `ticks` grows, but the alerts stop | `time_outliers` grows; log: `ticks skipped: their time is more than MAX_TIME_JUMP in the future` | The feed has a time of its own, far ahead of the clock, and jumped by more than 24 h | `MAX_TIME_JUMP=0`. If it is only a tick now and then, the tick is wrong: leave it |
 | Connects and drops every few seconds | `feed_failures` | Missing heartbeat, or a second connection with the same key | `FEED_HEARTBEAT`. Stop the recorder |
 | Subscription refused | log: `the feed reports a problem` | Symbol not in the plan, or wrong spelling | The log names the symbols. Change `FEED_SUBSCRIBE`, restart |
-| `malformed` grows a little | `malformed` | One odd message type, or one bad element in an array | Record and run `why`. Other messages are not affected |
-| An alert is missing | `GET /rules?owner=X` | No such rule, or other spelling of symbol or owner. Owners are case-sensitive | Names of all symbols: `symbol_n` in the reply to a `*` rule |
-| An alert is missing | reply of `POST /rules` | `baseline` `null`: the series has no value yet. Otherwise the value was already past the level, and `crosses_up` needs to come from below | Use `is_above`, or wait |
+| `malformed` grows a little | `malformed` | One odd message type, or one bad element in an array | The log line as above; for an array, record and run `why`. Other messages are not affected |
+| An alert is missing | `GET /rules?owner=X` | No such rule, or other spelling of symbol or owner. Owners are case-sensitive | Names of all symbols: `symbol_n` in the reply to `POST /rules?symbol_n=1` with a `*` rule. Without `?symbol_n=1` the reply has only their number, `symbols` |
+| An alert is missing | reply of `POST /rules` | `baseline` `null`: the series has no value yet; with `last` that means no tick of the symbol. `n` 0 says nothing if the feed sends no `n` (trap 6). Otherwise the value was already past the level, and `crosses_up` needs to come from below | Use `is_above`, or wait |
 | An alert is missing | `firings` grows, the client gets nothing | Stream without `owner` starts at the present; or another `owner` | `?owner=X` |
 | An alert is missing | `tick_ts` does not move | Cooldown and windows use feed time | Trap 5 |
-| An alert is missing | `wildcard_overflow` > 0 | More symbols than `MAX_SYMBOLS` | Raise it |
+| An alert is missing | `wildcard_overflow` > 0 | More symbols on a shard than `MAX_SYMBOLS` | Raise it |
+| An alert is missing | `wildcard_refused` > 0; log: `wildcard rules do not evaluate all symbols` | `*` rules × symbols is above `MAX_WILDCARD_SLOTS`. Rules on one symbol are not affected | Raise it and restart, or delete `*` rules and create the refused one again |
 | Alerts come twice | `rule_id` differs | Two equal rules: POST repeated, or old rules in the file | `Idempotency-Key`; new `RULES_DB` |
 | Alerts come twice | `fire_no` differs | The price really crossed twice | `cooldown`. Or the feed is mixed: `FEED_CONNECTIONS` > 1, or two exchanges |
 | Alerts come twice | the same `id` twice | The client reconnected without `Last-Event-ID` | Send it |
@@ -336,11 +370,12 @@ Counters are totals since the start: look at the change, not at the value.
 | Latency rises | `queue_depth` near 16 on one shard | One symbol has most ticks or alerts | Fewer rules on it; a profile, below. More shards do not help one symbol |
 | Latency rises | `ingest_blocked_ns` grows | Engine or a client is behind | Next row tells which |
 | Latency rises | `journal.blocked_ns` grows | **A slow client** holds a full log | Stop that client, raise `LOG_BYTES` |
-| Latency looks awful but all is calm | `tick_to_flush_ns` | A client came late and got old alerts | Trap 3 |
+| Latency looks awful but all is calm | `tick_to_flush_ns` | It counts since the start, so it still has an earlier storm or a slow client | Trap 3: restart |
 | `feed_delay_ns` is high | `feed_delay_ns` | Tick time to receipt: up to 1 s is rounding, the rest is the feed or our backpressure. With our flood it means nothing: its ticks are from 2020 | |
 | Log full | `journal.log_bytes` near `LOG_BYTES`, `evicted` grows | **Normal.** Old alerts make room | Only `blocked_ns` matters |
 | Resyncs | `journal.resyncs` | A client was away for longer than the log reaches back, or the engine was restarted | Raise `LOG_BYTES` |
 | A stuck client | `clients` falls by one, 5 s after its buffers are full | It did not read; it was cut off | Nothing. Its next connection resumes or gets `resync` |
+| POST gives 400 | the reply names `MAX_SERIES_N` or `MAX_WINDOW` | `n` or `window_ms` is above the limit | Raise it and restart; mind the memory |
 | POST gives 503 | `queue_depth`, `journal.blocked_ns` | Shards are blocked | [rule-api.md](rule-api.md): repeat, with an `Idempotency-Key` |
 | `journal.fire_no_errors` > 0 | | A bug in the engine | Last good commit, then the bench |
 
@@ -354,7 +389,7 @@ and `stale` anyway, so run first and look.
 | Setting | Drops | Use it when | Does not solve |
 |---|---|---|---|
 | `DROP_DUPLICATES=true` | a tick equal to the **previous** tick of the symbol: time, price, bid, ask, volume | the feed sends messages twice in a row; averages and `volume_sum` matter | repeats that come later, with another tick in between; two connections with the same symbols |
-| `DROP_STALE=true` | a tick older than the newest time of the symbol | late ticks cause false crossings | late ticks within the same second (feeds with whole seconds); a tick with a wrong time in the future, after which all good ticks are dropped |
+| `DROP_STALE=true` | a tick older than the newest time of the symbol | late ticks cause false crossings | late ticks within the same second (feeds with whole seconds); a tick with a wrong time in the future, after which all good ticks are dropped. `MAX_TIME_JUMP` catches it only if it is more than 24 h ahead |
 
 Two things to know before you switch them on:
 
@@ -384,7 +419,7 @@ latency. The place would be the router, `internal/app/router.go`.
 - [ ] No sleep: `caffeinate -dims` in a spare terminal. Notifications off.
 - [ ] Terminal font large. Browser at `http://127.0.0.1:8080/`.
 - [ ] Nothing left from tests: `lsof -nP -iTCP:8080 -iTCP:9100 -sTCP:LISTEN` may show only Caddy.
-- [ ] `go build -o bin ./cmd/...`, and one full rehearsal with a clock.
+- [ ] `go build -o bin/ ./cmd/...`, and one full rehearsal with a clock.
 
 Choose the rate from [bench.md](bench.md), well below the maximum. The commands were tried with
 20,000 ticks/s. Four terminals, all in the repository. Type nothing by hand.
@@ -399,7 +434,7 @@ reads it over a real WebSocket." Show the page: ticks per second, queue depth 0.
 bin/flood -symbols 100 -rate 20000 -ts-step 50us -ticks 1000000000
 # B
 LOG_BYTES=67108864 RULES_DB=var/demo-$(date +%H%M%S).db FEED=ws FEED_URL=ws://127.0.0.1:9100/ws bin/td-alerts
-# C: a normal client, connected before the rules (trap 3)
+# C: a normal client
 curl -sN 'http://127.0.0.1:8080/alerts/stream?owner=demo' > var/all.sse
 ```
 
@@ -407,15 +442,21 @@ curl -sN 'http://127.0.0.1:8080/alerts/stream?owner=demo' > var/all.sse
 small log makes the last part quick.
 
 **0:45 Rules in the middle of the flood.** Terminal D. "The reply names the exact tick
-after which the rule is live. Nothing stopped." Alerts and latency appear on the page. Make
-one more rule in the form on the page, for example `S0000` crosses 125.
+after which the rule is live, `n`, and the price there, `baseline`. Nothing stopped."
 
 ```sh
-scripts/rules.sh demo | head -c 300
+scripts/rules.sh add demo S0000 crosses 125
 ```
 
-Speak about the latency now. The next step sends alerts that waited for five seconds, which
-spoils the p99 until the storm has diluted them (trap 3).
+Then two rules on all symbols; their reply has only the number of symbols. Alerts and latency
+appear on the page. Make one more rule in the form on the page, for example `S0001` crosses 125.
+
+```sh
+scripts/rules.sh demo
+```
+
+Speak about the latency now or after the next step, which does not change it (trap 3). The
+storm does if it fills the log: then everything waits, which is a real delay.
 
 **1:45 A client drops and resumes.** "It was away for five seconds. It sends the last id it
 has seen. Every alert is there once: `fire_no` has no gap and no repeat."
@@ -483,7 +524,7 @@ If something fails: the oracle run alone is a full demo and needs neither flood 
 2. **18:25** Commit. Make a known good point, and keep its programs:
 
    ```sh
-   go build -o bin ./cmd/... && git tag good-1 && mkdir -p var/good && cp bin/td-alerts bin/flood bin/bench var/good/
+   go build -o bin/ ./cmd/... && git tag good-1 && mkdir -p var/good && cp bin/td-alerts bin/flood bin/bench var/good/
    ```
 
 3. **18:30 Profile-guided build.** Start the flood and the engine as on the day, with rules and
@@ -491,7 +532,7 @@ If something fails: the oracle run alone is a full demo and needs neither flood 
 
    ```sh
    curl -s -o cmd/td-alerts/default.pgo 'http://127.0.0.1:8080/debug/pprof/profile?seconds=30'
-   go build -o bin ./cmd/td-alerts               # uses the file by itself; about 15 s
+   go build -o bin/ ./cmd/td-alerts               # uses the file by itself; about 15 s
    go version -m bin/td-alerts | grep pgo        # must show the file
    ```
 
@@ -679,6 +720,74 @@ feed.Go(func() { _ = s.Engine.Ingest(ctx, s.pushed, framing.NDJSON()) })
 ```
 
 The body is one message per line. 202 means that the engine has read it, not that it was valid.
+
+### JSON envelope
+
+`internal/adapters/decoder/envelope/envelope.go`, for `{"type":"trade","data":[{"s":"A","p":1.5,"t":1797084000123}]}`,
+also with one object as `data`:
+
+```go
+// Package envelope decodes ticks that are inside another JSON object.
+package envelope
+
+import (
+	"encoding/json"
+	"errors"
+
+	"td-alerts/internal/adapters/decoder"
+	"td-alerts/internal/adapters/decoder/scan"
+	"td-alerts/internal/domain"
+	"td-alerts/internal/ports"
+)
+
+var errLayout = errors.New("envelope: not an object, or its data is not one or more objects")
+
+// object is a map because struct fields would match "t" and "T" alike.
+type object = map[string]json.RawMessage
+
+type envelope struct{ ticks ports.Decoder }
+
+// New returns a decoder for one goroutine.
+func New(opts decoder.Options) ports.Decoder { return envelope{scan.New(opts)} }
+
+func (e envelope) Decode(dst *domain.Batch, msg []byte) error {
+	var outer object
+	if json.Unmarshal(msg, &outer) != nil {
+		return errLayout
+	}
+	data := outer["data"]
+	if len(data) == 0 || string(data) == "null" { // a heartbeat or a status
+		return nil
+	}
+	if data[0] != '[' {
+		data = append(append([]byte("["), data...), ']')
+	}
+	var theirs []object
+	if json.Unmarshal(data, &theirs) != nil {
+		return errLayout
+	}
+	ours := make([]object, len(theirs))
+	for i, t := range theirs {
+		// Our name on the left, theirs on the right. Also possible: exchange, bid, ask,
+		// day_volume (cumulative), n.
+		ours[i] = object{"symbol": t["s"], "price": t["p"], "timestamp": t["t"]}
+	}
+	plain, err := json.Marshal(ours)
+	if err != nil {
+		return errLayout
+	}
+	return e.ticks.Decode(dst, plain)
+}
+```
+
+`scan` then reads the values, so all forms of numbers and timestamps work. If the symbol is
+outside, write `outer["symbol"]` for `t["s"]`. If other messages have `data` too, return `nil`
+for them: `if string(outer["type"]) != "\"trade\"" { return nil }`.
+
+In `service.go`, at the top of `newDecoder` after `opts`:
+`if s.Decoder == "envelope" { return func() ports.Decoder { return envelope.New(opts) } }`.
+In `settings.go`: `env.oneOf("DECODER", "scan", "stdjson", "envelope")`. Start with `DECODER=envelope`.
+One message with one tick takes about 3 µs, so a connection can take some 300,000 a second at most.
 
 ### CSV
 

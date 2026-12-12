@@ -107,6 +107,17 @@ func TestPayloadIsValidJSON(t *testing.T) {
 	}
 }
 
+// A panic here would be one of a shard. Such rules are refused, but not by the renderer.
+func TestRuleWithUnknownConstantsIsRendered(t *testing.T) {
+	const none = 200
+	series := domain.SeriesSpec{Kind: none}
+	rule := domain.Rule{
+		Mode: none, Series: domain.SeriesSpec{Kind: domain.KindPctChange, Base: none},
+		Pair: &domain.PairSpec{Op: none, Other: series},
+	}
+	decode(t, append(render.New().RulePrefix(nil, &rule, "A"), '}'))
+}
+
 // decode keeps numbers as written, so that no digit can get lost unnoticed.
 func decode(t *testing.T, data []byte) map[string]any {
 	t.Helper()

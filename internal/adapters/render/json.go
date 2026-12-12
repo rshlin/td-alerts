@@ -8,33 +8,6 @@ import (
 	"td-alerts/internal/domain"
 )
 
-var (
-	kindNames = [...]string{
-		domain.KindLast:      "last",
-		domain.KindPctChange: "pct_change",
-		domain.KindSMA:       "sma",
-		domain.KindEMA:       "ema",
-		domain.KindVolumeSum: "volume_sum",
-	}
-	baseNames = [...]string{
-		domain.BaseMin:   "min",
-		domain.BaseMax:   "max",
-		domain.BaseFirst: "first",
-		domain.BaseExact: "exact",
-	}
-	opNames = [...]string{
-		domain.Diff:  "diff",
-		domain.Ratio: "ratio",
-	}
-	modeNames = [...]string{
-		domain.CrossAny:  "crosses",
-		domain.CrossUp:   "crosses_up",
-		domain.CrossDown: "crosses_down",
-		domain.IsAbove:   "is_above",
-		domain.IsBelow:   "is_below",
-	}
-)
-
 type jsonRenderer struct{}
 
 // New returns a renderer whose payloads are JSON objects without the closing
@@ -47,11 +20,11 @@ func (jsonRenderer) RulePrefix(dst []byte, r *domain.Rule, symbol string) []byte
 	dst = appendString(append(dst, `,"symbol":`...), symbol)
 	dst = appendSeries(append(dst, `,"series":`...), r.Series)
 	if p := r.Pair; p != nil {
-		dst = append(append(dst, `,"pair":{"op":"`...), opNames[p.Op]...)
+		dst = append(append(dst, `,"pair":{"op":"`...), domain.OpNames.Of(p.Op)...)
 		dst = appendString(append(dst, `","symbol":`...), p.OtherSymbol)
 		dst = append(appendSeries(append(dst, `,"series":`...), p.Other), '}')
 	}
-	dst = append(append(dst, `,"mode":"`...), modeNames[r.Mode]...)
+	dst = append(append(dst, `,"mode":"`...), domain.ModeNames.Of(r.Mode)...)
 	return appendFloat(append(dst, `","level":`...), r.Level)
 }
 
@@ -81,7 +54,7 @@ func (jsonRenderer) Firing(dst, prefix, tail []byte, up bool, fireNo uint64, val
 }
 
 func appendSeries(dst []byte, s domain.SeriesSpec) []byte {
-	dst = append(append(dst, `{"kind":"`...), kindNames[s.Kind]...)
+	dst = append(append(dst, `{"kind":"`...), domain.KindNames.Of(s.Kind)...)
 	dst = append(dst, '"')
 	switch s.Kind {
 	case domain.KindSMA, domain.KindEMA:
@@ -90,7 +63,7 @@ func appendSeries(dst []byte, s domain.SeriesSpec) []byte {
 		dst = strconv.AppendInt(append(dst, `,"window_ms":`...), s.Window/1e6, 10)
 	}
 	if s.Kind == domain.KindPctChange {
-		dst = append(append(dst, `,"base":"`...), baseNames[s.Base]...)
+		dst = append(append(dst, `,"base":"`...), domain.BaseNames.Of(s.Base)...)
 		dst = append(dst, '"')
 	}
 	return append(dst, '}')
