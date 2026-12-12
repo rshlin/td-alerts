@@ -160,7 +160,7 @@ func TestHourAlignedToUTC(t *testing.T) {
 func TestEmptyIntervalsProduceNoCandle(t *testing.T) {
 	sym := NewSymbol("BTC/USD", time.Time{})
 	sym.Track(Min1)
-	sym.Apply(tick(0, 1))
+	apply(t, sym, tick(0, 1))
 	c, _ := sym.Apply(tick(10*60+5, 2)) // nine empty minutes in between
 	if len(c) != 1 {
 		t.Fatalf("closed %d candles, want 1", len(c))
@@ -174,7 +174,7 @@ func TestEmptyIntervalsProduceNoCandle(t *testing.T) {
 func TestEqualTimestampsAllowedOlderRejected(t *testing.T) {
 	sym := NewSymbol("BTC/USD", time.Time{})
 	s := sym.Track(Min1)
-	sym.Apply(tick(30, 1))
+	apply(t, sym, tick(30, 1))
 	if _, err := sym.Apply(tick(30, 5)); err != nil {
 		t.Fatalf("equal timestamp rejected: %v", err)
 	}
@@ -195,11 +195,11 @@ func TestIndicatorsSeeBarOnceBeforeCaller(t *testing.T) {
 	sym := NewSymbol("BTC/USD", time.Time{})
 	f := &fakeSMA{n: 1}
 	sym.Track(Min1).Attach("sma", f, 1)
-	sym.Apply(tick(0, 7))
+	apply(t, sym, tick(0, 7))
 	if f.count != 0 {
 		t.Fatal("indicator fed with an open candle")
 	}
-	sym.Apply(tick(61, 9))
+	apply(t, sym, tick(61, 9))
 	// By the time Apply returns, the closed bar is already in the indicator.
 	if v, ok := f.Value("sma"); !ok || v != 7 || f.count != 1 {
 		t.Errorf("sma = %v,%v after %d updates, want 7 after 1", v, ok, f.count)
@@ -215,7 +215,7 @@ func TestRetentionBounds(t *testing.T) {
 	sym := NewSymbol("BTC/USD", time.Time{})
 	s := sym.Track(Min1)
 	for i := range 700 {
-		sym.Apply(tick(i*60, float64(i)))
+		apply(t, sym, tick(i*60, float64(i)))
 	}
 	bars := s.Bars()
 	if len(bars) != 500 {
@@ -227,7 +227,7 @@ func TestRetentionBounds(t *testing.T) {
 	// A larger period keeps more.
 	s.Attach("big", &fakeSMA{n: 80}, 80)
 	for i := 700; i < 1500; i++ {
-		sym.Apply(tick(i*60, float64(i)))
+		apply(t, sym, tick(i*60, float64(i)))
 	}
 	if n := len(s.Bars()); n != 800 {
 		t.Errorf("kept %d bars with period 80, want 800", n)
@@ -243,7 +243,7 @@ func TestReplayRestoreEqualsLive(t *testing.T) {
 	ts := t0
 	for range 1500 {
 		ts = ts.Add(time.Duration(rng.Intn(90)) * time.Second)
-		live.Apply(Tick{Symbol: "BTC/USD", Price: rng.Float64() * 100, TS: ts})
+		apply(t, live, Tick{Symbol: "BTC/USD", Price: rng.Float64() * 100, TS: ts})
 	}
 	stored := ls.Bars()
 	if len(stored) > 500 {
@@ -332,4 +332,13 @@ func TestBookKeepsStateOfPinnedSymbolAcrossGets(t *testing.T) {
 	if _, ok := again.Series(Min1); !ok {
 		t.Error("tracked series lost")
 	}
+}
+
+func apply(t *testing.T, sym *Symbol, tk Tick) []Candle {
+	t.Helper()
+	c, err := sym.Apply(tk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
