@@ -14,7 +14,7 @@ app/condition    core: condition AST, parsing, operand and operator registries, 
 app/indicator    core: API catalog, incremental indicators
 app/rules        domain, service, controller, repository
 app/alerts       domain, service, controller, repository
-app/stream       domain (candles, book), service (engine, durable stream), repository, controller (eval ticks), worker (WebSocket feed); warm-up from /time_series is task 6b
+app/stream       domain (candles, book), service (engine, durable stream), repository, controller (eval ticks), worker (WebSocket feed); live pairs warm up from one /time_series call each, nothing about it stored
 app/marketdata   domain, service (credit limiter, coalescing, daily and fundamentals cache, news), client (Twelve Data HTTP)
 app/daily        domain, service (live check, backtest), repository, controller (backtest), worker
 app/news         domain, service, repository, worker
@@ -84,5 +84,6 @@ applied on start before the read pool opens. Never edit an applied migration aft
 Every response carries `X-Request-ID` (the caller's, if it is 1 to 128 printable characters, else a
 new one) and every log line written with the request context carries `request_id`. `/healthz` means the
 process is alive. `/readyz` runs the registered `server.Check`s (SQLite always; the live feed registers
-its own) and answers 503 `{"error": "not ready: <check>: <reason>"}` when one fails. `/metrics` is
-Prometheus; only `app/platform/metrics` imports it, and services record through small interfaces.
+its own) and answers 503 `{"error": "not ready: <check>, ..."}` when one fails: the failing check names
+only, their reasons go to the log. `/metrics` is Prometheus; only `app/platform/metrics` imports it, and
+services record through small interfaces.
