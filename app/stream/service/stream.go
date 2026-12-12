@@ -60,9 +60,11 @@ func (s *Stream) Ingest(ctx context.Context, ticks []domain.Tick) (accepted int,
 }
 
 // OnTick applies one live tick. A Step with a transition is committed before it
-// returns; one with only the last tick and candles is left for the flush. An
-// out-of-order tick returns an *OrderError and changes nothing; the caller drops
-// and counts it. It returns ctx.Err() without applying when ctx is done.
+// returns; one with only the last tick and candles (or a correction's candles)
+// is left for the flush. A live tick is never out of order: one with an older
+// minute is a correction (see Engine.Apply), so the caller passes every tick
+// without filtering by timestamp. It returns ctx.Err() without applying when
+// ctx is done.
 func (s *Stream) OnTick(ctx context.Context, tick domain.Tick) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -104,7 +106,8 @@ func (s *Stream) Change(ctx context.Context, change rules.Change, persist func(c
 	if s.err != nil {
 		return s.err
 	}
-	if err := s.engine.Change(ctx, change, persist); err != nil {
+	// The row may be written by now: a client that goes away must not fail it.
+	if err := s.engine.Change(context.WithoutCancel(ctx), change, persist); err != nil {
 		return err
 	}
 	return s.commitNow(ctx, s.engine.Forget(nil))

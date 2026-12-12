@@ -92,11 +92,15 @@ func (e *Engine) restoreBars(candles []domain.Candle) {
 		bars := grouped[k]
 		ser.Restore(bars[:len(bars)-1])
 		ser.RestoreOpen(bars[len(bars)-1])
-		// Attach replays the restored bars into fresh indicators.
+		// Attach replays every restored bar into fresh indicators, as close to
+		// an engine that never stopped as the stored bars allow; memory then
+		// keeps only the retention a running series keeps, so a rule created or
+		// a correction applied later replays the same bars.
 		for _, u := range s.keys {
 			if u.op.iv.Name == iv.Name {
 				e.attach(ser, u.op)
 			}
 		}
+		ser.Trim()
 	}
 }

@@ -23,9 +23,10 @@ import (
 // candles are built on every interval, so a rule created later has history.
 const EvalPrefix = "EVAL:"
 
-// ReceivedAtKey is the alert value that carries the time the firing tick was
-// received, in unix milliseconds.
-const ReceivedAtKey condition.OperandKey = "received_at"
+// FeedTimeKey is the alert value that carries the timestamp of the firing tick
+// as the source gave it, in unix milliseconds: for a live symbol the minute the
+// price belongs to, while triggered_at is when the tick arrived (ADR 0009).
+const FeedTimeKey condition.OperandKey = "feed_time"
 
 const priceKey condition.OperandKey = "price"
 
@@ -35,6 +36,10 @@ type Deps struct {
 	Now func() time.Time
 	// NewID gives alert ids; default 16 random bytes in hex.
 	NewID func() string
+	// CorrectionIgnored counts a live correction that changed nothing (its
+	// candle is no longer kept, or its interval is not tracked); default none.
+	// It runs under the engine lock.
+	CorrectionIgnored func()
 }
 
 // OrderError reports a tick older than the previous tick of its symbol. Index is
@@ -63,6 +68,7 @@ type Engine struct {
 	parser  *condition.Parser
 	now     func() time.Time
 	newID   func() string
+	ignored func()
 	book    *domain.Book
 	syms    map[string]*symState
 	rules   map[string]*rule
@@ -126,10 +132,14 @@ func New(cfg Config, parser *condition.Parser, deps Deps) *Engine {
 	if deps.NewID == nil {
 		deps.NewID = randomID
 	}
+	if deps.CorrectionIgnored == nil {
+		deps.CorrectionIgnored = func() {}
+	}
 	return &Engine{
 		parser:  parser,
 		now:     deps.Now,
 		newID:   deps.NewID,
+		ignored: deps.CorrectionIgnored,
 		book:    domain.NewBook(cfg.MaxIdleSymbols),
 		syms:    map[string]*symState{},
 		rules:   map[string]*rule{},
@@ -145,16 +155,25 @@ func randomID() string {
 
 // Apply processes a batch of ticks in order: for each tick it closes candles,
 // updates indicators and evaluates the rules of the tick's symbol only. It is
-// all or nothing: a tick older than the previous tick of its symbol (equal is
-// fine) returns an *OrderError and nothing is applied. A live caller passes one
-// tick, drops it on error and counts the drop. An evicted symbol without rules
-// starts over: it has no previous tick and no order floor.
+// all or nothing: an EVAL: tick older than the previous tick of its symbol
+// (equal is fine) returns an *OrderError and nothing is applied. An evicted
+// symbol without rules starts over: it has no previous tick and no order floor.
+//
+// A live tick is never out of order (ADR 0009). One whose minute is older than
+// the minute of its symbol's last tick is a correction: it sets the close of
+// that closed candle (see domain.Symbol.Correct), and the indicators of the
+// corrected series are recomputed from the kept bars. A correction is not a
+// price moment: no rule is evaluated, and active, held and the last tick stay;
+// the previous step's indicator values are corrected too, so the correction
+// alone cannot make a crossing. A correction that changes nothing is counted by
+// Deps.CorrectionIgnored. A live tick older than the last one within the same
+// minute is the minute's newest price and is applied at the last tick's time.
 //
 // The returned Step holds the alerts, the rule states whose active flag or held
 // step changed, the last tick of every symbol touched, the candles closed in the
-// batch followed by the open candle of every series touched (store them upserted
-// by start), and the evicted symbols whose stored tick and bars go. The caller
-// commits it.
+// batch and the corrected ones followed by the open candle of every series
+// touched (store them upserted by start), and the evicted symbols whose stored
+// tick and bars go. The caller commits it.
 func (e *Engine) Apply(_ context.Context, ticks []domain.Tick) (domain.Step, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -163,6 +182,10 @@ func (e *Engine) Apply(_ context.Context, ticks []domain.Tick) (domain.Step, err
 	}
 	b := newStepBuilder()
 	for _, t := range ticks {
+		if s, ok := e.correction(t); ok {
+			e.correct(s, t, b)
+			continue
+		}
 		if err := e.apply(t, b); err != nil {
 			// checkOrder accepted the batch, so this is a broken invariant; the
 			// caller treats memory as ahead of the disk.
@@ -175,6 +198,9 @@ func (e *Engine) Apply(_ context.Context, ticks []domain.Tick) (domain.Step, err
 func (e *Engine) checkOrder(ticks []domain.Tick) error {
 	last := map[string]time.Time{}
 	for i, t := range ticks {
+		if !strings.HasPrefix(t.Symbol, EvalPrefix) {
+			continue
+		}
 		prev, ok := last[t.Symbol]
 		if !ok {
 			if s, known := e.syms[t.Symbol]; known && s.hasLast {
@@ -191,14 +217,20 @@ func (e *Engine) checkOrder(ticks []domain.Tick) error {
 
 func (e *Engine) apply(t domain.Tick, b *stepBuilder) error {
 	s := e.symbol(t.Symbol, false, time.Time{})
-	closed, err := s.sym.Apply(t)
+	at := t
+	if !s.eval && s.hasLast && t.TS.Before(s.last) {
+		// Same minute as the last tick (an older one is a correction): the
+		// newest price of the minute, kept at the last tick's time.
+		at.TS = s.last
+	}
+	closed, err := s.sym.Apply(at)
 	if err != nil {
 		return fmt.Errorf("apply tick of %s at %s: %w", t.Symbol, timefmt.Milli(t.TS), err)
 	}
 	for _, c := range closed {
 		b.bars = append(b.bars, pendingBar{owner: s, candle: c})
 	}
-	s.last, s.hasLast, s.price = t.TS, true, t.Price
+	s.last, s.hasLast, s.price = at.TS, true, t.Price
 	b.touch(s.name)
 
 	cur := e.frame(s)
@@ -207,6 +239,46 @@ func (e *Engine) apply(t domain.Tick, b *stepBuilder) error {
 	}
 	s.prev = cur
 	return nil
+}
+
+// correction returns the symbol of t when t is a live correction: its minute is
+// older than the minute of the symbol's last tick.
+func (e *Engine) correction(t domain.Tick) (*symState, bool) {
+	if strings.HasPrefix(t.Symbol, EvalPrefix) {
+		return nil, false
+	}
+	s, ok := e.syms[t.Symbol]
+	if !ok || !s.hasLast || !domain.Min1.Start(t.TS).Before(domain.Min1.Start(s.last)) {
+		return nil, false
+	}
+	return s, true
+}
+
+// correct applies a live correction: it sets the close of the candles that the
+// tick's minute ends, recomputes the indicators of their series from the kept
+// bars and puts the candles in the Step. The previous step's values of those
+// indicators are corrected as well, so the next tick compares corrected values
+// on both sides; unknown ones (warming) stay unknown.
+func (e *Engine) correct(s *symState, t domain.Tick, b *stepBuilder) {
+	corrected := s.sym.Correct(t)
+	if len(corrected) == 0 {
+		e.ignored()
+		return
+	}
+	for _, c := range corrected {
+		b.bars = append(b.bars, pendingBar{owner: s, candle: c})
+		iv, _ := domain.ParseInterval(c.Interval)
+		ser, _ := s.sym.Series(iv)
+		for _, u := range s.keys {
+			if u.op.iv.Name != iv.Name {
+				continue
+			}
+			e.attach(ser, u.op)
+			if v, ok := s.prev[u.op.key]; ok && v.State != condition.Unknown {
+				s.prev[u.op.key] = e.value(s, u.op)
+			}
+		}
+	}
 }
 
 // frame returns the current values of every operand the symbol's rules read.
@@ -301,15 +373,19 @@ func (e *Engine) alert(r *rule, symbol string, cur condition.Frame, t domain.Tic
 			values[op.key] = v.Number
 		}
 	}
-	if !t.ReceivedAt.IsZero() {
-		values[ReceivedAtKey] = float64(t.ReceivedAt.UnixMilli())
+	values[FeedTimeKey] = float64(t.TS.UnixMilli())
+	// A live price's moment is its arrival; the feed stamps only its minute
+	// (ADR 0009). EVAL: time is the tick timestamp (README "Eval ticks").
+	triggered := t.TS
+	if !strings.HasPrefix(symbol, EvalPrefix) && !t.ReceivedAt.IsZero() {
+		triggered = t.ReceivedAt
 	}
 	return alerts.Alert{
 		ID:          e.newID(),
 		UserID:      r.def.UserID,
 		RuleID:      r.def.ID,
 		Symbol:      symbol,
-		TriggeredAt: t.TS,
+		TriggeredAt: triggered,
 		DetectedAt:  e.now(),
 		Values:      values,
 	}

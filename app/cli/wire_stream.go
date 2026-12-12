@@ -37,7 +37,12 @@ func wireStream(w *wiring) error {
 	if err != nil {
 		return err
 	}
-	w.engine = service.New(cfg, w.parser, service.Deps{})
+	deps := service.Deps{}
+	if w.metrics != nil {
+		// A live correction for a candle no longer kept or an untracked interval (ADR 0009).
+		deps.CorrectionIgnored = func() { w.metrics.TickDropped("correction_ignored") }
+	}
+	w.engine = service.New(cfg, w.parser, deps)
 	for _, sk := range w.engine.Restore(snap) {
 		// The rule stays stored and listed; it is not evaluated until it compiles again.
 		logger.Error("stored rule skipped: it no longer compiles", "rule_id", sk.RuleID, "user_id", sk.UserID, "err", sk.Err)

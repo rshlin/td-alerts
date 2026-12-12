@@ -454,3 +454,91 @@ func TestIntervalOffsetShiftsGrid(t *testing.T) {
 		t.Errorf("start = %v, want %v", got, want)
 	}
 }
+
+func TestTrimAfterRestoreKeepsRetention(t *testing.T) {
+	s := NewSeries("BTC/USD", Min1)
+	bars := make([]indicator.Bar, 1200)
+	for i := range bars {
+		bars[i] = indicator.Bar{Start: t0.Add(time.Duration(i) * time.Minute), Close: float64(i)}
+	}
+	s.Restore(bars)
+	f := &fakeSMA{n: 3}
+	s.Attach("sma", f, 60) // retention 600
+	if f.count != 1200 {
+		t.Fatalf("Attach replayed %d bars, want every stored one", f.count)
+	}
+	s.Trim()
+	got := s.Bars()
+	if len(got) != 600 || !got[0].Start.Equal(bars[600].Start) {
+		t.Fatalf("kept %d bars from %v, want the last 600", len(got), got[0].Start)
+	}
+}
+
+// correctionSymbol has closed 1min candles 09:00–09:09 and 5min candles 09:00
+// and 09:05 (closes 1..10 per minute), an open 1h candle and the open candles
+// of 09:10, plus a fake sma on each series.
+func correctionSymbol(t *testing.T) *Symbol {
+	t.Helper()
+	sym := NewSymbol("BTC/USD", time.Time{})
+	for _, iv := range Intervals() {
+		sym.Track(iv).Attach("sma", &fakeSMA{n: 2}, 2)
+	}
+	for m := range 11 {
+		apply(t, sym, tick(m*60, float64(m+1)))
+	}
+	return sym
+}
+
+func TestCorrectSetsCloseOfClosedCandles(t *testing.T) {
+	sym := correctionSymbol(t)
+	// 09:09 ends the 1min candle and the 5min candle of 09:05; the 1h candle is open.
+	got := sym.Correct(tick(9*60, 20))
+	want := []Candle{
+		{Symbol: "BTC/USD", Interval: "1min", Bar: indicator.Bar{Start: t0.Add(9 * time.Minute), Open: 10, High: 20, Low: 10, Close: 20}},
+		{Symbol: "BTC/USD", Interval: "5min", Bar: indicator.Bar{Start: t0.Add(5 * time.Minute), Open: 6, High: 20, Low: 6, Close: 20}},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("corrected %+v, want %+v", got, want)
+	}
+	s1, _ := sym.Series(Min1)
+	if b := s1.Bars(); b[9] != want[0].Bar {
+		t.Fatalf("1min bar %+v", b[9])
+	}
+	s5, _ := sym.Series(Min5)
+	if b := s5.Bars(); b[1] != want[1].Bar {
+		t.Fatalf("5min bar %+v", b[1])
+	}
+	h, _ := sym.Series(Hour1)
+	if open, _ := h.Open(); open.Close != 11 || open.High != 11 {
+		t.Fatalf("open 1h candle changed: %+v", open)
+	}
+	// A lower price widens the low.
+	got = sym.Correct(tick(3*60, 0.5))
+	if len(got) != 1 || got[0].Bar.Low != 0.5 || got[0].Bar.Close != 0.5 || got[0].Bar.High != 4 {
+		t.Fatalf("corrected %+v", got)
+	}
+	// The last tick stays: a tick of the current minute is still in order.
+	if _, err := sym.Apply(tick(10*60+5, 12)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCorrectChangesOnlyEndedClosedKeptCandles(t *testing.T) {
+	sym := correctionSymbol(t)
+	// 09:07 does not end the 5min candle: only the 1min one.
+	if got := sym.Correct(tick(7*60, 30)); len(got) != 1 || got[0].Interval != "1min" {
+		t.Fatalf("corrected %+v", got)
+	}
+	// A minute with no candle changes nothing.
+	if got := sym.Correct(tick(-60, 30)); got != nil {
+		t.Fatalf("corrected %+v", got)
+	}
+	// The open candles (09:10) are never corrected.
+	if got := sym.Correct(tick(10*60, 30)); got != nil {
+		t.Fatalf("open candle corrected %+v", got)
+	}
+	sym.Untrack(Min1)
+	if got := sym.Correct(tick(7*60, 30)); got != nil {
+		t.Fatalf("untracked 1min corrected %+v", got)
+	}
+}

@@ -215,7 +215,7 @@ func alertLine(ruleID string, t domain.Tick, keys []condition.OperandKey, cur co
 			vals = append(vals, fmt.Sprintf("%s=%v", k, v.Number))
 		}
 	}
-	vals = append(vals, fmt.Sprintf("%s=%v", service.ReceivedAtKey, float64(t.ReceivedAt.UnixMilli())))
+	vals = append(vals, fmt.Sprintf("%s=%v", service.FeedTimeKey, float64(t.TS.UnixMilli())))
 	sort.Strings(vals)
 	return fmt.Sprintf("%s@%s %s {%s}", ruleID, t.Symbol, t.TS.Format(time.RFC3339Nano), strings.Join(vals, " "))
 }
