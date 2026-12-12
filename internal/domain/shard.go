@@ -14,12 +14,17 @@ type ShardConfig struct {
 	// besides their latest one, 0 = no limit. Once it is used up, a symbol retains no
 	// more ticks than it already has room for.
 	HistoryBudget int
-	Renderer      Renderer
+	// DropStale and DropDuplicates skip the ticks that ShardStats counts as Stale and
+	// as Duplicates: rule 2 in docs/semantics.md.
+	DropStale, DropDuplicates bool
+	Renderer                  Renderer
 }
 
 type ShardStats struct {
-	Ticks            uint64 // without foreign ones
+	Ticks            uint64 // without foreign ones, with those that a policy dropped
 	Foreign          uint64 // ticks with FlagForeign: skipped
+	Stale            uint64 // ticks with a TS below the symbol clock
+	Duplicates       uint64 // ticks with the content of the symbol's previous one
 	Firings          uint64
 	WildcardOverflow uint64 // ticks that live wildcard rules skipped because of MaxSymbols
 	Symbols          int    // seen so far
@@ -163,8 +168,13 @@ func (s *Shard) Apply(b *Batch) {
 		}
 		if !sym.seen {
 			s.see(sym, t.TS)
-		} else if s.cfg.HistoryTicks > 1 {
-			sym.past.record(&sym.last, sym.clock, uint64(s.cfg.HistoryTicks-1), &s.historyBudget)
+		} else {
+			if t.TS <= sym.clock && s.drops(sym, t) {
+				continue
+			}
+			if s.cfg.HistoryTicks > 1 {
+				sym.past.record(&sym.last, sym.clock, uint64(s.cfg.HistoryTicks-1), &s.historyBudget)
+			}
 		}
 		sym.last = *t
 		sym.clock = max(sym.clock, t.TS)
@@ -175,6 +185,22 @@ func (s *Shard) Apply(b *Batch) {
 			s.evaluate(sym)
 		}
 	}
+}
+
+// drops counts t if it is stale or a duplicate and says whether a policy drops it. A
+// tick above the symbol clock is neither.
+func (s *Shard) drops(sym *symbol, t *Tick) bool {
+	last := &sym.last
+	stale := t.TS < sym.clock
+	duplicate := t.TS == last.TS && t.Price == last.Price && t.Bid == last.Bid && t.Ask == last.Ask &&
+		t.DayVolume == last.DayVolume && t.Flags == last.Flags
+	if stale {
+		s.stats.Stale++
+	}
+	if duplicate {
+		s.stats.Duplicates++
+	}
+	return stale && s.cfg.DropStale || duplicate && s.cfg.DropDuplicates
 }
 
 // evaluate runs the latest tick of sym through its series.

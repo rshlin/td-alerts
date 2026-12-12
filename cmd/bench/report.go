@@ -13,6 +13,8 @@ import (
 
 type report struct {
 	Ticks           int           `json:"ticks"`
+	StaleTicks      uint64        `json:"stale_ticks"`
+	DuplicateTicks  uint64        `json:"duplicate_ticks"`
 	TicksPerSecond  float64       `json:"ticks_per_second"`  // until the last one was evaluated
 	AlertsPerSecond float64       `json:"alerts_per_second"` // until the last one was received
 	IngestBlockedNS int64         `json:"ingest_blocked_ns"`
@@ -50,6 +52,7 @@ func (r *report) print(w io.Writer, asJSON bool) error {
 		result = "FAILED"
 	}
 	_, err := fmt.Fprintf(w, `ticks            %d, %.0f/s, ingest blocked %v
+disorder         %d stale, %d duplicate ticks
 alerts           %.0f/s
 tick to flush    %s
 tick to receipt  %s
@@ -61,6 +64,7 @@ peak RSS         %d MiB, of which prepared feed %d MiB
 %s
 `,
 		r.Ticks, r.TicksPerSecond, time.Duration(r.IngestBlockedNS).Round(time.Millisecond),
+		r.StaleTicks, r.DuplicateTicks,
 		r.AlertsPerSecond, line(r.TickToFlushNS), line(r.TickToReceiptNS),
 		r.Expected, r.Received, r.Duplicates, r.Missing, r.Unexpected,
 		r.RuleChanges, r.Reconnects, r.Resyncs, r.PeakRSS>>20, r.PreparedFeed>>20, result)

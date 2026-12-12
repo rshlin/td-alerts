@@ -12,10 +12,25 @@ independently. In the examples `L` is the rule's level, and the mode is
    Symbols are compared in ASCII upper case.
    *Example: one tick of AAPL never changes what rule `*` does on MSFT.*
 2. **Ticks are evaluated in arrival order**, one at a time per symbol, whatever
-   their timestamps. A late or repeated tick is an ordinary tick. (Optional
-   policies that drop such ticks are off by default; a dropped tick counts as
-   never having arrived.)
-   *Example: prices 99, 101 with timestamps 10 s, 8 s: the second tick fires up.*
+   their timestamps. A late or repeated tick is an ordinary tick, unless one of two
+   policies drops it. Both are off by default:
+   - `DROP_STALE` drops a tick whose `TS` is below the symbol clock (rule 3);
+   - `DROP_DUPLICATES` drops a tick that has the same `TS`, price, bid, ask and
+     `day_volume` as the symbol's previous tick and lacks the same ones. `n` is not
+     compared.
+
+   A dropped tick counts as never having arrived: it has no effect on the clock, the
+   series and the history, and the next tick is compared with the latest one that was
+   kept. So the first tick of a symbol is never dropped. The numbers `n` come from
+   the feed and stay as they are: that of a dropped tick is missing, no firing and no
+   ack carries it, and below "tick `n+1`" means the next tick that was kept.
+
+   The counters `stale` and `duplicates` count these ticks whether they are dropped or
+   not. Without `DROP_STALE` a tick can be in both.
+   *Example: prices 99, 101 with timestamps 10 s, 8 s: the second tick fires up; with
+   `DROP_STALE` nothing fires. Example: `sma(3)` at L=100 on 0, 111, 90, 102, 102, the
+   last two with the same timestamp: up fires at n=4 and down at n=5; with
+   `DROP_DUPLICATES` only up fires.*
 3. **Symbol clock.** `now = max(previous now, tick.TS)`, over all ticks of the
    symbol, including those that arrived before the rule was added. Windows and
    cooldowns use `now`, never the raw timestamp or the wall clock: a series is

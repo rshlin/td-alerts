@@ -39,7 +39,8 @@ const (
 
 type options struct {
 	ticks, symbols, rate, connections int
-	skew                              float64
+	skew, late, duplicates            float64
+	dropStale, dropDuplicates         bool
 
 	rules, wildcard, churn int
 	reachable              float64
@@ -59,6 +60,10 @@ func parseOptions() (options, error) {
 	flag.IntVar(&o.rate, "rate", 0, "ticks per second, 0 = unlimited")
 	flag.IntVar(&o.connections, "connections", 1, "feed connections; each symbol stays on one")
 	flag.Float64Var(&o.skew, "skew", 0, "share of the ticks and of the rules on the first symbol, 0 = an equal share")
+	flag.Float64Var(&o.late, "late", 0, "share of the ticks with a timestamp one or two seconds too low")
+	flag.Float64Var(&o.duplicates, "duplicates", 0, "share of the ticks that repeat the previous one of their symbol")
+	flag.BoolVar(&o.dropStale, "drop-stale", false, "run with DROP_STALE=true")
+	flag.BoolVar(&o.dropDuplicates, "drop-duplicates", false, "run with DROP_DUPLICATES=true")
 	flag.IntVar(&o.rules, "rules", 10_000, "rules created before the flood")
 	flag.IntVar(&o.wildcard, "wildcard", 0, "wildcard rules; with -churn half are added and half are deleted during the flood")
 	flag.IntVar(&o.churn, "churn", 500, "rules added and rules deleted during the flood")
@@ -81,6 +86,8 @@ func parseOptions() (options, error) {
 		return o, errors.New("a count must not be negative")
 	case o.skew < 0 || o.skew > 1 || o.reachable < 0 || o.reachable > 1:
 		return o, errors.New("-skew and -reachable must be between 0 and 1")
+	case o.late < 0 || o.duplicates < 0 || o.late+o.duplicates > 1:
+		return o, errors.New("-late and -duplicates must not be negative or exceed 1 together")
 	}
 	return o, nil
 }
@@ -114,13 +121,18 @@ func run(o options) (*report, error) {
 		return nil, err
 	}
 	settings.HTTPAddr, settings.RulesDB = "127.0.0.1:0", filepath.Join(dir, "rules.db")
+	settings.DropStale = settings.DropStale || o.dropStale
+	settings.DropDuplicates = settings.DropDuplicates || o.dropDuplicates
 
 	cfg := flood.Config{
 		Seed: o.seed, Symbols: o.symbols, Ticks: o.ticks, Rate: o.rate,
-		Skew: o.skew, GapProb: gapProb, TSStep: tsStep,
+		Skew: o.skew, GapProb: gapProb, TSStep: tsStep, Late: o.late, Duplicate: o.duplicates,
 	}
 	generator := flood.New(cfg)
-	b := &bench{options: o, rules: planRules(o, generator.Symbols())}
+	b := &bench{
+		options: o, rules: planRules(o, generator.Symbols()),
+		policies: oracle.Policies{DropStale: settings.DropStale, DropDuplicates: settings.DropDuplicates},
+	}
 
 	if b.service, err = service.New(settings); err != nil {
 		return nil, err
@@ -150,6 +162,7 @@ func run(o options) (*report, error) {
 
 type bench struct {
 	options
+	policies    oracle.Policies // in effect
 	service     *service.Service
 	api         *api
 	rules       []*benchRule
@@ -298,6 +311,7 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 	}
 	r := &report{
 		Ticks: b.ticks, TicksPerSecond: float64(b.ticks) / b.evaluated.Sub(b.start).Seconds(),
+		StaleTicks: b.stats.Stale, DuplicateTicks: b.stats.Duplicates,
 		RuleChanges: b.api.changes.Load(), IngestBlockedNS: b.stats.IngestBlockedNS,
 		TickToFlushNS: b.stats.TickToFlushNS, PeakRSS: b.peakRSS,
 	}
@@ -329,7 +343,7 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 		r.AlertsPerSecond = float64(len(got)) / time.Unix(0, lastAt).Sub(b.start).Seconds()
 	}
 
-	checked, err := oracle.Check(rules, generator.Replay(), got)
+	checked, err := oracle.Check(rules, b.policies.Kept(generator.Replay()), got)
 	if err != nil {
 		return nil, fmt.Errorf("oracle: %w", err)
 	}
