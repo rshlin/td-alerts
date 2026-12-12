@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ const wsLimitMessage = "Unfortunately, no credits are left to subscribe to any n
 // WSConfig configures a WSServer; zero values take the defaults in brackets.
 type WSConfig struct {
 	Source       *WSSource
+	Shift        time.Duration    // whole hours between the wall clock and the recording; the REST half's value (see ComputeShift)
 	Now          func() time.Time // [time.Now]
 	KeyLimit     int              // symbols per API key over all connections [500]
 	ReleaseDelay time.Duration    // how long a dropped connection keeps its symbols [10s]
@@ -69,25 +71,24 @@ type WSServer struct {
 	silentUntil time.Time
 }
 
-// NewWSServer builds the server; the recorded series are shifted by whole hours so
-// that "now" lies at least 12 hours before the end of the recording.
+// NewWSServer builds the server. Recorded timestamps move forward by cfg.Shift, the same
+// shift the REST half applies (ComputeShift picks it once per stub process).
 func NewWSServer(cfg WSConfig) (*WSServer, error) {
 	cfg.defaults()
 	if cfg.Source == nil || len(cfg.Source.Series) == 0 {
 		return nil, errors.New("tdstub: websocket source has no series")
 	}
-	var end time.Time
 	for _, s := range cfg.Source.Series {
 		if len(s.Bars) == 0 {
 			return nil, errors.New("tdstub: websocket source has an empty series")
 		}
-		if t := s.Bars[len(s.Bars)-1].Time; t.After(end) {
-			end = t
-		}
+	}
+	if cfg.Shift < 0 || cfg.Shift%time.Hour != 0 {
+		return nil, fmt.Errorf("tdstub: shift %s is not a non-negative whole number of hours", cfg.Shift)
 	}
 	return &WSServer{
 		cfg:   cfg,
-		shift: wsShift(cfg.Now(), end),
+		shift: cfg.Shift,
 		insts: resolveWSInstruments(cfg.Source),
 		used:  map[string]int{},
 		conns: map[*wsConn]struct{}{},

@@ -53,6 +53,13 @@ func newWSHarness(t *testing.T, cfg WSConfig) *wsHarness {
 	if cfg.Source == nil {
 		cfg.Source = testWSSource(0)
 	}
+	if cfg.Shift == 0 { // the stub process computes one shift; tests use the same rule
+		now := time.Now()
+		if cfg.Now != nil {
+			now = cfg.Now()
+		}
+		cfg.Shift = ComputeShift(now, cfg.Source.Series["EUR/USD"].Bars[len(cfg.Source.Series["EUR/USD"].Bars)-1].Time)
+	}
 	srv, err := NewWSServer(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -224,31 +231,13 @@ func TestWSTickPriceFollowsShiftedSeries(t *testing.T) {
 	insts := resolveWSInstruments(src)
 	in := insts["EUR/USD"]
 	now := time.Date(2026, 12, 12, 21, 0, 30, 0, time.UTC)
-	shift := wsShift(now, src.Series["EUR/USD"].Bars[len(src.Series["EUR/USD"].Bars)-1].Time)
+	shift := ComputeShift(now, src.Series["EUR/USD"].Bars[len(src.Series["EUR/USD"].Bars)-1].Time)
 	for i := range 50 {
 		at := now.Add(time.Duration(i) * 700 * time.Millisecond)
 		ts, p := tickAt(in, at, shift, time.Millisecond)
 		b := in.series.bar(time.Unix(ts, 0).UTC().Add(-shift))
 		if p < b.Low-1e-9 || p > b.High+1e-9 {
 			t.Fatalf("price %v outside bar %+v", p, b)
-		}
-	}
-}
-
-func TestWSShift(t *testing.T) {
-	end := time.Date(2026, 12, 12, 9, 47, 0, 0, time.UTC)
-	for _, c := range []struct {
-		now  time.Time
-		want time.Duration
-	}{
-		{end.Add(-12 * time.Hour), 0},
-		{end.Add(-12*time.Hour + time.Minute), time.Hour},
-		{end, 12 * time.Hour},
-		{end.Add(100 * time.Hour), 112 * time.Hour},
-		{end.Add(-30 * time.Hour), -18 * time.Hour},
-	} {
-		if got := wsShift(c.now, end); got != c.want {
-			t.Errorf("wsShift(%v) = %v, want %v", c.now, got, c.want)
 		}
 	}
 }
@@ -528,5 +517,13 @@ func TestWSSubscribeStatusMatchesRecording(t *testing.T) {
 	}
 	if len(list(st, "success")) != 500 || len(list(st, "fails")) != len(all)-500 || st["status"] != "warning" {
 		t.Fatalf("1500 symbols: %d ok, %d fails", len(list(st, "success")), len(list(st, "fails")))
+	}
+}
+
+func TestWSRejectsBadShift(t *testing.T) {
+	for _, sh := range []time.Duration{-time.Hour, 90 * time.Minute} {
+		if _, err := NewWSServer(WSConfig{Source: testWSSource(0), Shift: sh}); err == nil {
+			t.Errorf("shift %v accepted", sh)
+		}
 	}
 }
