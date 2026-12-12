@@ -25,6 +25,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// noFeed is a feed URL nothing listens on, so serve tests never dial Twelve Data.
+const noFeed = "ws://127.0.0.1:9/v1/quotes/price"
+
 // withKey adds the one required variable.
 func withKey(environ map[string]string) map[string]string {
 	environ["TWELVEDATA_API_KEY"] = "test-key"
@@ -70,15 +73,22 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.LogLevel != slog.LevelInfo {
 		t.Errorf("LogLevel = %v, want INFO", cfg.LogLevel)
 	}
+	if cfg.Feed.URL != "wss://ws.twelvedata.com/v1/quotes/price" || cfg.Feed.MaxSymbols != 500 {
+		t.Errorf("Feed = %+v, want the documented defaults", cfg.Feed.Config)
+	}
 }
 
 func TestLoadConfigReadsEnvironment(t *testing.T) {
-	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": "0.0.0.0:8080", "LOG_LEVEL": "debug"}))
+	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": "0.0.0.0:8080", "LOG_LEVEL": "debug",
+		"TWELVEDATA_WS_URL": "ws://127.0.0.1:9/v1/quotes/price", "TWELVEDATA_WS_RECONCILE": "2s"}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.HTTP.Addr != "0.0.0.0:8080" || cfg.LogLevel != slog.LevelDebug {
 		t.Errorf("got addr %q level %v", cfg.HTTP.Addr, cfg.LogLevel)
+	}
+	if cfg.Feed.URL != "ws://127.0.0.1:9/v1/quotes/price" || cfg.Feed.ReconcileEvery != 2*time.Second {
+		t.Errorf("got feed URL %q reconcile %v", cfg.Feed.URL, cfg.Feed.ReconcileEvery)
 	}
 }
 
@@ -94,6 +104,8 @@ func TestLoadConfigReportsEveryError(t *testing.T) {
 			[]string{"TWELVEDATA_REST_URL", "CREDITS_PER_MINUTE", "BACKGROUND_RESERVE"}},
 		{"daily cache", withKey(map[string]string{"TWELVEDATA_DAILY_RECHECK": "0s", "TWELVEDATA_FUNDAMENTALS_TTL": "-1h"}),
 			[]string{"TWELVEDATA_DAILY_RECHECK", "TWELVEDATA_FUNDAMENTALS_TTL"}},
+		{"feed", withKey(map[string]string{"TWELVEDATA_WS_URL": "http://x", "TWELVEDATA_WS_MAX_SYMBOLS": "0"}),
+			[]string{"TWELVEDATA_WS_URL", "TWELVEDATA_WS_MAX_SYMBOLS"}},
 		{"validate", withKey(map[string]string{"HTTP_MAX_BODY_BYTES": "0", "HTTP_SHUTDOWN_TIMEOUT": "0s"}), []string{"HTTP_MAX_BODY_BYTES", "HTTP_SHUTDOWN_TIMEOUT"}},
 	}
 	for _, tt := range tests {
@@ -120,7 +132,7 @@ func TestServeStopsWhenContextIsDone(t *testing.T) {
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": addr, "DB_PATH": filepath.Join(t.TempDir(), "db")}))
+	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": addr, "DB_PATH": filepath.Join(t.TempDir(), "db"), "TWELVEDATA_WS_URL": noFeed}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +172,7 @@ func TestServeFailsWhenAddressIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": ln.Addr().String(), "DB_PATH": filepath.Join(t.TempDir(), "db")}))
+	cfg, err := loadConfig(withKey(map[string]string{"HTTP_ADDR": ln.Addr().String(), "DB_PATH": filepath.Join(t.TempDir(), "db"), "TWELVEDATA_WS_URL": noFeed}))
 	if err != nil {
 		t.Fatal(err)
 	}

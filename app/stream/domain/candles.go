@@ -83,8 +83,7 @@ func NewSeries(symbol string, iv Interval) *Series {
 // Restore replaces the closed bars with stored ones, oldest first. Call it on a
 // new series, before Attach; the attached indicators are not touched and a
 // candle already open is kept. Only MaxRetention is applied here, because the
-// retention of the indicators to come is not known yet; the next close trims to
-// the real one.
+// retention of the indicators to come is not known yet: call Trim after Attach.
 func (s *Series) Restore(bars []indicator.Bar) {
 	s.bars = slices.Clone(bars)
 	if extra := len(s.bars) - MaxRetention; extra > 0 {
@@ -131,10 +130,32 @@ func (s *Series) retention() int {
 	return Retention(p)
 }
 
-func (s *Series) trim() {
+// Trim drops the oldest closed bars beyond the retention of the attached
+// indicators. A close trims on its own; Restore leaves it to the caller, which
+// calls it after Attach so the indicators replay every stored bar while memory
+// keeps what a series that never stopped keeps.
+func (s *Series) Trim() {
 	if extra := len(s.bars) - s.retention(); extra > 0 {
 		s.bars = slices.Delete(s.bars, 0, extra)
 	}
+}
+
+// correct sets the close of the closed candle that ends with the minute of ts,
+// and widens its high and low to include price. A candle that ts's minute does
+// not end, the open candle, and a candle no longer kept are not changed. The
+// attached indicators are not updated: the caller recomputes them.
+func (s *Series) correct(price float64, ts time.Time) (Candle, bool) {
+	start := s.iv.Start(ts)
+	if !Min1.Start(ts).Add(time.Minute).Equal(start.Add(s.iv.Dur)) {
+		return Candle{}, false
+	}
+	i, found := slices.BinarySearchFunc(s.bars, start, func(b indicator.Bar, t time.Time) int { return b.Start.Compare(t) })
+	if !found {
+		return Candle{}, false
+	}
+	b := &s.bars[i]
+	b.Close, b.High, b.Low = price, max(b.High, price), min(b.Low, price)
+	return Candle{Symbol: s.symbol, Interval: s.iv.Name, Bar: *b}, true
 }
 
 // apply adds a tick and returns the candle it closed, if any. The caller has
@@ -161,7 +182,7 @@ func (s *Series) apply(price float64, ts time.Time) (Candle, bool) {
 	for _, a := range s.inds {
 		a.ind.Update(closed)
 	}
-	s.trim()
+	s.Trim()
 	s.begin(start, price)
 	return Candle{Symbol: s.symbol, Interval: s.iv.Name, Bar: closed}, true
 }
@@ -225,4 +246,25 @@ func (y *Symbol) Apply(t Tick) ([]Candle, error) {
 		}
 	}
 	return closed, nil
+}
+
+// Correct applies a correction from the feed: a price for a minute older than
+// the minute of the symbol's last tick, which is that minute's final price. The
+// closed 1min candle of the minute gets it as its close, and so does a closed
+// 5min or 1h candle whose last minute it is; their high and low widen to include
+// it. An open candle, a candle no longer kept and an untracked interval are not
+// changed. The last tick and the indicators stay as they are: the caller
+// recomputes the indicators of the returned candles' series (Attach replays the
+// corrected bars). The candles are ordered by interval length; none means the
+// correction changed nothing.
+func (y *Symbol) Correct(t Tick) []Candle {
+	var out []Candle
+	for _, iv := range Intervals() {
+		if s, ok := y.series[iv.Name]; ok {
+			if c, done := s.correct(t.Price, t.TS); done {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }

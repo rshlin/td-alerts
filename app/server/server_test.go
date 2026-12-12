@@ -294,3 +294,25 @@ func TestHandlerContextIsTheRequestContext(t *testing.T) {
 		t.Errorf("request id = %q, want abc-123", id)
 	}
 }
+
+// CreateRule echoes the decoded name as the new rule id.
+func (probe) CreateRule(_ context.Context, req api.CreateRuleRequestObject) (api.CreateRuleResponseObject, error) {
+	return api.CreateRule201JSONResponse{RuleId: *req.Body.Name}, nil
+}
+
+func TestCreateRuleRejectsUnknownTopLevelKey(t *testing.T) {
+	h := newTestRouter(t, probe{stubs()})
+	const cond = `"condition": {"left": {"price": {}}, "op": "typo"}`
+	status, body := do(t, h, http.MethodPost, "/users/u1/rules", `{"nmae": "x", "symbols": ["A"], `+cond+`}`)
+	if status != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 (body %s)", status, body)
+	}
+	if msg := errorMessage(t, body); msg != `unknown field "nmae"` {
+		t.Errorf("error = %q", msg)
+	}
+	// Keys inside the condition are the domain parser's business, not this check's.
+	status, body = do(t, h, http.MethodPost, "/users/u1/rules", `{"name": "r1", "symbols": ["A"], `+cond+`}`)
+	if status != http.StatusCreated || !strings.Contains(string(body), `"r1"`) {
+		t.Errorf("valid body: status = %d, body %s, want 201 with r1", status, body)
+	}
+}

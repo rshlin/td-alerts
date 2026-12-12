@@ -106,7 +106,7 @@ func TestAlertFields(t *testing.T) {
 	}
 	smaKey := condition.OperandKey("sma(1min,series_type=close,time_period=2)")
 	want := map[condition.OperandKey]float64{
-		"price": 105, smaKey: 101, service.ReceivedAtKey: float64(tick.ReceivedAt.UnixMilli()),
+		"price": 105, smaKey: 101, service.FeedTimeKey: float64(tick.TS.UnixMilli()),
 	}
 	if len(a.Values) != len(want) {
 		t.Fatalf("values %v, want %v", a.Values, want)
@@ -230,9 +230,9 @@ func TestForgetErasesPreviousTick(t *testing.T) {
 	if got := fired(apply(t, e, tk("BTC/USD", 7200, 101))); len(got) != 0 {
 		t.Fatalf("crossing across the gap: %v", got)
 	}
-	// Order is still kept after Forget.
-	if _, err := e.Apply(context.Background(), []domain.Tick{tk("BTC/USD", 1, 1)}); !errors.Is(err, domain.ErrOutOfOrder) {
-		t.Fatalf("err = %v", err)
+	// The last tick is kept after Forget: an older minute is a correction, not a new last tick.
+	if step := apply(t, e, tk("BTC/USD", 1, 1)); len(step.Symbols) != 0 || len(step.Alerts) != 0 {
+		t.Fatalf("older minute after Forget applied as a tick: %+v", step)
 	}
 }
 

@@ -50,7 +50,7 @@ func New() *Metrics {
 			Name: "tdalerts_feed_reconnects_total", Help: "Reconnections of the WebSocket feed.",
 		}),
 		dataAge: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "tdalerts_feed_data_age_seconds", Help: "Age of the latest live tick when it was received.",
+			Name: "tdalerts_feed_data_age_seconds", Help: "Time from the start of the latest live tick's minute to its arrival.",
 		}),
 		pendingSymbols: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "tdalerts_feed_pending_symbols", Help: "Symbols needed but not subscribed.",
@@ -91,7 +91,7 @@ func (m *Metrics) TickDropped(reason string) { m.ticksDropped.WithLabelValues(re
 // Reconnected counts a reconnection of the feed.
 func (m *Metrics) Reconnected() { m.reconnects.Inc() }
 
-// DataAge records how old the latest live tick was when it arrived.
+// DataAge records the time from the start of the latest live tick's minute to its arrival.
 func (m *Metrics) DataAge(d time.Duration) { m.dataAge.Set(d.Seconds()) }
 
 // PendingSymbols sets the number of symbols waiting for a subscription slot.

@@ -306,8 +306,9 @@ func TestHeldSurvivesRestart(t *testing.T) {
 	d.engine.SetWarming(live, "1min", false)
 	onTick(d, 160, 260)
 	got := storedAlerts(t, path)
-	if len(got) != 1 || !strings.HasPrefix(got[0], "r1@"+live+" "+t0.Add(160*time.Second).Format(time.RFC3339Nano)) {
-		t.Fatalf("alerts after warm-up %v, want one at 160 s (crossing from the held step)", got)
+	// A live alert's time is the arrival of the tick where the result became known.
+	if len(got) != 1 || !strings.HasPrefix(got[0], "r1@"+live+" "+tk(live, 160, 0).ReceivedAt.Format(time.RFC3339Nano)) {
+		t.Fatalf("alerts after warm-up %v, want one received at 161 s (crossing from the held step)", got)
 	}
 	if h, active := held(); h.Valid || active != 1 {
 		t.Fatalf("after firing: held %v active %d, want cleared and active", h, active)
