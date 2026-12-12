@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"td-alerts/app/daily/domain"
 	mddomain "td-alerts/app/marketdata/domain"
 	"td-alerts/app/platform/apperr"
-	rules "td-alerts/app/rules/service"
 )
 
 // dailyInterval is the only indicator interval a backtest can compute.
@@ -32,17 +30,15 @@ func NewBacktester(rules Rules, source Source, parser *condition.Parser) *Backte
 // Backtest evaluates the user's rule on every closed daily candle of the last days trading days of each
 // of its symbols and returns the alerts, oldest first. An unknown rule or one of another user is
 // apperr.NotFound; a rule with an intraday indicator or days outside 1..MaxDays is apperr.Invalid; a
-// failed market data request is apperr.Unavailable.
+// market data error keeps its kind (a failed request is apperr.Unavailable) and a cancelled context
+// stays a cancellation.
 func (b *Backtester) Backtest(ctx context.Context, userID, ruleID string, days int) ([]domain.Alert, error) {
 	if days < 1 || days > domain.MaxDays {
 		return nil, apperr.Errorf(apperr.Invalid, "days: %d is out of range; use 1 to %d", days, domain.MaxDays)
 	}
 	rule, err := b.rules.Get(ctx, userID, ruleID)
-	if errors.Is(err, rules.ErrNotFound) {
-		return nil, apperr.Errorf(apperr.NotFound, "rule %q not found", ruleID)
-	}
 	if err != nil {
-		return nil, fmt.Errorf("backtest: get rule %s of %s: %w", ruleID, userID, err)
+		return nil, fmt.Errorf("backtest: %w", err)
 	}
 	cond, err := b.parser.Parse(rule.Condition)
 	if err != nil {
@@ -62,7 +58,8 @@ func (b *Backtester) Backtest(ctx context.Context, userID, ruleID string, days i
 		// starting state, crosses included.
 		frames, err := b.source.Frames(ctx, symbol, keys, days+2, mddomain.Backtest)
 		if err != nil {
-			return nil, apperr.Errorf(apperr.Unavailable, "backtest: daily data of %s: %w", symbol, err)
+			// A market data error carries its kind: a failed request is Unavailable (503).
+			return nil, fmt.Errorf("backtest: daily data of %s: %w", symbol, err)
 		}
 		steps := make([]domain.Step, len(frames))
 		for i, f := range frames {

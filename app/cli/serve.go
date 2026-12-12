@@ -12,9 +12,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 
+	"td-alerts/app/condition"
 	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/platform/metrics"
 	"td-alerts/app/platform/sqlite"
+	rulesservice "td-alerts/app/rules/service"
 	"td-alerts/app/server"
 )
 
@@ -56,6 +58,10 @@ type wiring struct {
 	marketData *marketdata.Service
 	// dailyData is the daily candle and fundamentals cache over marketData, for daily rules and backtests.
 	dailyData *marketdata.Daily
+	// parser reads conditions against the one indicator catalog; wireRules builds it, the others share it.
+	parser *condition.Parser
+	// rules is the rules service; wireRules builds it, the daily backtest reads rules through it.
+	rules *rulesservice.Service
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
 	workers []worker

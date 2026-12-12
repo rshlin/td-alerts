@@ -75,6 +75,7 @@ paths:
       description: |
         Uses closed daily candles only. A trading day is a day with a daily candle from the API for
         that symbol. A rule with an intraday indicator cannot be backtested (`400`).
+        `EVAL:` symbols have no daily candles and are skipped.
       tags: [daily]
       parameters:
         - name: days

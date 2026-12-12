@@ -22,7 +22,8 @@ type Source interface {
 	Frames(ctx context.Context, symbol string, keys []condition.OperandKey, days int, prio mddomain.Priority) ([]marketdata.DailyFrame, error)
 }
 
-// Rules finds a rule of a user; a rule of another user or an unknown id is rules ErrNotFound.
+// Rules finds a rule of a user (the rules service); a rule of another user or an unknown id is an
+// apperr.NotFound error.
 type Rules interface {
 	Get(ctx context.Context, userID, ruleID string) (rulesdomain.Rule, error)
 }

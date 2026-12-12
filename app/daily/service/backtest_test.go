@@ -16,7 +16,6 @@ import (
 	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/platform/apperr"
 	rulesdomain "td-alerts/app/rules/domain"
-	rules "td-alerts/app/rules/service"
 )
 
 type fakeRules map[string]rulesdomain.Rule // by user + "/" + rule id
@@ -24,7 +23,7 @@ type fakeRules map[string]rulesdomain.Rule // by user + "/" + rule id
 func (f fakeRules) Get(_ context.Context, userID, ruleID string) (rulesdomain.Rule, error) {
 	r, ok := f[userID+"/"+ruleID]
 	if !ok {
-		return rulesdomain.Rule{}, rules.ErrNotFound
+		return rulesdomain.Rule{}, apperr.Errorf(apperr.NotFound, "rule %q not found", ruleID)
 	}
 	return r, nil
 }
@@ -106,7 +105,7 @@ func TestBacktestAcrossSymbols(t *testing.T) {
 }
 
 func TestBacktestErrors(t *testing.T) {
-	src := &fakeSource{fail: map[string]error{"MSFT": mddomain.ErrUnavailable}, closes: map[string][]float64{"AAPL": {1}}}
+	src := &fakeSource{closes: map[string][]float64{"AAPL": {1}, "MSFT": {1}}}
 	b := newBacktester(t, src, map[string]string{
 		"price":    `{"left":{"price":{}},"op":"gt","right":{"value":10}}`,
 		"intraday": `{"left":{"indicator":{"name":"rsi","interval":"5min"}},"op":"lt","right":{"value":30}}`,
@@ -121,7 +120,6 @@ func TestBacktestErrors(t *testing.T) {
 		{"intraday indicator", "u1", "intraday", 30, apperr.Invalid},
 		{"days 0", "u1", "price", 0, apperr.Invalid},
 		{"days 366", "u1", "price", domain.MaxDays + 1, apperr.Invalid},
-		{"a failed market data request", "u1", "price", 30, apperr.Unavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -131,7 +129,32 @@ func TestBacktestErrors(t *testing.T) {
 			}
 		})
 	}
-	if _, err := b.Backtest(context.Background(), "u1", "price", domain.MaxDays); err == nil || !errors.Is(err, mddomain.ErrUnavailable) {
-		t.Errorf("err = %v, want the market data cause kept", err)
+}
+
+// TestBacktestMarketDataErrors: a market data error keeps its cause and kind; only a failed request
+// is Unavailable (503), and a cancelled context stays a cancellation.
+func TestBacktestMarketDataErrors(t *testing.T) {
+	malformed := errors.New("daily answer: bad datetime")
+	tests := []struct {
+		name string
+		err  error
+		kind apperr.Kind // "" = no kind (500)
+	}{
+		{"failed request", &mddomain.Error{Reason: mddomain.ReasonUnavailable, Status: 502}, apperr.Unavailable},
+		{"rate limited", mddomain.ErrRateLimited, apperr.Unavailable},
+		{"rejected request", mddomain.ErrInvalid, apperr.Invalid},
+		{"malformed answer", malformed, ""},
+		{"cancelled", context.Canceled, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &fakeSource{closes: map[string][]float64{"AAPL": {1}}, fail: map[string]error{"MSFT": tt.err}}
+			b := newBacktester(t, src, map[string]string{"price": `{"left":{"price":{}},"op":"gt","right":{"value":10}}`})
+			alerts, err := b.Backtest(context.Background(), "u1", "price", 30)
+			kind, _ := apperr.KindOf(err)
+			if alerts != nil || !errors.Is(err, tt.err) || kind != tt.kind {
+				t.Errorf("Backtest = %v, %v (kind %q); want no alerts, the cause kept and kind %q", alerts, err, kind, tt.kind)
+			}
+		})
 	}
 }

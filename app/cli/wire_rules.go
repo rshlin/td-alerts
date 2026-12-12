@@ -29,8 +29,9 @@ func wireRules(w *wiring) error {
 	if err != nil {
 		return err
 	}
-	svc := service.New(repository.NewStore(w.db.Write, w.db.Read), condition.NewParser(catalog),
+	w.parser = condition.NewParser(catalog)
+	w.rules = service.New(repository.NewStore(w.db.Write, w.db.Read), w.parser,
 		directEngine{}, func() {}, time.Now, rand.Text)
-	w.controllers.RulesController = rules.New(svc)
+	w.controllers.RulesController = rules.New(w.rules)
 	return nil
 }
