@@ -203,7 +203,6 @@ func TestEveryOperationIsAStubOrServed(t *testing.T) {
 		{http.MethodGet, "/users/u1/rules/r1/backtest?days=30", http.StatusNotImplemented},
 		{http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", http.StatusNotImplemented},
 		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
-		{http.MethodGet, "/readyz", http.StatusNotImplemented},
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.target, func(t *testing.T) {

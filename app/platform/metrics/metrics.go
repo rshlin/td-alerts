@@ -15,6 +15,7 @@ import (
 type Metrics struct {
 	registry       *prometheus.Registry
 	credits        prometheus.Counter
+	creditsLeft    prometheus.Gauge
 	alertLatency   prometheus.Histogram
 	ticks          prometheus.Counter
 	ticksDropped   *prometheus.CounterVec
@@ -29,6 +30,9 @@ func New() *Metrics {
 		registry: prometheus.NewRegistry(),
 		credits: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tdalerts_api_credits_total", Help: "Twelve Data API credits spent.",
+		}),
+		creditsLeft: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tdalerts_api_credits_left", Help: "Twelve Data API credits left in the current minute window.",
 		}),
 		alertLatency: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "tdalerts_alert_latency_seconds",
@@ -54,7 +58,7 @@ func New() *Metrics {
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
-		m.credits, m.alertLatency, m.ticks, m.ticksDropped, m.reconnects, m.dataAge, m.pendingSymbols,
+		m.credits, m.creditsLeft, m.alertLatency, m.ticks, m.ticksDropped, m.reconnects, m.dataAge, m.pendingSymbols,
 	)
 	return m
 }
@@ -66,6 +70,9 @@ func (m *Metrics) Handler() http.Handler {
 
 // CreditsSpent adds n spent API credits.
 func (m *Metrics) CreditsSpent(n int) { m.credits.Add(float64(n)) }
+
+// CreditsLeft sets the API credits still available in the current window.
+func (m *Metrics) CreditsLeft(n int) { m.creditsLeft.Set(float64(n)) }
 
 // AlertLatency records the time from receiving a tick to committing its alerts.
 func (m *Metrics) AlertLatency(d time.Duration) { m.alertLatency.Observe(d.Seconds()) }
