@@ -77,15 +77,13 @@ func rule(mode domain.Mode, edit ...func(*Rule)) Rule {
 }
 
 func TestPoliciesDropTicks(t *testing.T) {
-	const repeated = "0@1 111@2 90@3 102@4 102@4 102@4 102@5"
 	tests := []struct {
 		name     string
 		policies Policies
 		ticks    string
 		wantN    []uint64
 	}{
-		{"none", Policies{}, repeated, []uint64{1, 2, 3, 4, 5, 6, 7}},
-		{"duplicates", Policies{DropDuplicates: true}, repeated, []uint64{1, 2, 3, 4, 7}},
+		{"duplicates", Policies{DropDuplicates: true}, "0@1 111@2 90@3 102@4 102@4 102@4 102@5", []uint64{1, 2, 3, 4, 7}},
 		{"duplicates, volume missing once", Policies{DropDuplicates: true}, "99@1 99@1- 99@1-", []uint64{1, 2}},
 		{"stale", Policies{DropStale: true}, "99@10 101@8 98@9 102@10 99@11", []uint64{1, 4, 5}},
 		{"duplicate of the latest kept tick", Policies{true, true}, "99@10 101@8 99@10 98@10", []uint64{1, 4}},

@@ -160,6 +160,10 @@ type api struct {
 	// feedEnded is set by the feed; changes counts those that took effect before.
 	feedEnded atomic.Bool
 	changes   atomic.Int64
+	// wanted is the number of rules to create plus those to delete, done how many of
+	// them have been acknowledged.
+	wanted int
+	done   atomic.Int64
 }
 
 type ack struct {
@@ -210,6 +214,7 @@ func (a *api) create(ctx context.Context, rules ...*benchRule) error {
 		r.ID, r.From, r.FromBySymbol = ack.ID, ack.N, ack.SymbolN
 		close(r.added)
 	}
+	a.done.Add(int64(len(rules)))
 	return nil
 }
 
@@ -227,14 +232,15 @@ func (a *api) delete(ctx context.Context, r *benchRule) error {
 		return fmt.Errorf("delete %s: acks %+v", r.ID, reply.Rules)
 	}
 	ack := &reply.Rules[0]
+	if ack.N < r.From {
+		return fmt.Errorf("rule %s was created after tick %d of %s and deleted after tick %d", r.ID, r.From, r.Symbol, ack.N)
+	}
 	if r.Symbol != "*" {
 		r.Until, r.unseen = ack.N, ack.N == 0
-		return nil
-	}
-	r.UntilBySymbol = ack.SymbolN
-	if r.UntilBySymbol == nil { // to the oracle nil means never deleted
+	} else if r.UntilBySymbol = ack.SymbolN; r.UntilBySymbol == nil { // to the oracle nil means never deleted
 		r.UntilBySymbol = map[string]uint64{}
 	}
+	a.done.Add(1)
 	return nil
 }
 
@@ -268,7 +274,11 @@ func (a *api) changeOps(rules []*benchRule) []op {
 			return nil
 		}})
 	}
+	a.wanted = len(rules)
 	for _, r := range rules {
+		if r.deleteAt > 0 {
+			a.wanted++
+		}
 		if r.addAt > 0 {
 			change(r.addAt, func(ctx context.Context) error { return a.create(ctx, r) })
 		}

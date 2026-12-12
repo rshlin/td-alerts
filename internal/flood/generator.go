@@ -28,7 +28,7 @@ const (
 type Config struct {
 	Seed    uint64
 	Symbols int     // at least 1
-	Ticks   int     // in total
+	Ticks   int     // in total, at most math.MaxUint32 if Places is used
 	Rate    int     // messages per second, 0 = as fast as Fill is called
 	Skew    float64 // share of ticks that go to the first symbol, 0 = an equal share
 	GapProb float64 // chance that a tick jumps by tens of price steps
@@ -86,7 +86,8 @@ type Generator struct {
 	symbols []Symbol
 	walk    walk
 	sent    int       // including the messages of other parts
-	start   time.Time // of the first Fill
+	start   time.Time // when message 0 is due
+	maxLag  time.Duration
 
 	second     int64 // in secondText
 	secondText []byte
@@ -162,20 +163,48 @@ func (g *Generator) write(dst []byte, end int) int {
 	return len(out)
 }
 
+// StartAt sets when the first message is due, so that the parts of a flood share one
+// schedule. Without it that is at the first Fill.
+func (g *Generator) StartAt(t time.Time) { g.start = t }
+
+// DueAfter returns how long after the start a message is due. It needs a Rate.
+func (g *Generator) DueAfter(message int) time.Duration {
+	return time.Duration(float64(message) / float64(g.cfg.Rate) * float64(time.Second))
+}
+
+// MaxLag returns how late the latest message was written, 0 without a Rate. It belongs
+// to the caller of Fill.
+func (g *Generator) MaxLag() time.Duration { return g.maxLag }
+
 // waitDue blocks until a message is due and returns how many are due since the start.
 func (g *Generator) waitDue() int {
 	if g.start.IsZero() {
 		g.start = time.Now()
 	}
-	perSecond := float64(g.cfg.Rate)
+	next := g.DueAfter(g.sent)
 	for {
 		elapsed := time.Since(g.start)
-		if due := int(elapsed.Seconds()*perSecond) + 1; due > g.sent {
+		if due := int(elapsed.Seconds()*float64(g.cfg.Rate)) + 1; due > g.sent {
+			g.maxLag = max(g.maxLag, elapsed-next)
 			return due
 		}
-		next := time.Duration(float64(g.sent) / perSecond * float64(time.Second))
 		time.Sleep(max(next-elapsed, 1))
 	}
+}
+
+// Places returns for every symbol the index in the whole flood of its messages 1, 2, ...
+func (g *Generator) Places() map[string][]uint32 {
+	bySymbol := make([][]uint32, len(g.symbols))
+	w := newWalk(g.cfg)
+	for message := range g.cfg.Ticks {
+		i, _ := w.next(message)
+		bySymbol[i] = append(bySymbol[i], uint32(message))
+	}
+	places := make(map[string][]uint32, len(g.symbols))
+	for i := range g.symbols {
+		places[g.symbols[i].Name] = bySymbol[i]
+	}
+	return places
 }
 
 // Replay yields the ticks of each symbol that a full run of Fill sends, however

@@ -15,9 +15,9 @@ independently. In the examples `L` is the rule's level, and the mode is
    their timestamps. A late or repeated tick is an ordinary tick, unless one of two
    policies drops it. Both are off by default:
    - `DROP_STALE` drops a tick whose `TS` is below the symbol clock (rule 3);
-   - `DROP_DUPLICATES` drops a tick that has the same `TS`, price, bid, ask and
-     `day_volume` as the symbol's previous tick and lacks the same ones. `n` is not
-     compared.
+   - `DROP_DUPLICATES` drops a tick that equals the symbol's previous tick in `TS`,
+     price, bid, ask, `day_volume` and the flags that say which of bid, ask and
+     `day_volume` the feed sent. `n` and the receive time are not compared.
 
    A dropped tick counts as never having arrived: it has no effect on the clock, the
    series and the history, and the next tick is compared with the latest one that was

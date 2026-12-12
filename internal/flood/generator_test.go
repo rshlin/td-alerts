@@ -30,6 +30,7 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 		}
 	}
 
+	places := g.Places()
 	sent := map[string]int{}
 	total, gaps, late, duplicates := 0, 0, 0, 0
 	buf := make([]byte, 4*MaxMessage+17)
@@ -64,6 +65,9 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 				t.Fatalf("%s: more ticks than in the replay", m.Symbol)
 			}
 			want := replay[m.Symbol][i]
+			if place := places[m.Symbol][i]; place != uint32(total) {
+				t.Fatalf("message %d is at place %d", total, place)
+			}
 			if math.Float64bits(price) != math.Float64bits(want.Price) || volume != want.DayVolume ||
 				m.N != want.N || m.N != uint64(i+1) || m.Timestamp*1e9 != want.TS {
 				t.Fatalf("sent %s, replay %+v", line, want)
@@ -163,6 +167,10 @@ func TestRateCatchesUpAfterAStall(t *testing.T) {
 		}
 		if took := time.Since(start); took < 5*time.Second || took > 5*time.Second+time.Millisecond {
 			t.Errorf("took %v, want 5s", took)
+		}
+		// Message 1 was due after 1 ms and written after 2 s.
+		if lag := g.MaxLag(); lag != 1999*time.Millisecond {
+			t.Errorf("maximum lag %v, want 1.999s", lag)
 		}
 	})
 }
