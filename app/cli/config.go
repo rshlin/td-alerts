@@ -23,8 +23,10 @@ type Config struct {
 	Alerts     alertsConfig     `envPrefix:"ALERTS_"`
 	Stream     streamConfig     `envPrefix:"STREAM_"`
 	MarketData marketDataConfig `envPrefix:"TWELVEDATA_"`
-	Daily      dailyConfig      `envPrefix:"DAILY_"`
-	News       newsConfig       `envPrefix:"NEWS_"`
+	// Feed is the live WebSocket feed; its variables carry their full TWELVEDATA_WS_* names.
+	Feed  feedConfig
+	Daily dailyConfig `envPrefix:"DAILY_"`
+	News  newsConfig  `envPrefix:"NEWS_"`
 }
 
 // loadConfig parses environ (the process environment when nil) and validates the result,
@@ -44,7 +46,7 @@ func loadConfig(environ map[string]string) (Config, error) {
 func (c Config) Validate() error {
 	type validator interface{ Validate() error }
 	var errs []error
-	for _, part := range []any{c.HTTP, c.Rules, c.Alerts, c.Stream, c.MarketData, c.Daily, c.News} {
+	for _, part := range []any{c.HTTP, c.Rules, c.Alerts, c.Stream, c.Feed, c.MarketData, c.Daily, c.News} {
 		if v, ok := part.(validator); ok {
 			errs = append(errs, v.Validate())
 		}

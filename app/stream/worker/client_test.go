@@ -318,6 +318,8 @@ func TestOnUnsubscribedOnConfirmedUnsubscribe(t *testing.T) {
 	}
 }
 
+// TestOnUnsubscribedOnConnectionLoss: a drop does not report wanted symbols,
+// only one whose unsubscribe was sent and never confirmed.
 func TestOnUnsubscribedOnConnectionLoss(t *testing.T) {
 	f := newFake(t, 500, allKnown)
 	u := &unsubLog{}
@@ -325,12 +327,22 @@ func TestOnUnsubscribedOnConnectionLoss(t *testing.T) {
 	c.Want(set("A", "B"))
 	waitFor(t, "both", time.Second, func() bool { return len(c.Subscribed()) == 2 })
 	f.drop(true)
-	waitFor(t, "loss reported", 2*time.Second, func() bool { return len(u.get()) == 1 })
-	if got := u.get(); !slices.Equal(got[0], []string{"A", "B"}) {
-		t.Fatalf("reported %v", got)
+	waitFor(t, "resubscribed", 2*time.Second, func() bool { return f.connCount() == 2 && len(c.Subscribed()) == 2 })
+	if got := u.get(); len(got) != 0 {
+		t.Fatalf("a drop reported wanted symbols %v", got)
 	}
-	// The set is rebuilt on the new connection and reported again on its loss.
-	waitFor(t, "resubscribed", 2*time.Second, func() bool { return len(c.Subscribed()) == 2 })
+
+	f.setMute(true) // the unsubscribe of A gets no answer
+	c.Want(set("B"))
+	waitFor(t, "unsubscribe sent", time.Second, func() bool {
+		return slices.ContainsFunc(f.requests(), func(r request) bool { return r.Conn == 1 && r.Action == "unsubscribe" })
+	})
+	f.drop(true)
+	f.setMute(false)
+	waitFor(t, "A reported", 2*time.Second, func() bool { return len(u.get()) == 1 })
+	if got := u.get(); !slices.Equal(got[0], []string{"A"}) {
+		t.Fatalf("reported %v, want only A", got)
+	}
 }
 
 func TestBlockedOnTickDoesNotHangShutdown(t *testing.T) {
