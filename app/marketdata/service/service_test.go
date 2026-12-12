@@ -1,0 +1,265 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"td-alerts/app/marketdata/domain"
+	"td-alerts/app/marketdata/service"
+)
+
+// fakeFetcher answers from a script and counts calls.
+type fakeFetcher struct {
+	calls   atomic.Int64
+	mu      sync.Mutex
+	script  []error // consumed one per call; nil entry or exhausted script means success
+	gate    chan struct{}
+	credits domain.Credits
+}
+
+func (f *fakeFetcher) Fetch(ctx context.Context, req domain.Request) (domain.Response, error) {
+	f.calls.Add(1)
+	if f.gate != nil {
+		select {
+		case <-f.gate:
+		case <-ctx.Done():
+			return domain.Response{}, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	var err error
+	if len(f.script) > 0 {
+		err, f.script = f.script[0], f.script[1:]
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return domain.Response{}, err
+	}
+	c := f.credits
+	if c == (domain.Credits{}) {
+		c = domain.NoCredits
+	}
+	return domain.Response{Body: []byte(req.Endpoint), Credits: c}, nil
+}
+
+func newService(t *testing.T, budget int, f service.Fetcher, fc *fakeClock) *service.Service {
+	t.Helper()
+	cfg := service.DefaultConfig()
+	cfg.CreditsPerMinute = budget
+	cfg.BackgroundReserve = 0
+	clock := fc.clock()
+	s, err := service.New(cfg, f, service.Options{
+		Clock: &clock,
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func req(endpoint, symbol string, p domain.Priority) domain.Request {
+	return domain.Request{Endpoint: endpoint, Params: map[string]string{"symbol": symbol}, Priority: p}
+}
+
+func TestDefaultConfigWiring(t *testing.T) {
+	cfg := service.DefaultConfig()
+	if cfg.CreditsPerMinute != 610 || cfg.Reserve() != 61 {
+		t.Fatalf("defaults: %d credits, reserve %d", cfg.CreditsPerMinute, cfg.Reserve())
+	}
+	fc := newFakeClock()
+	clock := fc.clock()
+	s, err := service.New(cfg, &fakeFetcher{}, service.Options{Clock: &clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Limiter().Remaining(); got != 610 {
+		t.Fatalf("remaining %d", got)
+	}
+}
+
+func TestConfigValidateReportsEveryProblem(t *testing.T) {
+	cfg := service.Config{CreditsPerMinute: 0, BackgroundReserve: 1.5, MaxAttempts: 0, Costs: map[string]int{"x": 0}}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("want errors")
+	}
+	for _, want := range []string{"CREDITS_PER_MINUTE", "BACKGROUND_RESERVE", "MAX_ATTEMPTS", `"x"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q is missing from %q", want, err)
+		}
+	}
+}
+
+func TestIdenticalRequestsAreCoalesced(t *testing.T) {
+	f := &fakeFetcher{gate: make(chan struct{})}
+	s := newService(t, 5, f, newFakeClock())
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if _, err := s.Get(context.Background(), req("time_series", "AAPL", domain.Daily)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	eventually(t, "the call", func() bool { return f.calls.Load() == 1 })
+	time.Sleep(10 * time.Millisecond)
+	close(f.gate)
+	wg.Wait()
+	if f.calls.Load() != 1 {
+		t.Fatalf("%d calls, want 1", f.calls.Load())
+	}
+	// A different symbol is a different call.
+	if _, err := s.Get(context.Background(), req("time_series", "MSFT", domain.Daily)); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls.Load() != 2 {
+		t.Fatalf("%d calls, want 2", f.calls.Load())
+	}
+}
+
+func TestLeaderCancelDoesNotFailFollowers(t *testing.T) {
+	f := &fakeFetcher{gate: make(chan struct{})}
+	s := newService(t, 5, f, newFakeClock())
+	lctx, cancel := context.WithCancel(context.Background())
+	lead := make(chan error, 1)
+	go func() { _, err := s.Get(lctx, req("quote", "AAPL", domain.Daily)); lead <- err }()
+	eventually(t, "call", func() bool { return f.calls.Load() == 1 })
+	follow := make(chan error, 1)
+	go func() { _, err := s.Get(context.Background(), req("quote", "AAPL", domain.Daily)); follow <- err }()
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	if err := <-lead; !errors.Is(err, context.Canceled) {
+		t.Fatalf("leader: %v", err)
+	}
+	close(f.gate)
+	if err := <-follow; err != nil {
+		t.Fatalf("follower: %v", err)
+	}
+}
+
+func TestCancelledCallerStopsWaitingForCredits(t *testing.T) {
+	fc := newFakeClock()
+	f := &fakeFetcher{}
+	s := newService(t, 1, f, fc)
+	if _, err := s.Get(context.Background(), req("quote", "A", domain.Daily)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	errc := make(chan error, 1)
+	go func() { _, err := s.Get(ctx, req("quote", "B", domain.Daily)); errc <- err }()
+	eventually(t, "waiter", func() bool { return s.Limiter().Waiting() == 1 })
+	cancel()
+	if err := <-errc; !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	eventually(t, "queue drained", func() bool { return s.Limiter().Waiting() == 0 })
+	fc.NextMinute()
+	time.Sleep(10 * time.Millisecond)
+	if f.calls.Load() != 1 {
+		t.Fatalf("%d calls: the abandoned call went out", f.calls.Load())
+	}
+}
+
+func TestRateLimitedCallRetriesInTheNextMinute(t *testing.T) {
+	fc := newFakeClock()
+	f := &fakeFetcher{script: []error{&domain.Error{Kind: domain.KindRateLimited, Status: 429, Credits: domain.NoCredits}}}
+	s := newService(t, 8, f, fc)
+	done := make(chan error, 1)
+	go func() { _, err := s.Get(context.Background(), req("quote", "A", domain.Backtest)); done <- err }()
+	eventually(t, "second try waits", func() bool { return s.Limiter().Waiting() == 1 })
+	if f.calls.Load() != 1 {
+		t.Fatalf("%d calls before the next minute", f.calls.Load())
+	}
+	fc.NextMinute()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if f.calls.Load() != 2 {
+		t.Fatalf("%d calls, want 2", f.calls.Load())
+	}
+}
+
+func TestTransientFailuresRetryThenGiveUp(t *testing.T) {
+	unavailable := &domain.Error{Kind: domain.KindUnavailable, Status: 503, Credits: domain.NoCredits}
+	f := &fakeFetcher{script: []error{unavailable, unavailable}}
+	s := newService(t, 50, f, newFakeClock())
+	if _, err := s.Get(context.Background(), req("quote", "A", domain.Daily)); err != nil {
+		t.Fatal(err)
+	}
+	if f.calls.Load() != 3 {
+		t.Fatalf("%d calls, want 3", f.calls.Load())
+	}
+
+	g := &fakeFetcher{script: []error{unavailable, unavailable, unavailable, unavailable, unavailable}}
+	s = newService(t, 50, g, newFakeClock())
+	_, err := s.Get(context.Background(), req("quote", "B", domain.Daily))
+	if !errors.Is(err, domain.ErrUnavailable) {
+		t.Fatalf("err %v", err)
+	}
+	if g.calls.Load() != int64(service.DefaultConfig().MaxAttempts) {
+		t.Fatalf("%d calls", g.calls.Load())
+	}
+}
+
+func TestNoDataIsCachedForADayButUnauthorizedIsNot(t *testing.T) {
+	fc := newFakeClock()
+	noData := &domain.Error{Kind: domain.KindNoData, Status: 404, Credits: domain.NoCredits}
+	f := &fakeFetcher{script: []error{noData, noData}}
+	s := newService(t, 50, f, fc)
+	r := req("earnings", "ZZZ", domain.Daily)
+	for range 3 {
+		if _, err := s.Get(context.Background(), r); !errors.Is(err, domain.ErrNoData) {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if f.calls.Load() != 1 {
+		t.Fatalf("%d calls, want 1", f.calls.Load())
+	}
+	fc.Advance(24*time.Hour + time.Second)
+	if _, err := s.Get(context.Background(), r); !errors.Is(err, domain.ErrNoData) {
+		t.Fatalf("err %v", err)
+	}
+	if f.calls.Load() != 2 {
+		t.Fatalf("%d calls after a day, want 2", f.calls.Load())
+	}
+
+	unauthorized := &domain.Error{Kind: domain.KindUnauthorized, Status: 401, Credits: domain.NoCredits}
+	g := &fakeFetcher{script: []error{unauthorized, unauthorized}}
+	s = newService(t, 50, g, newFakeClock())
+	for range 2 {
+		if _, err := s.Get(context.Background(), r); !errors.Is(err, domain.ErrUnauthorized) {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if g.calls.Load() != 2 {
+		t.Fatalf("%d calls, a 401 must not be cached", g.calls.Load())
+	}
+}
+
+func TestEndpointCostIsCharged(t *testing.T) {
+	fc := newFakeClock()
+	cfg := service.DefaultConfig()
+	cfg.CreditsPerMinute = 10
+	cfg.BackgroundReserve = 0
+	cfg.Costs = map[string]int{"statistics": 4}
+	clock := fc.clock()
+	s, err := service.New(cfg, &fakeFetcher{}, service.Options{Clock: &clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(context.Background(), req("statistics", "A", domain.Daily)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(context.Background(), req("quote", "A", domain.Daily)); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Limiter().Remaining(); got != 5 {
+		t.Fatalf("remaining %d, want 10-4-1", got)
+	}
+}
