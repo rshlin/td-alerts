@@ -26,9 +26,18 @@ type Server struct {
 	http   *http.Server
 }
 
+// Option customizes the server.
+type Option func(*options)
+
+type options struct{ metrics http.Handler }
+
+// WithMetrics serves h on GET /metrics.
+func WithMetrics(h http.Handler) Option { return func(o *options) { o.metrics = h } }
+
 // New builds the server; it does not listen yet.
-func New(cfg Config, logger *slog.Logger, controllers Controllers) (*Server, error) {
-	router, err := newRouter(cfg, logger, controllers)
+func New(cfg Config, logger *slog.Logger, controllers Controllers, opts ...Option) (*Server, error) {
+	logger = slog.New(WithRequestID(logger.Handler()))
+	router, err := newRouter(cfg, logger, controllers, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -69,16 +78,29 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.logger.InfoContext(ctx, "shutting down")
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.ShutdownTimeout)
 	defer cancel()
-	if err := s.http.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
+	shutdownErr := s.http.Shutdown(shutdownCtx)
+	if shutdownErr != nil {
+		// Handlers are still running: cut their connections so that nothing uses the database
+		// once Serve returns.
+		s.logger.WarnContext(ctx, "graceful shutdown timed out, closing connections", "err", shutdownErr)
+		if err := s.http.Close(); err != nil {
+			s.logger.ErrorContext(ctx, "closing the server failed", "err", err)
+		}
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve: %w", err)
 	}
+	if shutdownErr != nil {
+		return fmt.Errorf("shutdown: %w", shutdownErr)
+	}
 	return nil
 }
 
-func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface) (*gin.Engine, error) {
+func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface, opts ...Option) (*gin.Engine, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	spec, err := specJSON()
 	if err != nil {
 		return nil, err
@@ -90,16 +112,24 @@ func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface) (
 	r.UseRawPath = true
 	r.UnescapePathValues = false
 	r.HandleMethodNotAllowed = true
+	// A trailing slash or a different case is a different, unknown path: answer with the JSON 404,
+	// not a bare redirect.
+	r.RedirectTrailingSlash = false
+	r.RedirectFixedPath = false
 	// Handlers get *gin.Context as their context; let it carry the request's cancellation.
 	r.ContextWithFallback = true
 
-	r.Use(recovery(logger), unescapePathParams, limitBody(cfg.MaxBodyBytes))
+	r.Use(requestID, accessLog(logger), recovery(logger), unescapePathParams, limitBody(cfg.MaxBodyBytes))
 	r.NoRoute(noRoute)
 	r.NoMethod(noMethod)
 
 	r.GET("/openapi.json", func(c *gin.Context) {
 		c.Data(http.StatusOK, "application/json", spec)
 	})
+
+	if o.metrics != nil {
+		r.GET("/metrics", gin.WrapH(o.metrics))
+	}
 
 	handler := api.NewStrictHandlerWithOptions(ssi, nil, api.StrictGinServerOptions{
 		RequestErrorHandlerFunc:  requestError,

@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -122,5 +124,37 @@ func TestServeFailsWhenAddressIsTaken(t *testing.T) {
 	}
 	if err := serve(context.Background(), cfg, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("serve() on a taken address = nil error")
+	}
+}
+
+func TestRunAllLogsAWorkerThatStopsEarly(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	err := runAll(context.Background(), logger, []worker{
+		{name: "quitter", run: func(context.Context) error { return nil }},
+		{name: "waiter", run: func(ctx context.Context) error { <-ctx.Done(); return nil }},
+	})
+	if err != nil {
+		t.Fatalf("runAll = %v", err)
+	}
+	var rec map[string]any
+	line := strings.TrimSpace(buf.String())
+	if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		t.Fatalf("want exactly one JSON log line, got %q", line)
+	}
+	if rec["msg"] != "worker stopped" || rec["level"] != "ERROR" || rec["worker"] != "quitter" {
+		t.Errorf("log = %s", line)
+	}
+}
+
+func TestRunAllStaysQuietOnShutdown(t *testing.T) {
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runAll(ctx, slog.New(slog.NewJSONHandler(&buf, nil)), []worker{
+		{name: "w", run: func(ctx context.Context) error { <-ctx.Done(); return nil }},
+	})
+	if err != nil || buf.Len() != 0 {
+		t.Errorf("err = %v, log = %q, want neither", err, buf.String())
 	}
 }

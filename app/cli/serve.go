@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 
+	"td-alerts/app/platform/metrics"
 	"td-alerts/app/platform/sqlite"
 	"td-alerts/app/server"
 )
@@ -26,7 +27,8 @@ func newServeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+			// WithRequestID makes every record logged with a request's context carry its request_id.
+			logger := slog.New(server.WithRequestID(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
 			slog.SetDefault(logger)
 			gin.SetMode(gin.ReleaseMode)
 
@@ -45,9 +47,19 @@ type wiring struct {
 	// the server and the workers have stopped.
 	db          *sqlite.DB
 	controllers server.Controllers
+	// metrics records the service's metrics; each service takes the small interface it needs.
+	metrics *metrics.Metrics
+	// readiness holds the /readyz checks; a module that depends on something external registers one.
+	readiness *server.Readiness
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
-	workers []func(context.Context) error
+	workers []worker
+}
+
+// worker is a named long-running function; the name appears in the log when it stops.
+type worker struct {
+	name string
+	run  func(context.Context) error
 }
 
 // serve wires every module, then runs the HTTP server and the workers until ctx is done or one of
@@ -63,29 +75,43 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 			logger.ErrorContext(ctx, "closing database", "err", err)
 		}
 	}()
-	w := &wiring{cfg: cfg, logger: logger, db: db}
+	readiness := &server.Readiness{}
+	readiness.Register(server.Check{Name: "sqlite", Func: func(ctx context.Context) error {
+		return errors.Join(db.Write.PingContext(ctx), db.Read.PingContext(ctx))
+	}})
+	w := &wiring{cfg: cfg, logger: logger, db: db, metrics: metrics.New(), readiness: readiness}
+	w.controllers.Health = server.Health{Readiness: readiness, Logger: logger}
 	for _, wire := range []func(*wiring) error{wireRules, wireAlerts, wireStream, wireMarketData, wireDaily, wireNews} {
 		if err := wire(w); err != nil {
 			return err
 		}
 	}
-	srv, err := server.New(cfg.HTTP, logger, w.controllers)
+	srv, err := server.New(cfg.HTTP, logger, w.controllers, server.WithMetrics(w.metrics.Handler()))
 	if err != nil {
 		return err
 	}
 
+	err = runAll(ctx, logger, append([]worker{{name: "http", run: srv.Run}}, w.workers...))
+	logger.InfoContext(ctx, "stopped")
+	return err
+}
+
+// runAll runs every worker until ctx is done or one returns; the first to return stops the rest.
+// A worker that returns nil while ctx is still live is a bug, and the log says which one.
+func runAll(ctx context.Context, logger *slog.Logger, runs []worker) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	runs := append([]func(context.Context) error{srv.Run}, w.workers...)
 	errs := make([]error, len(runs))
 	var wg sync.WaitGroup
 	for i, run := range runs {
 		wg.Go(func() {
-			errs[i] = run(ctx)
+			errs[i] = run.run(ctx)
+			if errs[i] == nil && ctx.Err() == nil {
+				logger.ErrorContext(ctx, "worker stopped", "worker", run.name)
+			}
 			cancel()
 		})
 	}
 	wg.Wait()
-	logger.InfoContext(ctx, "stopped")
 	return errors.Join(errs...)
 }

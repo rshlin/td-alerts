@@ -11,6 +11,7 @@ import (
 func TestHandlerExposesRecordedValues(t *testing.T) {
 	m := New()
 	m.CreditsSpent(3)
+	m.CreditsLeft(5)
 	m.AlertLatency(20 * time.Millisecond)
 	m.TickApplied()
 	m.TickDropped("out_of_order")
@@ -23,6 +24,7 @@ func TestHandlerExposesRecordedValues(t *testing.T) {
 	body, _ := io.ReadAll(rec.Body)
 	for _, line := range []string{
 		"tdalerts_api_credits_total 3",
+		"tdalerts_api_credits_left 5",
 		"tdalerts_alert_latency_seconds_count 1",
 		"tdalerts_ticks_total 1",
 		`tdalerts_ticks_dropped_total{reason="out_of_order"} 1`,
