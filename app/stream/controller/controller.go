@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -17,6 +18,8 @@ import (
 
 // evalPrefix marks the symbols that exist only for this endpoint.
 const evalPrefix = "EVAL:"
+
+const priceMsg = "price must be a positive finite number"
 
 // Ingest applies a batch of ticks all or nothing and saves its alerts before it returns. It reports
 // out-of-order ticks as an apperr.Invalid error that names the tick index.
@@ -72,6 +75,18 @@ func parseTick(raw json.RawMessage) (domain.Tick, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&w); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) && typeErr.Field != "" {
+			switch {
+			case typeErr.Field == "price" && strings.HasPrefix(typeErr.Value, "number"):
+				// A number that float64 cannot hold, such as 1e999.
+				return domain.Tick{}, errors.New(priceMsg)
+			case typeErr.Field == "price":
+				return domain.Tick{}, errors.New("price must be a number")
+			default:
+				return domain.Tick{}, fmt.Errorf("%s must be a string", typeErr.Field)
+			}
+		}
 		return domain.Tick{}, fmt.Errorf("must be an object with symbol, price and timestamp: %w", err)
 	}
 	switch {
@@ -81,8 +96,8 @@ func parseTick(raw json.RawMessage) (domain.Tick, error) {
 		return domain.Tick{}, fmt.Errorf("symbol %q must start with %s and name a series", *w.Symbol, evalPrefix)
 	case w.Price == nil:
 		return domain.Tick{}, fmt.Errorf("price is required")
-	case math.IsNaN(*w.Price) || math.IsInf(*w.Price, 0):
-		return domain.Tick{}, fmt.Errorf("price must be a finite number")
+	case math.IsNaN(*w.Price) || math.IsInf(*w.Price, 0) || *w.Price <= 0:
+		return domain.Tick{}, errors.New(priceMsg)
 	case w.Timestamp == nil || *w.Timestamp == "":
 		return domain.Tick{}, fmt.Errorf("timestamp is required")
 	}

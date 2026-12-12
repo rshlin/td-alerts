@@ -74,7 +74,11 @@ func TestRejectsBadRequests(t *testing.T) {
 		{"bare prefix", []string{`{"symbol":"EVAL:","price":1,"timestamp":"2026-12-12T15:00:00Z"}`}, "ticks[0]: symbol"},
 		{"timestamp missing", []string{`{"symbol":"EVAL:A","price":1}`}, "ticks[0]: timestamp is required"},
 		{"timestamp bad", []string{`{"symbol":"EVAL:A","price":1,"timestamp":"yesterday"}`}, "ticks[0]: timestamp"},
-		{"price string", []string{`{"symbol":"EVAL:A","price":"1","timestamp":"2026-12-12T15:00:00Z"}`}, "ticks[0]:"},
+		{"price string", []string{good, `{"symbol":"EVAL:A","price":"1","timestamp":"2026-12-12T15:00:00Z"}`}, "ticks[1]: price must be a number"},
+		{"symbol number", []string{`{"symbol":5,"price":1,"timestamp":"2026-12-12T15:00:00Z"}`}, "ticks[0]: symbol must be a string"},
+		{"price zero", []string{`{"symbol":"EVAL:A","price":0,"timestamp":"2026-12-12T15:00:00Z"}`}, "ticks[0]: price must be a positive finite number"},
+		{"price negative", []string{`{"symbol":"EVAL:A","price":-1,"timestamp":"2026-12-12T15:00:00Z"}`}, "ticks[0]: price must be a positive finite number"},
+		{"price overflow", []string{`{"symbol":"EVAL:A","price":1e999,"timestamp":"2026-12-12T15:00:00Z"}`}, "ticks[0]: price must be a positive finite number"},
 		{"unknown field", []string{`{"symbol":"EVAL:A","price":1,"timestamp":"2026-12-12T15:00:00Z","x":1}`}, "ticks[0]:"},
 		{"not an object", []string{`7`}, "ticks[0]:"},
 	}
