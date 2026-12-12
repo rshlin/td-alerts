@@ -12,21 +12,20 @@ func init() {
 	RegisterSeries(KindVolumeSum, newVolumeSum)
 }
 
-// window is the interval (now-length, now] of the symbol clock.
-type window struct{ now, length int64 }
+// window is the length of the interval (now-window, now], where now is the
+// current Tick.TS. The caller sets TS to the symbol clock, so it never decreases.
+type window int64
 
 func newWindow(s SeriesSpec) (window, error) {
 	if s.Window <= 0 {
-		return window{}, fmt.Errorf("series: window %d ns is not positive", s.Window)
+		return 0, fmt.Errorf("series: window %d ns is not positive", s.Window)
 	}
-	return window{now: math.MinInt64, length: s.Window}, nil
+	return window(s.Window), nil
 }
 
-func (w *window) advance(ts int64) { w.now = max(w.now, ts) }
-
-// expired reports whether ts, an earlier value of the clock, has left the
-// window. The unsigned difference is exact even where the signed one overflows.
-func (w *window) expired(ts int64) bool { return uint64(w.now-ts) >= uint64(w.length) }
+// expired reports whether ts <= now has left the window. The unsigned
+// difference is exact even where the signed one overflows.
+func (w window) expired(ts, now int64) bool { return uint64(now-ts) >= uint64(w) }
 
 func finite(v float64) (float64, bool) {
 	if math.IsInf(v, 0) || math.IsNaN(v) {
@@ -36,7 +35,7 @@ func finite(v float64) (float64, bool) {
 }
 
 type pricePoint struct {
-	ts    int64 // symbol clock
+	ts    int64
 	price float64
 }
 
@@ -63,16 +62,15 @@ func newPctChange(s SeriesSpec) (Series, error) {
 }
 
 func (s *pctChange) Update(t *Tick) (float64, bool) {
-	s.advance(t.TS)
 	for !s.points.empty() {
 		p := s.points.at(s.points.head)
-		if !s.expired(p.ts) {
+		if !s.expired(p.ts, t.TS) {
 			break
 		}
 		s.left, s.hasLeft = p.price, true
 		s.points.head++
 	}
-	s.add(t.Price)
+	s.add(t.TS, t.Price)
 
 	base := s.left
 	if s.base != BaseExact {
@@ -83,14 +81,14 @@ func (s *pctChange) Update(t *Tick) (float64, bool) {
 	return finite((t.Price - base) / base * 100)
 }
 
-func (s *pctChange) add(price float64) {
+func (s *pctChange) add(ts int64, price float64) {
 	for !s.points.empty() {
 		last := s.points.at(s.points.tail - 1)
 		if s.base == BaseMin && last.price >= price || s.base == BaseMax && last.price <= price {
 			s.points.tail--
 			continue
 		}
-		if last.ts == s.now {
+		if last.ts == ts {
 			if s.base == BaseExact {
 				last.price = price
 			}
@@ -98,7 +96,7 @@ func (s *pctChange) add(price float64) {
 		}
 		break
 	}
-	s.points.push(pricePoint{s.now, price})
+	s.points.push(pricePoint{ts, price})
 }
 
 type sma struct {
@@ -158,7 +156,7 @@ func (s *ema) Update(t *Tick) (float64, bool) {
 // volumeSum keeps one bucket per timestamp at which volume was traded.
 type volumeSum struct {
 	window
-	times   ring[int64] // symbol clock of each bucket
+	times   ring[int64] // TS of each bucket
 	volumes sumQueue
 	prev    float64 // last day volume
 	hasPrev bool
@@ -173,11 +171,10 @@ func newVolumeSum(s SeriesSpec) (Series, error) {
 }
 
 func (s *volumeSum) Update(t *Tick) (float64, bool) {
-	s.advance(t.TS)
 	if t.Flags&FlagVolume == 0 {
 		return 0, false
 	}
-	for !s.times.empty() && s.expired(*s.times.at(s.times.head)) {
+	for !s.times.empty() && s.expired(*s.times.at(s.times.head), t.TS) {
 		s.times.head++
 		s.volumes.pop()
 	}
@@ -193,10 +190,10 @@ func (s *volumeSum) Update(t *Tick) (float64, bool) {
 
 	if delta > 0 {
 		// A bucket of the current timestamp was pushed after the last pop.
-		if !s.times.empty() && *s.times.at(s.times.tail - 1) == s.now {
+		if !s.times.empty() && *s.times.at(s.times.tail - 1) == t.TS {
 			s.volumes.addToLast(delta)
 		} else {
-			s.times.push(s.now)
+			s.times.push(t.TS)
 			s.volumes.push(delta)
 		}
 	}

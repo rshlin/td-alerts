@@ -21,30 +21,17 @@ func newSeries(tb testing.TB, spec SeriesSpec) Series {
 	return s
 }
 
-// clockedTick is a tick with the symbol clock at its arrival.
-type clockedTick struct {
-	Tick
-	now int64
-}
-
-func randomTicks(rng *rand.Rand, n int) []clockedTick {
-	now, volume := 1_700_000_000_000*ms, 0.0
-	ticks := make([]clockedTick, n)
+func randomTicks(rng *rand.Rand, n int) []Tick {
+	ts, volume := 1_700_000_000_000*ms, 0.0
+	ticks := make([]Tick, n)
 	for i := range ticks {
-		ts := now
 		switch p := rng.IntN(100); {
-		case p < 35: // the same timestamp again
-		case p < 50:
-			ts -= rng.Int64N(500) * ms
+		case p < 50: // the same timestamp again, or a late tick clamped to the clock
 		case p < 97:
 			ts += (1 + rng.Int64N(30)) * ms
 		default:
 			ts += (1 + rng.Int64N(10_000)) * ms
 		}
-		if i == 0 {
-			now = ts
-		}
-		now = max(now, ts)
 		t := Tick{TS: ts, Price: 100 + float64(rng.IntN(200))/100}
 		if rng.IntN(4) > 0 {
 			if volume += rng.Float64() * 1000; rng.IntN(50) == 0 {
@@ -52,20 +39,20 @@ func randomTicks(rng *rand.Rand, n int) []clockedTick {
 			}
 			t.Flags, t.DayVolume = FlagVolume, volume
 		}
-		ticks[i] = clockedTick{t, now}
+		ticks[i] = t
 	}
 	return ticks
 }
 
 // recompute derives the value at the last tick of history from all of history.
-func recompute(spec SeriesSpec, history []clockedTick) (float64, bool) {
+func recompute(spec SeriesSpec, history []Tick) (float64, bool) {
 	last := history[len(history)-1]
-	start := last.now - spec.Window
+	start := last.TS - spec.Window
 	switch spec.Kind {
 	case KindPctChange:
 		base, found := 0.0, false
 		for _, t := range history {
-			inWindow := t.now > start
+			inWindow := t.TS > start
 			switch {
 			case inWindow == (spec.Base == BaseExact):
 			case !found, spec.Base == BaseExact:
@@ -101,7 +88,7 @@ func recompute(spec SeriesSpec, history []clockedTick) (float64, bool) {
 			if delta < 0 {
 				delta = t.DayVolume
 			}
-			if prev >= 0 && t.now > start {
+			if prev >= 0 && t.TS > start {
 				sum += delta
 			}
 			prev = t.DayVolume
@@ -133,7 +120,7 @@ func TestWindowsMatchRecompute(t *testing.T) {
 				ticks := randomTicks(rand.New(rand.NewPCG(seed, 0)), 600)
 				s := newSeries(t, spec)
 				for i := range ticks {
-					got, ok := s.Update(&ticks[i].Tick)
+					got, ok := s.Update(&ticks[i])
 					want, wantOK := recompute(spec, ticks[:i+1])
 					if ok != wantOK || ok && math.Abs(got-want) > tolerance*math.Abs(want) {
 						t.Fatalf("seed %d, tick %d: got %v, %v, want %v, %v", seed, i, got, ok, want, wantOK)
