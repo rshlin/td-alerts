@@ -120,7 +120,7 @@ func (d *Daily) DailySeries(ctx context.Context, symbol string, days int, prio d
 
 // series returns every closed bar of the cached daily series of symbol and its meta.type.
 func (d *Daily) series(ctx context.Context, symbol string, days, period int, prio domain.Priority) ([]indicator.Bar, string, error) {
-	t, err := d.dailyTable(ctx, prio, symbol, "time_series", nil, historySize(days, period))
+	t, err := d.dailyTable(ctx, prio, symbol, "time_series", nil, historySize(days, period), time.Time{})
 	if err != nil {
 		return nil, "", err
 	}
@@ -250,8 +250,8 @@ func (d *Daily) remoteValues(ctx context.Context, prio domain.Priority, symbol s
 	if len(frames) == 0 {
 		return nil
 	}
-	// The API answer includes the open bar; one more row is spare.
-	t, err := d.dailyTable(ctx, prio, symbol, op.Indicator.Name, op.apiParams(), roundUp(days+2))
+	// The API answer includes the open bar; one more row is spare. It must reach the series' last candle.
+	t, err := d.dailyTable(ctx, prio, symbol, op.Indicator.Name, op.apiParams(), roundUp(days+2), frames[len(frames)-1].Date)
 	if err != nil {
 		return err
 	}

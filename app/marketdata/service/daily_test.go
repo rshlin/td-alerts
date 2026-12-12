@@ -526,3 +526,40 @@ func TestDefaultLineOfAnAPIIndicator(t *testing.T) {
 		t.Errorf("default line = %v, recorded %s = %v", f[def].Number, first, want)
 	}
 }
+
+// adxBody is an /adx answer over dates, newest first.
+func adxBody(dates ...string) string {
+	rows := make([]string, len(dates))
+	for i, d := range dates {
+		rows[i] = fmt.Sprintf(`{"datetime":"%s","adx":"%d"}`, d, 20+len(dates)-i)
+	}
+	return fmt.Sprintf(`{"meta":%s,"values":[%s],"status":"ok"}`, nyMeta, strings.Join(rows, ","))
+}
+
+// A cached API indicator whose newest date is before the series' last candle is refetched: a series
+// refreshed with a new candle (here by a longer period) must not read a stale indicator as absent.
+func TestStaleIndicatorCacheIsRefetched(t *testing.T) {
+	// Thanksgiving 2026-11-26: the bar is missing, both answers are short-cached.
+	api, c := startFake(t, nyMeta, "2026-11-25", "2026-11-24", "2026-11-23")
+	api.body["adx"] = adxBody("2026-11-25", "2026-11-24", "2026-11-23")
+	d, fc := newDaily(t, c, time.Date(2026, 11, 26, 21, 30, 0, 0, time.UTC))
+	const adx = condition.OperandKey("adx(1day,time_period=14)")
+	if f := load(t, d, "AAPL", adx); f[adx] != condition.Of(23) {
+		t.Fatalf("adx %+v, want 23 for 2026-11-25", f[adx])
+	}
+
+	// A minute later the bar is there; a longer period refetches the series, the adx cache is still valid.
+	api.mu.Lock()
+	api.dates = []string{"2026-11-26", "2026-11-25", "2026-11-24", "2026-11-23"}
+	api.body["adx"] = adxBody("2026-11-26", "2026-11-25", "2026-11-24", "2026-11-23")
+	api.mu.Unlock()
+	fc.Advance(time.Minute)
+	long := condition.OperandKey("sma(1day,series_type=close,time_period=200)")
+	f := load(t, d, "AAPL", adx, long)
+	if got := api.count("adx"); got != 2 {
+		t.Errorf("adx calls %d, want 2 (refetched)", got)
+	}
+	if f[adx] != condition.Of(24) {
+		t.Errorf("adx %+v, want 24 for 2026-11-26", f[adx])
+	}
+}
