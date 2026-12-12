@@ -268,7 +268,7 @@ func TestServeShutsDownGracefully(t *testing.T) {
 func TestAlertsAreServed(t *testing.T) {
 	h := newTestRouter(t, stubs())
 	status, body := do(t, h, http.MethodGet, "/users/u1/alerts?since=2026-12-12T15:00:00Z", "")
-	if status != http.StatusOK || string(body) != `{"alerts":[]}` {
+	if status != http.StatusOK || strings.TrimSpace(string(body)) != `{"alerts":[]}` {
 		t.Errorf("= %d %s, want 200 with an empty list", status, body)
 	}
 }
