@@ -1,0 +1,509 @@
+package app
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"td-alerts/internal/adapters/decoder"
+	"td-alerts/internal/adapters/decoder/scan"
+	"td-alerts/internal/adapters/firelog"
+	"td-alerts/internal/adapters/framing"
+	"td-alerts/internal/adapters/render"
+	"td-alerts/internal/adapters/transport/inproc"
+	"td-alerts/internal/domain"
+	"td-alerts/internal/flood"
+	"td-alerts/internal/oracle"
+	"td-alerts/internal/ports"
+	"td-alerts/internal/race"
+)
+
+func testSettings() Settings {
+	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000}
+}
+
+// storedRules is a RuleStore that can only be listed.
+type storedRules struct {
+	ports.RuleStore
+	rules []*domain.Rule
+}
+
+func (s storedRules) List(context.Context, string) ([]*domain.Rule, error) { return s.rules, nil }
+
+// start runs an engine that finds rules in its store. shutdown cancels Run and
+// waits for it.
+func start(tb testing.TB, s Settings, journal Journal, rules ...*domain.Rule) (e *Engine, shutdown func()) {
+	tb.Helper()
+	e = NewEngine(s, Deps{
+		Journal:    journal,
+		Store:      storedRules{rules: rules},
+		NewDecoder: func() ports.Decoder { return scan.New(decoder.Options{}) },
+		Renderer:   render.New(),
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- e.Run(ctx) }()
+	return e, func() {
+		tb.Helper()
+		cancel()
+		if err := <-done; err != nil {
+			tb.Errorf("Run: %v", err)
+		}
+	}
+}
+
+// fires reads what the log holds at the time of the call, in the order of delivery.
+func fires(tb testing.TB, log *firelog.Log) []oracle.Fire {
+	tb.Helper()
+	head := log.Head()
+	cursor := log.Open("", 0, true)
+	defer cursor.Close()
+	got := make([]oracle.Fire, 0, head)
+	buf := make([]byte, 0, 256<<10)
+	for uint64(len(got)) < head {
+		out, _, resync, err := cursor.Next(tb.Context(), buf)
+		if err != nil || resync {
+			tb.Fatalf("cursor: resync=%v, %v", resync, err)
+		}
+		for line := range bytes.Lines(out) {
+			data, ok := bytes.CutPrefix(line, []byte("data: "))
+			if !ok {
+				continue
+			}
+			var f struct {
+				RuleID string `json:"rule_id"`
+				Symbol string
+				FireNo uint64 `json:"fire_no"`
+				N      uint64
+				Dir    string
+			}
+			if err := json.Unmarshal(data, &f); err != nil {
+				tb.Fatalf("%v in %s", err, data)
+			}
+			got = append(got, oracle.Fire{RuleID: f.RuleID, Symbol: f.Symbol, FireNo: f.FireNo, N: f.N, Up: f.Dir == "up"})
+		}
+	}
+	return got
+}
+
+func every(id, symbol string, level float64) *domain.Rule {
+	return &domain.Rule{ID: id, Owner: "u1", Symbol: symbol, Level: level, Rearm: domain.Every}
+}
+
+func price(symbol string, n int, price float64) string {
+	return fmt.Sprintf(`{"event":"price","symbol":%q,"timestamp":%d,"price":%g,"n":%d}`, symbol, 1592249566+n, price, n)
+}
+
+type stream struct {
+	io.Reader
+	io.Writer
+}
+
+func ingest(tb testing.TB, e *Engine, r io.Reader) {
+	tb.Helper()
+	if err := e.Ingest(tb.Context(), stream{r, io.Discard}, framing.NDJSON()); err != nil {
+		tb.Fatalf("Ingest: %v", err)
+	}
+}
+
+// choppy returns between 1 and 300 bytes per Read.
+type choppy struct {
+	rest []byte
+	rng  *rand.Rand
+}
+
+func (c *choppy) Read(p []byte) (int, error) {
+	if len(c.rest) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p[:min(len(p), 1+c.rng.IntN(1+c.rng.IntN(300)))], c.rest)
+	c.rest = c.rest[n:]
+	return n, nil
+}
+
+func TestIngestSplitAnywhere(t *testing.T) {
+	var feed []byte
+	want := []oracle.Fire{}
+	for n := 1; n <= 400; n++ {
+		p := 99.0
+		if n%3 == 0 {
+			p = 101
+		}
+		if n%3 != 2 && n > 1 {
+			want = append(want, oracle.Fire{RuleID: "r", Symbol: "A-SYMBOL-LONGER-THAN-16", FireNo: uint64(len(want) + 1), N: uint64(n), Up: n%3 == 0})
+		}
+		msg := price("a-symbol-longer-than-16", n, p)
+		switch {
+		case n == 200:
+			feed = append(feed, "["+msg+","...)
+		case n > 200 && n < 250:
+			feed = append(feed, msg+","...)
+		case n == 250:
+			feed = append(feed, msg+"]\r\n"...)
+		case n == 400: // no line end
+			feed = append(feed, msg...)
+		default:
+			feed = append(feed, msg+"\n"...)
+		}
+	}
+	s := testSettings()
+	s.ReadBuffer = 512 // the array is larger
+	for seed := range uint64(30) {
+		log := firelog.New(firelog.Config{})
+		e, shutdown := start(t, s, log, every("r", "A-SYMBOL-LONGER-THAN-16", 100))
+		ingest(t, e, &choppy{rest: feed, rng: rand.New(rand.NewPCG(seed, 0))})
+		shutdown()
+		if got := fires(t, log); !slices.Equal(got, want) {
+			t.Fatalf("seed %d: got %d firings %v, want %d", seed, len(got), got, len(want))
+		}
+	}
+}
+
+func TestMalformedMessageIsCountedAndSkipped(t *testing.T) {
+	log := firelog.New(firelog.Config{})
+	e, shutdown := start(t, testSettings(), log, every("r", "AAPL", 100))
+	ingest(t, e, strings.NewReader(strings.Join([]string{
+		price("AAPL", 1, 99),
+		`{"event":"price","symbol":"AAPL","price":`,
+		`[` + price("AAPL", 2, 101) + `,{"symbol":"AAPL"}]`,
+		price("AAPL", 3, 102),
+	}, "\n")))
+	shutdown()
+	want := []oracle.Fire{{RuleID: "r", Symbol: "AAPL", FireNo: 1, N: 3, Up: true}}
+	if got := fires(t, log); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if s := e.Stats(); s.Malformed != 2 || s.Ticks != 2 {
+		t.Errorf("malformed %d, ticks %d, want 2 and 2", s.Malformed, s.Ticks)
+	}
+}
+
+// heldLog does not append before release is closed, and then slowly.
+type heldLog struct {
+	*firelog.Log
+	release chan struct{}
+}
+
+func (h *heldLog) Append(b *domain.FiringBatch, emitNS int64) {
+	<-h.release
+	time.Sleep(time.Millisecond)
+	h.Log.Append(b, emitNS)
+}
+
+func TestShutdownDeliversEverything(t *testing.T) {
+	const ticks = 2000
+	var feed strings.Builder
+	for n := range ticks {
+		feed.WriteString(price("AAPL", n+1, 99+2*float64(n%2)) + "\n")
+	}
+	log := &heldLog{firelog.New(firelog.Config{}), make(chan struct{})}
+	e, shutdown := start(t, testSettings(), log, every("r", "AAPL", 100))
+	ingest(t, e, strings.NewReader(feed.String()))
+
+	ours, theirs := net.Pipe()
+	defer func() { _ = theirs.Close() }()
+	silent := make(chan error, 1)
+	go func() { silent <- e.Ingest(context.Background(), ours, framing.NDJSON()) }()
+	if _, err := io.WriteString(theirs, `{"event":"heartbeat"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The journal is stuck, so a command cannot be answered, but it still counts.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	late := every("late", "AAPL", 100)
+	late.Mode = domain.IsAbove
+	if _, err := e.CreateRules(ctx, []*domain.Rule{late}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("CreateRules with a stuck journal: %v", err)
+	}
+
+	stopped := make(chan struct{})
+	go func() { shutdown(); close(stopped) }()
+	if err := <-silent; !errors.Is(err, ErrStopped) {
+		t.Errorf("Ingest of a silent connection: %v, want ErrStopped", err)
+	}
+	if _, err := e.CreateRules(t.Context(), nil); !errors.Is(err, ErrStopped) {
+		t.Errorf("CreateRules after the stop: %v, want ErrStopped", err)
+	}
+	select {
+	case <-stopped:
+		t.Error("Run returned before the firings were appended")
+	default:
+	}
+	close(log.release)
+	<-stopped
+
+	got := fires(t, log.Log)
+	byRule := map[string]int{}
+	for _, f := range got {
+		byRule[f.RuleID]++
+	}
+	if byRule["r"] != ticks-1 || byRule["late"] != 1 {
+		t.Errorf("got %v firings, want %d of r and 1 of late", byRule, ticks-1)
+	}
+}
+
+func TestOnlyTheOwnerDeletesARule(t *testing.T) {
+	log := firelog.New(firelog.Config{})
+	e, shutdown := start(t, testSettings(), log, every("r", "AAPL", 100))
+	for _, unknown := range [][2]string{{"u2", "r"}, {"u1", "x"}} {
+		if err := e.DeleteRule(t.Context(), unknown[0], unknown[1]); !errors.Is(err, ports.ErrRuleNotFound) {
+			t.Errorf("delete %v: %v", unknown, err)
+		}
+	}
+	ingest(t, e, strings.NewReader(price("AAPL", 1, 99)+"\n"+price("AAPL", 2, 101)+"\n"))
+	if err := e.DeleteRule(t.Context(), "u1", "r"); err != nil {
+		t.Error(err)
+	}
+	ingest(t, e, strings.NewReader(price("AAPL", 3, 99)+"\n"))
+	shutdown()
+	if got := fires(t, log); len(got) != 1 {
+		t.Errorf("got %v, want the firing before the deletion", got)
+	}
+}
+
+// TestFloodMatchesOracle changes rules while a flood runs at full speed.
+func TestFloodMatchesOracle(t *testing.T) {
+	const ticks = 250_000
+	g := flood.New(flood.Config{
+		Seed: 1, Symbols: 20, Ticks: ticks, Skew: 0.2, GapProb: 0.1, TSStep: 20 * time.Millisecond,
+	})
+	rng := rand.New(rand.NewPCG(2, 0))
+	rules := make([]*domain.Rule, 1000)
+	for i := range rules {
+		s := &g.Symbols()[rng.IntN(20)]
+		r := &domain.Rule{
+			ID: fmt.Sprintf("r%d", i), Owner: fmt.Sprintf("u%d", i%20), Symbol: s.Name,
+			Mode: domain.Mode(i % 5), Rearm: domain.Rearm(i % 3),
+			Level: s.Price(100 + rng.IntN(800)),
+		}
+		if r.Rearm == domain.Cooldown {
+			r.Cooldown = int64(1+rng.IntN(60)) * int64(time.Second)
+		}
+		if i%7 == 0 && i < 760 { // present before the first tick, see oracle.Rule.SeriesFromStart
+			r.Series = domain.SeriesSpec{Kind: domain.KindSMA, N: 5}
+		}
+		rules[i] = r
+	}
+	wildcard := every("w", "*", g.Symbols()[0].Price(500))
+	wildcard.Mode = domain.IsAbove
+
+	settings := testSettings()
+	settings.BatchTicks, settings.FiringCap = 8, 4 // small enough for full queues
+	log := firelog.New(firelog.Config{})
+	e, shutdown := start(t, settings, log, rules[:760]...)
+	lives := map[string]*oracle.Rule{}
+	for _, r := range rules[:760] {
+		lives[r.ID] = &oracle.Rule{Rule: *r, SeriesFromStart: true}
+	}
+	create := func(rules ...*domain.Rule) {
+		acks, err := e.CreateRules(t.Context(), rules)
+		if err != nil || len(acks) != len(rules) {
+			t.Errorf("CreateRules: %d acks for %d rules, %v", len(acks), len(rules), err)
+			return
+		}
+		for _, r := range rules {
+			lives[r.ID] = &oracle.Rule{Rule: *r}
+		}
+		for _, ack := range acks {
+			lives[ack.RuleID].From, lives[ack.RuleID].FromBySymbol = ack.N, ack.SymbolN
+		}
+	}
+	remove := func(r *domain.Rule) {
+		ack, err := e.deleteRule(t.Context(), r.Owner, r.ID)
+		if err != nil || ack.N == 0 && len(ack.SymbolN) == 0 {
+			t.Errorf("delete %s: ack %+v, %v", r.ID, ack, err)
+		}
+		lives[r.ID].Until, lives[r.ID].UntilBySymbol = ack.N, ack.SymbolN
+	}
+
+	// The stream goes on while the changes of a mark are made, except at the last one.
+	marks := make(chan int, 8)
+	changed := make(chan struct{})
+	go func() {
+		defer close(changed)
+		for i := range marks {
+			if i == 2 {
+				create(wildcard)
+			}
+			create(rules[760+i*30 : 790+i*30]...)
+			for _, r := range rules[i*30 : i*30+20] {
+				remove(r)
+			}
+			if i == 7 {
+				remove(wildcard)
+			}
+			e.Stats()
+		}
+	}()
+	calls := 0
+	fill := func(dst []byte) (int, bool) {
+		if calls++; calls%60 == 0 && calls <= 8*60 {
+			marks <- calls/60 - 1
+			if calls == 8*60 {
+				close(marks)
+				<-changed
+			}
+		}
+		return g.Fill(dst)
+	}
+	conn, err := inproc.New(fill).Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingest(t, e, conn)
+	if calls <= 8*60 {
+		t.Fatal("the stream ended before the rules were changed")
+	}
+	shutdown()
+
+	versions := make([]oracle.Rule, 0, len(lives))
+	for _, l := range lives {
+		versions = append(versions, *l)
+	}
+	report, err := oracle.Check(versions, g.Replay(), fires(t, log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Clean() || report.Expected < 10_000 {
+		t.Errorf("%+v", report)
+	}
+	stats := e.Stats()
+	if stats.Ticks != ticks || stats.Malformed != 0 || stats.Journal.Violations != 0 || stats.WildcardOverflow != 0 {
+		t.Errorf("%+v", stats)
+	}
+	t.Logf("%d firings, stats %+v", report.Got, stats)
+}
+
+// noLog lets allocation tests leave out the chunks of the log.
+type noLog struct{ *firelog.Log }
+
+func (noLog) Append(*domain.FiringBatch, int64) {}
+
+func TestTickPathDoesNotAllocate(t *testing.T) {
+	if race.Enabled {
+		t.Skip("the race detector allocates")
+	}
+	feed := make([]byte, 0, 1000*flood.MaxMessage)
+	symbols := []string{"AAPL", "MSFT", "A-SYMBOL-LONGER-THAN-16", "BTC/USD", "EUR/USD"}
+	for n := range 1000 {
+		feed = append(feed, price(symbols[n%5], n, 99+2*float64(n/5%2))+"\n"...)
+	}
+	e, shutdown := start(t, testSettings(), noLog{firelog.New(firelog.Config{})}, every("r", "*", 100))
+	if _, err := e.CreateRules(t.Context(), nil); err != nil { // the engine is up
+		t.Fatal(err)
+	}
+	c := e.newConnection()
+	framer := framing.NDJSON().NewFramer(io.Discard)
+	once := func() {
+		if _, err := c.consume(framer, feed, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 200 { // until every pooled batch has grown to its final size
+		once()
+	}
+	if n := testing.AllocsPerRun(200, once); n != 0 {
+		t.Errorf("%v allocations per read, want 0", n)
+	}
+	shutdown()
+	if e.Stats().Firings == 0 {
+		t.Error("no firings: the firing path was not measured")
+	}
+}
+
+func TestQuantileErrorIsBounded(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 0))
+	for range 200 {
+		values := make([]int64, 1+rng.IntN(500))
+		var a, b, merged HDR
+		for i := range values {
+			values[i] = rng.Int64() >> rng.IntN(63)
+			if i%2 == 0 {
+				a.Record(values[i])
+			} else {
+				b.Record(values[i])
+			}
+		}
+		merged.Merge(&a)
+		merged.Merge(&b)
+		slices.SortFunc(values, cmp.Compare[int64])
+		for _, q := range []float64{0, 0.5, 0.99, 1} {
+			exact := values[max(int(float64(len(values))*q+0.999999), 1)-1]
+			if got := merged.Quantile(q); got < exact || got-exact > exact/16 {
+				t.Fatalf("quantile %v of %d values is %d, want %d to %d", q, len(values), got, exact, exact+exact/16)
+			}
+		}
+	}
+}
+
+// BenchmarkEngine measures ndjson bytes to journal on one connection. A tenth of the
+// 1,000 rules is within reach of the prices.
+func BenchmarkEngine(b *testing.B) {
+	for _, symbols := range []int{1000, 1} {
+		b.Run(fmt.Sprintf("symbols=%d", symbols), func(b *testing.B) {
+			const corpusTicks = 200_000
+			g := flood.New(flood.Config{Seed: 1, Symbols: symbols, Ticks: corpusTicks, GapProb: 0.001, TSStep: time.Millisecond})
+			corpus := make([]byte, corpusTicks*flood.MaxMessage)
+			n, done := g.Fill(corpus)
+			if !done {
+				b.Fatal("the corpus does not fit")
+			}
+			corpus = corpus[:n]
+			rules := make([]*domain.Rule, 1000)
+			for i := range rules {
+				s := &g.Symbols()[i%symbols]
+				step := flood.Steps + i
+				if i%10 == 0 {
+					step = 450 + i/10
+				}
+				rules[i] = every(fmt.Sprintf("r%d", i), s.Name, s.Price(step))
+			}
+			s := testSettings()
+			s.ReadBuffer = 512 << 10
+			e, shutdown := start(b, s, firelog.New(firelog.Config{}), rules...)
+			if _, err := e.CreateRules(b.Context(), nil); err != nil { // the rules are loaded
+				b.Fatal(err)
+			}
+
+			// Whole rounds of the corpus and a part that ends on a message.
+			tail := 0
+			for range b.N % corpusTicks {
+				tail += bytes.IndexByte(corpus[tail:], '\n') + 1
+			}
+			left, at := b.N/corpusTicks*len(corpus)+tail, 0
+			fill := func(dst []byte) (int, bool) {
+				n := copy(dst[:min(len(dst), left)], corpus[at:])
+				at = (at + n) % len(corpus)
+				left -= n
+				return n, left == 0
+			}
+			conn, err := inproc.New(fill).Open(b.Context())
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.SetBytes(int64(len(corpus) / corpusTicks))
+			b.ReportAllocs()
+			b.ResetTimer()
+			ingest(b, e, conn)
+			shutdown()
+			b.StopTimer()
+			stats := e.Stats()
+			if stats.Ticks != uint64(b.N) {
+				b.Fatalf("%d ticks, want %d", stats.Ticks, b.N)
+			}
+			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "ticks/s")
+			b.ReportMetric(float64(stats.Firings)/float64(b.N), "firings/op")
+		})
+	}
+}
