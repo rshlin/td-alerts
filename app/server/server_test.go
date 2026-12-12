@@ -48,7 +48,7 @@ func stubs() Controllers {
 	return Controllers{
 		RulesController:  rules.New(nil),
 		AlertsController: alerts.New(noAlerts{}),
-		DailyController:  daily.New(),
+		DailyController:  daily.New(nil),
 		StreamController: stream.New(),
 	}
 }
@@ -208,7 +208,6 @@ func TestUnbuiltOperationsAreStubs(t *testing.T) {
 		method, target string
 		status         int
 	}{
-		{http.MethodGet, "/users/u1/rules/r1/backtest?days=30", http.StatusNotImplemented},
 		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
 	}
 	for _, tt := range tests {
