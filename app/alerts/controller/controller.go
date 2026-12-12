@@ -32,9 +32,12 @@ func (c *Controller) ListAlerts(ctx context.Context, req api.ListAlertsRequestOb
 	}
 	out := make([]api.Alert, len(alerts))
 	for i, a := range alerts {
-		values := make(api.Values, len(a.Values))
+		values := make(api.Values, len(a.Values)+len(a.Text))
 		for k, v := range a.Values {
 			values[string(k)] = v
+		}
+		for k, v := range a.Text {
+			values[k] = v
 		}
 		out[i] = api.Alert{
 			AlertId:     a.ID,

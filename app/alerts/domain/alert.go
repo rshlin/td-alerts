@@ -20,4 +20,8 @@ type Alert struct {
 	DetectedAt time.Time
 	// Values are the present operand values at the firing step.
 	Values map[condition.OperandKey]float64
+	// Text are the values that are not numbers, such as the id and title of the news item that
+	// fired a news rule. They share the API's values object with Values, so their keys must not be
+	// operand keys.
+	Text map[string]string
 }

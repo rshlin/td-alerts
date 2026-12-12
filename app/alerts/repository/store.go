@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"td-alerts/app/alerts/domain"
+	"td-alerts/app/condition"
 )
 
 // Store reads alerts through a read-only pool.
@@ -43,7 +44,7 @@ func (s *Store) List(ctx context.Context, userID string, since time.Time) ([]dom
 			return nil, fmt.Errorf("scan alert: %w", err)
 		}
 		a.TriggeredAt, a.DetectedAt = time.Unix(0, triggered).UTC(), time.Unix(0, detected).UTC()
-		if err := json.Unmarshal([]byte(values), &a.Values); err != nil {
+		if err := unmarshalValues([]byte(values), &a); err != nil {
 			return nil, fmt.Errorf("alert %s: values: %w", a.ID, err)
 		}
 		alerts = append(alerts, a)
@@ -52,6 +53,32 @@ func (s *Store) List(ctx context.Context, userID string, since time.Time) ([]dom
 		return nil, fmt.Errorf("read alerts: %w", err)
 	}
 	return alerts, nil
+}
+
+// unmarshalValues splits the stored values object into the numbers (Values) and the strings (Text).
+func unmarshalValues(raw []byte, a *domain.Alert) error {
+	var all map[string]any
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return err
+	}
+	if all == nil {
+		return nil
+	}
+	a.Values = make(map[condition.OperandKey]float64, len(all))
+	for k, v := range all {
+		switch v := v.(type) {
+		case float64:
+			a.Values[condition.OperandKey(k)] = v
+		case string:
+			if a.Text == nil {
+				a.Text = map[string]string{}
+			}
+			a.Text[k] = v
+		default:
+			return fmt.Errorf("%q is neither a number nor a string", k)
+		}
+	}
+	return nil
 }
 
 var (

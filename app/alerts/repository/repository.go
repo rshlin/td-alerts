@@ -28,7 +28,7 @@ func Insert(ctx context.Context, tx *sql.Tx, alerts ...domain.Alert) error {
 			return fmt.Errorf("insert alert %s: latest detected_at: %w", a.ID, err)
 		}
 		detected := max(a.DetectedAt.Truncate(time.Microsecond).UnixNano(), latest)
-		values, err := json.Marshal(a.Values)
+		values, err := marshalValues(a)
 		if err != nil {
 			return fmt.Errorf("insert alert %s: %w", a.ID, err)
 		}
@@ -41,4 +41,22 @@ func Insert(ctx context.Context, tx *sql.Tx, alerts ...domain.Alert) error {
 		}
 	}
 	return nil
+}
+
+// marshalValues writes Values and Text as one JSON object, the API's values.
+func marshalValues(a domain.Alert) ([]byte, error) {
+	if len(a.Text) == 0 {
+		return json.Marshal(a.Values)
+	}
+	all := make(map[string]any, len(a.Values)+len(a.Text))
+	for k, v := range a.Values {
+		all[string(k)] = v
+	}
+	for k, v := range a.Text {
+		if _, dup := all[k]; dup {
+			return nil, fmt.Errorf("text value %q is also an operand value", k)
+		}
+		all[k] = v
+	}
+	return json.Marshal(all)
 }

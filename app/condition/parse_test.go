@@ -61,6 +61,7 @@ func TestParseErrorsNamePathAndFix(t *testing.T) {
 		{`{"left":{"field":"earnings"},"op":"gt","right":{"value":1}}`,
 			`condition.left.field: "earnings" is not a path; use the endpoint, then the path in its response separated by dots, for example earnings.earnings.0.surprise_prc`},
 		{`{"news":{"max_age_hours":-2}}`, `condition.news.max_age_hours: -2 is negative; use 0 or more hours`},
+		{`{"news":{"max_age_hours":721}}`, `condition.news.max_age_hours: 721 is more than 720; use at most 720 hours (30 days)`},
 		{`{"news":{"since":1}}`, `condition.news: unknown key "since"; allowed: max_age_hours`},
 		{`{"all":[{"left":{"field":"earnings.earnings.0.surprise_prc"},"op":"lt","right":{"value":5}},` +
 			`{"left":{"indicator":{"name":"rsi","interval":"5min"}},"op":"lt","right":{"value":30}}]}`,

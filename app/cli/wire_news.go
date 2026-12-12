@@ -1,6 +1,51 @@
 package cli
 
-// newsConfig holds the news module settings, read from NEWS_* variables.
-type newsConfig struct{}
+import (
+	"crypto/rand"
+	"errors"
+	"time"
 
-func wireNews(*wiring) error { return nil }
+	"td-alerts/app/news/repository"
+	"td-alerts/app/news/service"
+	newsworker "td-alerts/app/news/worker"
+)
+
+// newsConfig holds the news module settings, read from NEWS_* variables: the worker's POLL_INTERVAL,
+// RETRY_AFTER and CONCURRENCY, and how the press release list is paged.
+type newsConfig struct {
+	Worker newsworker.Config
+	// PageSize is the outputsize of each /press_releases page.
+	PageSize int `env:"PAGE_SIZE" envDefault:"50"`
+	// MaxPages bounds the pages of one symbol's list; a longer list fails the step.
+	MaxPages int `env:"MAX_PAGES" envDefault:"20"`
+}
+
+// Validate checks the worker and paging settings.
+func (c newsConfig) Validate() error {
+	var errs []error
+	if c.PageSize < 1 {
+		errs = append(errs, errors.New("NEWS_PAGE_SIZE must be at least 1"))
+	}
+	if c.MaxPages < 1 {
+		errs = append(errs, errors.New("NEWS_MAX_PAGES must be at least 1"))
+	}
+	return errors.Join(c.Worker.Validate(), errors.Join(errs...))
+}
+
+// wireNews builds the news worker over the market data (press releases at the news priority, the
+// latest closed daily candle for the other operands); it wakes on every rule change. It runs after
+// wireMarketData.
+func wireNews(w *wiring) error {
+	live := newNewsWorker(w, time.Now)
+	w.onRuleChange = append(w.onRuleChange, live.Wake)
+	w.workers = append(w.workers, worker{name: "news", run: live.Run})
+	return nil
+}
+
+// newNewsWorker builds the news worker on the clock now (detected_at and the poll times).
+func newNewsWorker(w *wiring, now func() time.Time) *newsworker.Worker {
+	cfg := w.cfg.News
+	checker := service.NewChecker(w.marketData, w.dailyData, repository.NewStore(w.db.Write, w.db.Read), w.parser,
+		service.Paging{PageSize: cfg.PageSize, MaxPages: cfg.MaxPages}, now, rand.Text)
+	return newsworker.New(checker, cfg.Worker, now, w.logger)
+}
