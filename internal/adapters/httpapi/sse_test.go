@@ -231,6 +231,28 @@ func TestHeartbeatsRacingWithFirings(t *testing.T) {
 	})
 }
 
+func TestBusyStreamEndsWithItsRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := newFeed()
+	d := streamDeps(f)
+	flushes := 0
+	d.RecordLatency = func([]int64, int64) {
+		if flushes++; flushes == 3 {
+			cancel()
+		}
+		if flushes < 100 {
+			f.append("u1", 1) // the next call of Next never has to wait
+		}
+	}
+	f.append("u1", 1)
+	New(d).ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream?last_event_id=0", http.NoBody))
+	if flushes != 3 {
+		t.Fatalf("%d writes, want none after the request ended at 3", flushes)
+	}
+}
+
 func TestStreamRejections(t *testing.T) {
 	f := newFeed()
 	d := streamDeps(f)

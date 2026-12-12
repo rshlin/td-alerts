@@ -98,11 +98,15 @@ func (s *stream) run(ctx context.Context) error {
 		// the firing path. A busy stream can so get a heartbeat in its first pause.
 		idle, cancel := context.WithTimeout(ctx, heartbeat)
 		var err error
-		for err == nil {
+		// Next ignores ctx while it has data, so a busy stream must check it here.
+		for err == nil && ctx.Err() == nil {
 			err = s.deliver(idle)
 		}
 		cancel()
-		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
 		if _, err := s.w.Write([]byte(": hb\n\n")); err != nil {
