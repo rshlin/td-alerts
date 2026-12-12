@@ -94,6 +94,43 @@ func TestReplayIsWhatWasSent(t *testing.T) {
 	}
 }
 
+func TestPartsSplitTheFloodBySymbol(t *testing.T) {
+	const parts = 3
+	cfg := Config{Seed: 3, Symbols: 7, Ticks: 5_000, Rate: 1_000_000, GapProb: 0.01, TSStep: 300 * time.Millisecond}
+	// bySymbol returns the messages of each symbol in order.
+	bySymbol := func(cfg Config) map[string]string {
+		g := New(cfg)
+		lines := map[string]string{}
+		buf := make([]byte, 4*MaxMessage)
+		for done := false; !done; {
+			var n int
+			n, done = g.Fill(buf)
+			if n == 0 && !done {
+				t.Fatal("Fill returned nothing before the end")
+			}
+			for line := range bytes.Lines(buf[:n]) {
+				symbol := string(line[len(`{"event":"price","symbol":"`):][:5])
+				lines[symbol] += string(line)
+			}
+		}
+		return lines
+	}
+	whole := bySymbol(cfg)
+	cfg.Parts = parts
+	seen := 0
+	for cfg.Part = range parts {
+		for symbol, lines := range bySymbol(cfg) {
+			seen++
+			if lines != whole[symbol] {
+				t.Errorf("part %d: the messages of %s differ from those of the whole flood", cfg.Part, symbol)
+			}
+		}
+	}
+	if seen != cfg.Symbols {
+		t.Errorf("the parts have %d symbols, want %d", seen, cfg.Symbols)
+	}
+}
+
 func TestRateCatchesUpAfterAStall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := New(Config{Symbols: 1, Ticks: 5_001, Rate: 1_000})

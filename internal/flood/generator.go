@@ -33,6 +33,11 @@ type Config struct {
 	Skew    float64       // share of ticks that go to the first symbol, 0 = an equal share
 	GapProb float64       // chance that a tick jumps by tens of price steps
 	TSStep  time.Duration // event time between two messages; sent in whole seconds
+
+	// With Parts > 1 Fill writes only every Parts-th symbol, from the one with index
+	// Part on: the feed of one of several connections. Ticks and Rate still count the
+	// messages of all parts.
+	Part, Parts int
 }
 
 // Symbol is one instrument of the flood.
@@ -73,7 +78,7 @@ type Generator struct {
 	cfg     Config
 	symbols []Symbol
 	walk    walk
-	sent    int
+	sent    int       // including the messages of other parts
 	start   time.Time // of the first Fill
 
 	second     int64
@@ -103,21 +108,38 @@ func New(cfg Config) *Generator {
 // Symbols returns the instruments of the flood, the most active first if it is skewed.
 func (g *Generator) Symbols() []Symbol { return g.symbols }
 
+// Sent returns how far Fill has come in the messages of all parts. It belongs to the
+// caller of Fill.
+func (g *Generator) Sent() int { return g.sent }
+
 // Fill writes as many whole messages as fit into dst, which must have room for
 // MaxMessage bytes, and reports whether they were the last ones. With a Rate it
 // first waits until a message is due, and it catches up after a late call.
 func (g *Generator) Fill(dst []byte) (n int, done bool) {
-	end := g.cfg.Ticks
-	if g.cfg.Rate > 0 && g.sent < end {
-		end = min(end, g.waitDue())
+	// The messages that are due may all belong to other parts.
+	for n == 0 && g.sent < g.cfg.Ticks && len(dst) >= MaxMessage {
+		end := g.cfg.Ticks
+		if g.cfg.Rate > 0 {
+			end = min(end, g.waitDue())
+		}
+		n = g.write(dst, end)
 	}
+	return n, g.sent >= g.cfg.Ticks
+}
+
+// write goes on to message end or until dst is full.
+func (g *Generator) write(dst []byte, end int) int {
 	out := dst[:0]
 	for g.sent < end && len(dst)-len(out) >= MaxMessage {
+		i, _ := g.walk.next()
+		if g.cfg.Parts > 1 && i%g.cfg.Parts != g.cfg.Part {
+			g.sent++
+			continue
+		}
 		if second := g.secondOf(g.sent); second != g.second {
 			g.second = second
 			g.secondText = strconv.AppendInt(g.secondText[:0], second, 10)
 		}
-		i, _ := g.walk.next()
 		s, at := &g.symbols[i], &g.walk.at[i]
 		out = append(out, s.prefix...)
 		out = append(out, g.secondText...)
@@ -130,7 +152,7 @@ func (g *Generator) Fill(dst []byte) (n int, done bool) {
 		out = append(out, '}', '\n')
 		g.sent++
 	}
-	return len(out), g.sent >= g.cfg.Ticks
+	return len(out)
 }
 
 // waitDue blocks until a message is due and returns how many are due since the start.

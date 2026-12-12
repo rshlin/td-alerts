@@ -30,10 +30,12 @@ type Quantiles struct {
 	P50  int64 `json:"p50"`
 	P99  int64 `json:"p99"`
 	P999 int64 `json:"p999"`
+	Max  int64 `json:"max"`
 }
 
-func quantiles(h *HDR) Quantiles {
-	return Quantiles{P50: h.Quantile(0.5), P99: h.Quantile(0.99), P999: h.Quantile(0.999)}
+// Quantiles summarises h, which must belong to the caller.
+func (h *HDR) Quantiles() Quantiles {
+	return Quantiles{P50: h.Quantile(0.5), P99: h.Quantile(0.99), P999: h.Quantile(0.999), Max: h.Quantile(1)}
 }
 
 // shardCounters is a copy of domain.ShardStats that other goroutines may read.
@@ -71,11 +73,15 @@ func (e *Engine) Stats() Stats {
 		delay.Merge(&sh.feedDelay)
 	}
 	e.latency.mergeInto(&latency)
-	s.FeedDelayNS, s.TickToFlushNS = quantiles(&delay), quantiles(&latency)
+	s.FeedDelayNS, s.TickToFlushNS = delay.Quantiles(), latency.Quantiles()
 	return s
 }
 
-// RecordLatency counts the time from the receipt of a tick to the flush of its firing
-// to a subscriber. Leave out insertion firings, whose FiringMeta.Recv is 0. It may be
-// called by any goroutine.
-func (e *Engine) RecordLatency(ns int64) { e.latency.record(ns) }
+// RecordLatency counts the times from the receipt of ticks at recv to the flush of their
+// firings to a subscriber at now. Leave out insertion firings, whose FiringMeta.Recv is 0.
+// It may be called by any goroutine.
+func (e *Engine) RecordLatency(recv []int64, now int64) {
+	for _, at := range recv {
+		e.latency.record(now - at)
+	}
+}

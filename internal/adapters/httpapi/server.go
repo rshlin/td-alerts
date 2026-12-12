@@ -27,7 +27,8 @@ const (
 type Rules interface {
 	// CreateRules returns one ack per rule, in any order.
 	CreateRules(ctx context.Context, rules []*domain.Rule) ([]domain.RuleAck, error)
-	DeleteRule(ctx context.Context, owner, id string) error
+	// DeleteRule returns an ack that names the last tick the rule could fire on.
+	DeleteRule(ctx context.Context, owner, id string) (domain.RuleAck, error)
 }
 
 // Deps is what the handler needs from the application.
@@ -40,6 +41,9 @@ type Deps struct {
 	// Insertion firings are left out. It must not retain recv.
 	RecordLatency func(recv []int64, now int64)
 	TSResolution  int64 // step of the feed's timestamps, ns
+	// Complete is done once nothing will be appended to the journal any more: each
+	// stream then ends when it has delivered everything. nil = never.
+	Complete context.Context
 	// MaxOwners limits the distinct owner names streams may ask for: the journal
 	// keeps every name for good. 0 = 1,000,000.
 	MaxOwners int
@@ -56,6 +60,9 @@ type api struct {
 func New(d Deps) http.Handler {
 	if d.MaxOwners <= 0 {
 		d.MaxOwners = defaultMaxOwners
+	}
+	if d.Complete == nil {
+		d.Complete = context.Background()
 	}
 	a := &api{Deps: d, owners: map[string]struct{}{}}
 	mux := http.NewServeMux()
