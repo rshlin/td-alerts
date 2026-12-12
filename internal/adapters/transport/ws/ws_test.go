@@ -25,8 +25,8 @@ func upgrade(t *testing.T, w http.ResponseWriter, r *http.Request, first []byte)
 		t.Error(err)
 		return nil
 	}
-	head := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
-		"Sec-WebSocket-Accept: " + acceptKey(r.Header.Get("Sec-WebSocket-Key")) + "\r\n\r\n"
+	head := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: keep-alive\r\nConnection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + AcceptKey(r.Header.Get("Sec-WebSocket-Key")) + "\r\n\r\n"
 	if _, err := conn.Write(append([]byte(head), first...)); err != nil {
 		t.Error(err)
 	}
@@ -39,7 +39,7 @@ func wsURL(srv *httptest.Server) string {
 
 // The example of RFC 6455, section 1.3.
 func TestAcceptKey(t *testing.T) {
-	if got := acceptKey("dGhlIHNhbXBsZSBub25jZQ=="); got != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
+	if got := AcceptKey("dGhlIHNhbXBsZSBub25jZQ=="); got != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
 		t.Fatal(got)
 	}
 }
@@ -176,7 +176,7 @@ func TestOpenFailsWithoutLeakingTheQuery(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			accept := acceptKey(r.Header.Get("Sec-WebSocket-Key"))
+			accept := AcceptKey(r.Header.Get("Sec-WebSocket-Key"))
 			_, _ = io.WriteString(conn, strings.ReplaceAll(head, "$accept", accept))
 			_ = conn.Close()
 		}))

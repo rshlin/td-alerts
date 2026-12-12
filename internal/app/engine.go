@@ -61,6 +61,7 @@ type Engine struct {
 	blockedNS    atomic.Int64
 	_            [cacheLine]byte
 	latency      sharedHDR
+	feed         feedCounters
 }
 
 // ruleKey is what the engine knows of a live rule.

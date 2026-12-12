@@ -455,7 +455,16 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 200 { // until every pooled batch has grown to its final size
+	// How soon a pooled batch meets the long symbol depends on the load of the machine.
+	pooled := make([]*domain.Batch, len(e.shards)*(queueDepth+2))
+	for i := range pooled {
+		pooled[i] = c.pool.Get()
+		pooled[i].Long = make([]byte, 0, len(feed))
+	}
+	for _, b := range pooled {
+		c.pool.Put(b)
+	}
+	for range 200 { // until all other buffers have grown to their final size
 		once()
 	}
 	if n := testing.AllocsPerRun(200, once); n != 0 {

@@ -5,12 +5,12 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,9 +37,6 @@ func run() error {
 		return err
 	}
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: settings.LogLevel})))
-	if settings.Feed != "none" {
-		return fmt.Errorf("FEED: %s is not connected yet", settings.Feed)
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -66,7 +63,12 @@ func run() error {
 		serving <- server.ListenAndServe()
 		stop()
 	}()
-	slog.Info("started", "http", settings.HTTPAddr, "shards", settings.Shards)
+	slog.Info("started", "http", settings.HTTPAddr, "shards", settings.Shards, "feed", settings.Feed)
+	if settings.Feed != "none" {
+		var feed sync.WaitGroup
+		feed.Go(func() { engine.RunFeed(ctx) })
+		defer feed.Wait()
+	}
 
 	// Subscribers stay connected until the engine has delivered its last firings to
 	// the journal.

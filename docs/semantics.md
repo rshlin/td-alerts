@@ -14,7 +14,8 @@ independently. In the examples `L` is the rule's level, and the mode is
 2. **Ticks are evaluated in arrival order**, one at a time per symbol, whatever
    their timestamps. A late or repeated tick is an ordinary tick. (Optional
    policies that drop such ticks are off by default; a dropped tick counts as
-   never having arrived.)
+   never having arrived.) Ticks that are sent while the feed is disconnected are not
+   replayed either: the next tick is compared with the last one that arrived.
    *Example: prices 99, 101 with timestamps 10 s, 8 s: the second tick fires up.*
 3. **Symbol clock.** `now = max(previous now, tick.TS)`, over all ticks of the
    symbol, including those that arrived before the rule was added. Windows and

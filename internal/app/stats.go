@@ -21,6 +21,9 @@ type Stats struct {
 	WildcardOverflow uint64    `json:"wildcard_overflow"`
 	QueueDepth       []int     `json:"queue_depth"`       // batches and commands waiting, by shard
 	IngestBlockedNS  int64     `json:"ingest_blocked_ns"` // total over all connections
+	FeedConnected    int       `json:"feed_connected"`    // open connections
+	FeedFailures     uint64    `json:"feed_failures"`     // connections that ended or did not open
+	FeedReadBuffer   int       `json:"feed_read_buffer"`  // the kernel's, in bytes, of the latest connection
 	FeedDelayNS      Quantiles `json:"feed_delay_ns"`     // receive time - tick timestamp
 	TickToFlushNS    Quantiles `json:"tick_to_flush_ns"`  // see RecordLatency
 }
@@ -55,6 +58,9 @@ func (e *Engine) Stats() Stats {
 	s := Stats{
 		Malformed:       e.malformed.Load(),
 		IngestBlockedNS: e.blockedNS.Load(),
+		FeedConnected:   int(e.feed.connected.Load()),
+		FeedFailures:    e.feed.failures.Load(),
+		FeedReadBuffer:  int(e.feed.readBuffer.Load()),
 	}
 	var delay, latency HDR
 	for _, sh := range e.shards {

@@ -71,9 +71,11 @@ func (s *Symbol) appendPrice(dst []byte, step int) []byte {
 // time; the other methods may be used concurrently with it.
 type Generator struct {
 	cfg     Config
+	part    int // Fill writes the symbols whose index % parts == part
+	parts   int
 	symbols []Symbol
 	walk    walk
-	sent    int
+	sent    int       // by all parts
 	start   time.Time // of the first Fill
 
 	second     int64
@@ -81,7 +83,14 @@ type Generator struct {
 }
 
 func New(cfg Config) *Generator {
-	g := &Generator{cfg: cfg, symbols: make([]Symbol, cfg.Symbols), walk: newWalk(cfg)}
+	return NewPart(cfg, 0, 1)
+}
+
+// NewPart returns a generator whose Fill writes only the messages of every parts-th
+// symbol, beginning with symbol part, when they are due in the whole flood. The parts
+// 0 to parts-1 together write the flood of New(cfg). The other methods cover all of it.
+func NewPart(cfg Config, part, parts int) *Generator {
+	g := &Generator{cfg: cfg, part: part, parts: parts, symbols: make([]Symbol, cfg.Symbols), walk: newWalk(cfg)}
 	for i := range g.symbols {
 		name := fmt.Sprintf("S%04d", i)
 		decimals := 2 + i%4
@@ -113,11 +122,16 @@ func (g *Generator) Fill(dst []byte) (n int, done bool) {
 	}
 	out := dst[:0]
 	for g.sent < end && len(dst)-len(out) >= MaxMessage {
-		if second := g.secondOf(g.sent); second != g.second {
+		second := g.secondOf(g.sent)
+		g.sent++
+		i, _ := g.walk.next()
+		if i%g.parts != g.part {
+			continue
+		}
+		if second != g.second {
 			g.second = second
 			g.secondText = strconv.AppendInt(g.secondText[:0], second, 10)
 		}
-		i, _ := g.walk.next()
 		s, at := &g.symbols[i], &g.walk.at[i]
 		out = append(out, s.prefix...)
 		out = append(out, g.secondText...)
@@ -128,7 +142,6 @@ func (g *Generator) Fill(dst []byte) (n int, done bool) {
 		out = append(out, `,"n":`...)
 		out = strconv.AppendUint(out, at.n, 10)
 		out = append(out, '}', '\n')
-		g.sent++
 	}
 	return len(out), g.sent >= g.cfg.Ticks
 }
