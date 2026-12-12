@@ -11,7 +11,6 @@ import (
 
 	"td-alerts/app/marketdata/domain"
 	"td-alerts/app/marketdata/service"
-	"td-alerts/app/platform/apperr"
 )
 
 // fakeFetcher answers from a script and counts calls.
@@ -85,12 +84,12 @@ func TestDefaultConfigWiring(t *testing.T) {
 }
 
 func TestConfigValidateReportsEveryProblem(t *testing.T) {
-	cfg := service.Config{CreditsPerMinute: 0, BackgroundReserve: 1.5, MaxAttempts: 0, Costs: map[string]int{"x": 0}}
+	cfg := service.Config{CreditsPerMinute: 0, BackgroundReserve: 1.5, MaxAttempts: 0}
 	err := cfg.Validate()
 	if err == nil {
 		t.Fatal("want errors")
 	}
-	for _, want := range []string{"CREDITS_PER_MINUTE", "BACKGROUND_RESERVE", "MAX_ATTEMPTS", `"x"`} {
+	for _, want := range []string{"CREDITS_PER_MINUTE", "BACKGROUND_RESERVE", "MAX_ATTEMPTS"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q is missing from %q", want, err)
 		}
@@ -247,28 +246,6 @@ func TestNoDataIsCachedForADayButUnauthorizedIsNot(t *testing.T) {
 	}
 }
 
-func TestEndpointCostIsCharged(t *testing.T) {
-	fc := newFakeClock()
-	cfg := service.DefaultConfig()
-	cfg.CreditsPerMinute = 10
-	cfg.BackgroundReserve = 0
-	cfg.Costs = map[string]int{"statistics": 4}
-	clock := fc.clock()
-	s, err := service.New(cfg, &fakeFetcher{}, service.Options{Clock: &clock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Get(context.Background(), req("statistics", "A", domain.Daily)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Get(context.Background(), req("quote", "A", domain.Daily)); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.Limiter().Remaining(); got != 5 {
-		t.Fatalf("remaining %d, want 10-4-1", got)
-	}
-}
-
 func TestJoiningWithHigherPriorityRaisesTheWaitingCall(t *testing.T) {
 	fc := newFakeClock()
 	f := &fakeFetcher{}
@@ -312,32 +289,6 @@ func TestCallerAfterTheLastWaiterLeftStartsAFreshCall(t *testing.T) {
 	close(f.gate)
 	if err := <-second; err != nil {
 		t.Fatalf("second: %v", err)
-	}
-}
-
-func TestRequestThatCanNeverFitFailsFast(t *testing.T) {
-	fc := newFakeClock()
-	cfg := service.DefaultConfig()
-	cfg.CreditsPerMinute = 10
-	cfg.BackgroundReserve = 0.3 // 3 credits stay with the foreground
-	cfg.Costs = map[string]int{"statistics": 8}
-	clock := fc.clock()
-	f := &fakeFetcher{}
-	s, err := service.New(cfg, f, service.Options{Clock: &clock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Get(context.Background(), req("statistics", "A", domain.Daily))
-	if !errors.Is(err, domain.ErrInvalid) || !errors.Is(err, apperr.Invalid) || f.calls.Load() != 0 {
-		t.Fatalf("background: err %v, calls %d", err, f.calls.Load())
-	}
-	if _, err := s.Get(context.Background(), req("statistics", "A", domain.Warmup)); err != nil {
-		t.Fatalf("foreground may spend the reserve: %v", err)
-	}
-	cfg.Costs = map[string]int{"statistics": 10}
-	s, _ = service.New(cfg, f, service.Options{Clock: &clock})
-	if _, err := s.Get(context.Background(), req("statistics", "B", domain.Backtest)); err != nil {
-		t.Fatalf("a whole budget fits the foreground: %v", err)
 	}
 }
 

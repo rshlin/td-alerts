@@ -5,7 +5,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math/rand/v2"
 	"sync"
@@ -30,8 +29,6 @@ type Config struct {
 	// BackgroundReserve is the part of the budget, from 0 up to but excluding 1, that daily and news
 	// requests leave to backtest and warm-up.
 	BackgroundReserve float64 `env:"BACKGROUND_RESERVE" envDefault:"0.1"`
-	// Costs is the price of an endpoint in credits; an endpoint that is not listed costs 1.
-	Costs map[string]int
 	// MaxAttempts bounds the tries of one call that fails on the network or with a 5xx.
 	MaxAttempts int `env:"MAX_ATTEMPTS" envDefault:"4"`
 	// BackoffBase is the first pause between tries; it doubles up to BackoffMax.
@@ -61,11 +58,6 @@ func (c Config) Validate() error {
 	}
 	if c.BackgroundReserve < 0 || c.BackgroundReserve >= 1 {
 		errs = append(errs, errors.New("TWELVEDATA_BACKGROUND_RESERVE must be in [0, 1)"))
-	}
-	for name, cost := range c.Costs {
-		if cost < 1 || cost > c.CreditsPerMinute {
-			errs = append(errs, fmt.Errorf("cost of %q is %d, want 1..%d", name, cost, c.CreditsPerMinute))
-		}
 	}
 	if c.MaxAttempts < 1 {
 		errs = append(errs, errors.New("TWELVEDATA_MAX_ATTEMPTS must be at least 1"))
@@ -146,16 +138,6 @@ func New(cfg Config, fetch Fetcher, opts Options) (*Service, error) {
 	}, nil
 }
 
-// Waiters is the number of callers waiting on the in-flight call of the request, 0 if none.
-func (s *Service) Waiters(req domain.Request) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if f, ok := s.flights[req.Key()]; ok {
-		return f.waiters
-	}
-	return 0
-}
-
 // Limiter exposes the credit limiter, for tests and metrics.
 func (s *Service) Limiter() *Limiter { return s.limiter }
 
@@ -167,9 +149,6 @@ func (s *Service) Limiter() *Limiter { return s.limiter }
 // a call that has already been granted its credits and is on the wire cannot go faster.
 func (s *Service) Get(ctx context.Context, req domain.Request) (domain.Response, error) {
 	key := req.Key()
-	if err := s.fits(req); err != nil {
-		return domain.Response{}, err
-	}
 	s.mu.Lock()
 	if e, ok := s.noData[key]; ok {
 		if s.now().Before(e.until) {
@@ -219,28 +198,6 @@ type flight struct {
 	err     error
 }
 
-// cost is the price of the request in credits.
-func (s *Service) cost(req domain.Request) int {
-	if c, ok := s.cfg.Costs[req.Endpoint]; ok {
-		return c
-	}
-	return 1
-}
-
-// fits fails fast for a request that can never be served: a background priority may spend only what
-// the reserve leaves, so a dearer call would wait for ever.
-func (s *Service) fits(req domain.Request) error {
-	limit := s.cfg.CreditsPerMinute
-	if req.Priority.Background() {
-		limit -= s.cfg.Reserve()
-	}
-	if cost := s.cost(req); cost > limit {
-		return &domain.Error{Reason: domain.ReasonInvalid, Credits: domain.NoCredits,
-			Message: fmt.Sprintf("%s costs %d credits, %s requests can spend at most %d per minute", req.Endpoint, cost, req.Priority, limit)}
-	}
-	return nil
-}
-
 func (s *Service) run(ctx context.Context, key string, req domain.Request, f *flight) {
 	f.resp, f.err = s.attempt(ctx, key, f, req)
 	s.mu.Lock()
@@ -276,7 +233,7 @@ func (s *Service) pruneNoDataLocked() {
 // attempt makes the call until it succeeds or fails for good. Each try pays for its own credits.
 // A 429 does not count as a try: everyone waits for the next minute, and the call goes again.
 func (s *Service) attempt(ctx context.Context, key string, f *flight, req domain.Request) (domain.Response, error) {
-	cost := s.cost(req)
+	const cost = 1 // every endpoint the engine calls costs one credit
 	var last error
 	limited := 0
 	for try := 0; try < s.cfg.MaxAttempts; {

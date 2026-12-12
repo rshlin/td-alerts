@@ -3,7 +3,6 @@ package service
 
 import (
 	"context"
-	"time"
 
 	"td-alerts/app/condition"
 	mddomain "td-alerts/app/marketdata/domain"
@@ -15,9 +14,6 @@ import (
 // are left out of the frames (news is not daily data). A value the API does not have is absent; an
 // error means a request failed, never a false value.
 type Source interface {
-	// Load returns one Frame: the values at the close of the latest closed candle dated on or before
-	// asOf (the zero asOf means the latest closed candle).
-	Load(ctx context.Context, symbol string, keys []condition.OperandKey, asOf time.Time) (condition.Frame, error)
 	// Frames returns one frame per closed candle for the last days candles, oldest first.
 	Frames(ctx context.Context, symbol string, keys []condition.OperandKey, days int, prio mddomain.Priority) ([]marketdata.DailyFrame, error)
 }
