@@ -1,22 +1,25 @@
 import { useEffect, useState } from 'react';
 
-import { createEngine, readiness, type Readiness } from './api/client';
+import { httpApi } from './api/client';
 
-const engine = createEngine();
+const api = httpApi();
 
-function statusText(state: Readiness | null) {
-  if (!state) return 'Connecting';
-  return state.ready ? 'Live' : `Not live: ${state.reason}`;
+function statusText(reason: string | null) {
+  if (reason === null) return 'Connecting';
+  return reason ? `Not live: ${reason}` : 'Live';
 }
 
 export function App() {
-  const [state, setState] = useState<Readiness | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
 
   useEffect(() => {
     let current = true;
-    void readiness(engine).then((next) => {
-      if (current) setState(next);
-    });
+    void api
+      .ready()
+      .catch(() => 'the engine does not answer')
+      .then((next) => {
+        if (current) setReason(next);
+      });
     return () => {
       current = false;
     };
@@ -25,7 +28,7 @@ export function App() {
   return (
     <main>
       <h1 className="page-title">Alerts</h1>
-      <p role="status">{statusText(state)}</p>
+      <p role="status">{statusText(reason)}</p>
     </main>
   );
 }

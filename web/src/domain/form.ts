@@ -239,7 +239,7 @@ export function changeKind(
 
 const daily = (s: Side): Side => (s.kind === 'indicator' ? { ...s, interval: '1day' } : s);
 
-export const useDailyEverywhere = (model: FormModel): FormModel => ({
+export const allDaily = (model: FormModel): FormModel => ({
   ...model,
   rows: model.rows.map((row) => ({ ...row, left: daily(row.left), right: daily(row.right) })),
 });

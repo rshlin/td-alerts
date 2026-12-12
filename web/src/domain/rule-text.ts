@@ -100,7 +100,12 @@ export function keyText(valueKey: string): string {
     /^([^(.]+)(?:\.([^(]+))?\(([^,)]+)(?:,(.*))?\)$/.exec(valueKey) ?? [];
   if (!name) return valueKey === 'price' ? 'Price' : fieldText(valueKey);
   return indicatorText({
-    ...Object.fromEntries(params.split(',').filter(Boolean).map(parseParam)),
+    ...Object.fromEntries(
+      params
+        .split(',')
+        .filter((text) => text.includes('='))
+        .map(parseParam),
+    ),
     ...(output && output !== '*' ? { output } : {}),
     name,
     interval,
