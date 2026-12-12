@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"td-alerts/internal/flood"
 )
 
 var errCut = errors.New("connection cut by the bench")
+
+const slowRate = 4 << 20 // bytes per second that a slow client reads
 
 // subscriber receives the alerts of one owner and checks their order, which the oracle
 // does not. Except for received and what mu guards, its fields belong to run until it
@@ -23,6 +27,8 @@ type subscriber struct {
 	owner, url string
 	client     *http.Client
 	transport  *http.Transport
+	slow       bool
+	released   chan struct{} // nil, or it reads nothing until this is closed
 
 	lastID   uint64
 	slots    []slot
@@ -39,6 +45,7 @@ type subscriber struct {
 	planned int // cuts still to be made, each at the next bytes that arrive
 	cuts    int
 	resyncs int
+	dropped int // connections that the server has closed; an error unless released is set
 	opened  int // requests answered or failed
 }
 
@@ -46,6 +53,7 @@ type slot struct {
 	rule, symbol string
 	fireNo       uint64
 	lastN        *uint64 // shared by the slots of a symbol
+	resyncs      int     // of the subscriber when fireNo arrived
 }
 
 // fire has no pointers, so that the garbage collector skips the millions of them.
@@ -101,8 +109,14 @@ type conn struct {
 }
 
 func (c *conn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
 	s := c.subscriber
+	if s.released != nil {
+		<-s.released
+	}
+	n, err := c.Conn.Read(p)
+	if s.slow {
+		time.Sleep(time.Duration(n) * time.Second / slowRate)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c.broken {
@@ -126,12 +140,22 @@ func (s *subscriber) cut(context.Context) error {
 	return nil
 }
 
-// settle rules out further cuts and reports whether the subscriber is connected.
+// release lets a stuck client read.
+func (s *subscriber) release(context.Context) error {
+	close(s.released)
+	return nil
+}
+
+// settle rules out further cuts and reports whether the subscriber is connected, and a
+// stuck one also has learned of its loss.
 func (s *subscriber) settle() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.planned = 0
-	return s.opened == s.cuts+s.resyncs+1
+	if s.released != nil && (s.dropped == 0 || s.resyncs == 0) {
+		return false
+	}
+	return s.opened == s.cuts+s.dropped+s.resyncs+1
 }
 
 // run returns when the server ends the stream.
@@ -152,6 +176,10 @@ func (s *subscriber) run(ctx context.Context) error {
 			s.mu.Lock()
 			s.resyncs++
 			s.mu.Unlock()
+		} else if s.released != nil && (errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)) {
+			s.mu.Lock()
+			s.dropped++
+			s.mu.Unlock()
 		} else if !errors.Is(err, errCut) {
 			return fmt.Errorf("stream %s: %w", s.url, err)
 		}
@@ -166,14 +194,16 @@ func (s *subscriber) receive(id uint64, rule, symbol, tickSymbol []byte, fireNo,
 	}
 	slot := &s.slots[i]
 	byOther := len(tickSymbol) > 0 // then n says nothing about the ticks of symbol
-	if id <= s.lastID || fireNo != slot.fireNo+1 || !byOther && n < *slot.lastN {
+	// Only a resync may leave a gap, once in each slot.
+	gap := fireNo > slot.fireNo+1 && slot.resyncs == s.resyncs
+	if id <= s.lastID || fireNo <= slot.fireNo || gap || !byOther && n < *slot.lastN {
 		s.disorder++
 		if len(s.samples) < 3 {
 			s.samples = append(s.samples, fmt.Sprintf("id %d after %d, rule %s on %s: fire_no %d after %d, n %d after %d",
 				id, s.lastID, rule, symbol, fireNo, slot.fireNo, n, *slot.lastN))
 		}
 	}
-	s.lastID, slot.fireNo = id, fireNo
+	s.lastID, slot.fireNo, slot.resyncs = id, fireNo, s.resyncs
 	if !byOther {
 		*slot.lastN = n
 	}

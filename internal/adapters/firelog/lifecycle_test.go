@@ -233,7 +233,7 @@ func TestChunkIsNotRecycledDuringCopy(t *testing.T) {
 	defer cancel()
 	var wg sync.WaitGroup
 	for range 4 {
-		c, err := f.log.OpenLossy()
+		c, err := f.log.OpenLossy("")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,16 +342,37 @@ func TestOwnersWhoNeverReturnLeaveNothingBehind(t *testing.T) {
 func TestLossyCursorNeitherHoldsLogNorResyncs(t *testing.T) {
 	f, _ := newSmallFeed()
 	f.append("u1")
-	c, err := f.log.OpenLossy()
-	if err != nil {
-		t.Fatal(err)
+	open := func(owner string) ports.Cursor {
+		c, err := f.log.OpenLossy(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	everyone, u1 := open(""), open("u1")
+	newest := func(head uint64) []uint64 {
+		seqs := make([]uint64, 20)
+		for i := range seqs {
+			seqs[i] = head - 19 + uint64(i)
+		}
+		return seqs
 	}
 	f.append("u1")
-	expect(t, c, "u1", 2)
-	f.flood(t, "u1", 3000) // evicts far past the cursor, which has not committed
-	expect(t, c, "u1", 3002)
+	for _, c := range []ports.Cursor{everyone, u1} {
+		expect(t, c, "u1", 2)
+	}
+	f.flood(t, "u1", 3000) // evicts far past the cursors, which have not committed
+	for _, c := range []ports.Cursor{everyone, u1} {
+		expect(t, c, "u1", newest(3002)...)
+		c.Commit()
+	}
 	f.append("u1")
-	expect(t, c, "u1", 3003)
+	f.flood(t, "u2", 50) // of another owner, so u1 is not behind
+	expect(t, u1, "u1", 3003)
+	expect(t, everyone, "u2", newest(3053)...)
+	if s := f.log.Stats(); s.Resyncs != 0 || s.BlockedNs != 0 || s.GraceHolders != 2 { // u1 and u2
+		t.Fatalf("stats %+v", s)
+	}
 }
 
 func TestCloseReleasesAppendAndCursors(t *testing.T) {

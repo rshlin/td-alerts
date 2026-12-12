@@ -4,6 +4,7 @@ import (
 	"sync/atomic"
 
 	"td-alerts/internal/domain"
+	"td-alerts/internal/ports"
 )
 
 // cacheLine is the line size of Apple's M cores; on other CPUs it is two lines.
@@ -31,6 +32,10 @@ type Stats struct {
 	FeedSilentNS     []int64   `json:"feed_silent_ns"`    // by connection, see feedActivity
 	FeedDelayNS      Quantiles `json:"feed_delay_ns"`     // receive time - tick timestamp
 	TickToFlushNS    Quantiles `json:"tick_to_flush_ns"`  // see RecordLatency
+	Rules            int       `json:"rules"`
+	Clients          int       `json:"clients"` // open streams; the engine does not know them and leaves 0
+
+	Journal ports.JournalStats `json:"journal"`
 }
 
 type Quantiles struct {
@@ -73,7 +78,11 @@ func (e *Engine) Stats() Stats {
 		FeedFailures:    e.feed.failures.Load(),
 		FeedReadBuffer:  int(e.feed.readBuffer.Load()),
 		FeedSilentNS:    e.feed.silentNS(),
+		Journal:         e.journal.Stats(),
 	}
+	e.mu.Lock()
+	s.Rules = len(e.rules)
+	e.mu.Unlock()
 	var delay, latency HDR
 	for _, sh := range e.shards {
 		s.Ticks += sh.counters.ticks.Load()

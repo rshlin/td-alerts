@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"td-alerts/internal/domain"
@@ -15,13 +16,14 @@ import (
 )
 
 const (
-	defaultAddr       = "127.0.0.1:8080"
-	defaultMaxOwners  = 1_000_000
-	defaultAckTimeout = 5 * time.Second
-	defaultMaxPending = 1024
-	maxKeys           = 100_000  // finished requests whose Idempotency-Key is remembered
-	maxKeyedBytes     = 64 << 20 // of their replies
-	readHeaderTimeout = 10 * time.Second
+	defaultAddr          = "127.0.0.1:8080"
+	defaultMaxOwners     = 1_000_000
+	defaultWriteDeadline = 5 * time.Second
+	defaultAckTimeout    = 5 * time.Second
+	defaultMaxPending    = 1024
+	maxKeys              = 100_000  // finished requests whose Idempotency-Key is remembered
+	maxKeyedBytes        = 64 << 20 // of their replies
+	readHeaderTimeout    = 10 * time.Second
 	// tcpWriteBuffer holds several stream writes, so that one slow read of a
 	// client does not stall its stream.
 	tcpWriteBuffer = 4 << 20
@@ -46,11 +48,15 @@ type Deps struct {
 	Rules   Rules
 	Store   ports.RuleStore
 	Journal ports.Journal
-	Stats   func() any // answers /stats as JSON
+	// Stats answers /stats as JSON; clients is the number of open streams.
+	Stats func(clients int) any
 	// RecordLatency gets the receive times of firings flushed at now, both in ns.
 	// Insertion firings are left out. It must not retain recv.
 	RecordLatency func(recv []int64, now int64)
 	TSResolution  int64 // step of the feed's timestamps, ns
+	// WriteDeadline is how long a stream may take for one write before its client
+	// counts as disconnected. 0 = 5 s.
+	WriteDeadline time.Duration
 	// Complete is done once nothing will be appended to the journal any more: each
 	// stream then ends when it has delivered everything. nil = never.
 	Complete context.Context
@@ -94,12 +100,17 @@ type api struct {
 	owners   map[string]struct{}  // names streams have asked for
 	creating map[ruleKey]struct{} // from before they are stored until they are live or removed
 	deleting map[ruleKey]*change
+
+	clients atomic.Int64
 }
 
 // New returns the handler of all routes.
 func New(d Deps) *Handler {
 	if d.MaxOwners <= 0 {
 		d.MaxOwners = defaultMaxOwners
+	}
+	if d.WriteDeadline <= 0 {
+		d.WriteDeadline = defaultWriteDeadline
 	}
 	if d.Complete == nil {
 		d.Complete = context.Background()
@@ -119,7 +130,9 @@ func New(d Deps) *Handler {
 	mux.HandleFunc("GET /rules", a.listRules)
 	mux.HandleFunc("DELETE /rules/{id}", a.deleteRule)
 	mux.HandleFunc("GET /alerts/stream", a.stream)
-	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, a.Stats()) })
+	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, a.Stats(int(a.clients.Load())))
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("/debug/pprof/", pprof.Index)
 	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
@@ -135,7 +148,8 @@ func NewServer(addr string, h http.Handler) *http.Server {
 	if addr == "" {
 		addr = defaultAddr
 	}
-	return &http.Server{
+	unused := &unusedConns{conns: map[net.Conn]struct{}{}}
+	srv := &http.Server{
 		Addr:              addr,
 		Handler:           h,
 		ReadHeaderTimeout: readHeaderTimeout,
@@ -145,6 +159,40 @@ func NewServer(addr string, h http.Handler) *http.Server {
 			}
 			return ctx
 		},
+		ConnState: unused.track,
+	}
+	srv.RegisterOnShutdown(unused.close)
+	return srv
+}
+
+// unusedConns are the connections without a request so far, such as those a browser
+// opens in advance. Shutdown would wait 5 s for them.
+type unusedConns struct {
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	closed bool
+}
+
+// track implements http.Server.ConnState.
+func (u *unusedConns) track(c net.Conn, state http.ConnState) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch {
+	case state != http.StateNew:
+		delete(u.conns, c)
+	case u.closed: // accepted just before the listener was closed
+		_ = c.Close()
+	default:
+		u.conns[c] = struct{}{}
+	}
+}
+
+func (u *unusedConns) close() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.closed = true
+	for c := range u.conns {
+		_ = c.Close()
 	}
 }
 

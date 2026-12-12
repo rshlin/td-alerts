@@ -9,9 +9,8 @@ import (
 	"td-alerts/internal/ports"
 )
 
-// lossyBehind is how many firings a lossy cursor may be behind the head, about
-// as many as fit in the 256 KiB buffer of one write.
-const lossyBehind = 1024
+// lossyNewest is how many firings one Next of a lossy cursor returns at most.
+const lossyNewest = 20
 
 // cursor is used by one goroutine, except for wakeup and what mu guards.
 type cursor struct {
@@ -40,11 +39,8 @@ type cursor struct {
 func (l *Log) Open(name string, lastEventID uint64, hasLast bool) ports.Cursor {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	c := &cursor{set: &l.all}
-	if name != "" {
-		idx := l.owner(name)
-		c.owner = (*l.owners.Load())[idx]
-		c.set = &c.owner.cursors
+	c := l.newCursor(name)
+	if c.owner != nil {
 		c.owner.open++
 	}
 	head := l.head.Load()
@@ -61,14 +57,25 @@ func (l *Log) Open(name string, lastEventID uint64, hasLast bool) ports.Cursor {
 	return c
 }
 
+// newCursor needs mu.
+func (l *Log) newCursor(name string) *cursor {
+	if name == "" {
+		return &cursor{set: &l.all}
+	}
+	idx := l.owner(name)
+	o := (*l.owners.Load())[idx]
+	return &cursor{set: &o.cursors, owner: o}
+}
+
 // OpenLossy implements ports.Journal. It fails only on a closed log.
-func (l *Log) OpenLossy() (ports.Cursor, error) {
+func (l *Log) OpenLossy(name string) (ports.Cursor, error) {
 	if l.closed() {
 		return nil, ErrClosed
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	c := &cursor{set: &l.all, lossy: true, scan: l.head.Load()}
+	c := l.newCursor(name)
+	c.lossy, c.scan = true, l.head.Load()
 	l.register(c)
 	return c, nil
 }
@@ -126,10 +133,7 @@ func (c *cursor) poll(dst []byte) (out []byte, resync bool, err error) {
 	head := c.log.head.Load() // after evicted, so it is not below it
 	switch {
 	case c.lossy:
-		if c.scan < evicted || head-c.scan > lossyBehind {
-			// Not to the head itself: in a storm nothing would ever be delivered.
-			c.scan = max(head-1, evicted)
-		}
+		c.scan = max(c.scan, evicted, c.beforeNewest(lossyNewest, head))
 	case c.aboveHead || c.scan < evicted:
 		c.aboveHead = false
 		c.scan, c.held = head, head
@@ -153,6 +157,14 @@ func (c *cursor) evicted() uint64 {
 	return c.log.evicted.Load()
 }
 
+// beforeNewest returns a position with at most n firings between it and head.
+func (c *cursor) beforeNewest(n int, head uint64) uint64 {
+	if c.owner != nil {
+		return c.owner.index.beforeNewest(n, head)
+	}
+	return head - min(head, uint64(n))
+}
+
 func (c *cursor) handOut() {
 	c.inNext = false
 	if !c.pending {
@@ -164,7 +176,7 @@ func (c *cursor) handOut() {
 // settle records that everything up to scan was delivered. It needs mu: evict
 // must not see the new held before the owner's position has moved.
 func (c *cursor) settle() {
-	if c.owner != nil {
+	if c.owner != nil && !c.lossy {
 		c.owner.commit(c.scan)
 	}
 	c.held = c.scan
@@ -197,7 +209,7 @@ func (c *cursor) Close() {
 	if _, ok := l.open[c]; ok {
 		delete(l.open, c)
 		c.set.remove(c)
-		if c.owner != nil {
+		if c.owner != nil && !c.lossy {
 			c.owner.open--
 			c.owner.idleSince = l.cfg.Clock.Now()
 		}

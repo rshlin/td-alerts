@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -30,6 +31,7 @@ type bench struct {
 	api         *api
 	rules       []*benchRule
 	subscribers []*subscriber
+	stuck       *subscriber // nil = none; it is not one of subscribers, which must get everything
 	schedule    *schedule
 	feeds       []*feed
 	remote      *external      // nil = the feeds are in this process
@@ -38,9 +40,13 @@ type bench struct {
 	start, evaluated atomic.Int64 // when the flood began and when its last tick was evaluated, ns
 
 	// Set at the end of the run.
-	stats   app.Stats
-	stall   string // where a run without progress stood, "" = it ended by itself
-	peakRSS int64
+	stats        app.Stats
+	stall        string // where a run without progress stood, "" = it ended by itself
+	peakRSS      int64
+	longestPause time.Duration // without a tick evaluated or an alert fired, during the flood
+	peakLogBytes int64
+	logLimit     int64
+	pauseLimit   time.Duration // with a stuck client
 }
 
 // run returns an error if something broke the run off. What went wrong in a completed
@@ -60,6 +66,19 @@ func run(o options) (*report, error) {
 	settings.DropStale = settings.DropStale || o.dropStale
 	settings.DropDuplicates = settings.DropDuplicates || o.dropDuplicates
 
+	if o.logBytes > 0 {
+		settings.LogBytes = o.logBytes
+	}
+	if o.grace > 0 {
+		settings.Grace = o.grace
+	}
+	if o.writeDeadline > 0 {
+		settings.WriteDeadline = o.writeDeadline
+	}
+	if o.slowClient {
+		o.clients++ // the last one
+	}
+
 	cfg := flood.Config{
 		Seed: o.seed, Symbols: o.symbols, Ticks: o.ticks, Rate: o.rate,
 		Skew: o.skew, GapProb: gapProb, TSStep: tsStep, Late: o.late, Duplicate: o.duplicates,
@@ -78,8 +97,9 @@ func run(o options) (*report, error) {
 	}
 	generator := flood.New(cfg)
 	b := &bench{
-		options: o, remote: remote, rules: planRules(o, generator.Symbols()),
-		policies: oracle.Policies{DropStale: settings.DropStale, DropDuplicates: settings.DropDuplicates},
+		options: o, remote: remote, rules: planRules(o, generator.Symbols()), logLimit: int64(settings.LogBytes),
+		pauseLimit: settings.WriteDeadline + time.Second,
+		policies:   oracle.Policies{DropStale: settings.DropStale, DropDuplicates: settings.DropDuplicates},
 	}
 
 	if b.service, err = service.New(settings); err != nil {
@@ -91,7 +111,17 @@ func run(o options) (*report, error) {
 		b.subscribers = append(b.subscribers, newSubscriber(base, owner(i), o.seed+uint64(i)))
 	}
 
+	b.subscribers[o.clients-1].slow = o.slowClient
+	if o.silentClient {
+		b.subscribers = append(b.subscribers, newSubscriber(base, silentOwner, o.seed))
+	}
+
 	ops := b.api.changeOps(b.rules)
+	if o.stuckClient {
+		b.stuck = newSubscriber(base, owner(0), o.seed)
+		b.stuck.released = make(chan struct{})
+		ops = append(ops, op{o.ticks * 3 / 4, b.stuck.release})
+	}
 	rng := rand.New(rand.NewPCG(o.seed, 3))
 	for i := range o.reconnects {
 		// Early enough for more bytes to come, which a cut needs.
@@ -132,6 +162,12 @@ func (b *bench) run() error {
 	for _, s := range b.subscribers {
 		spawn(&streams, func() error { return s.run(ctx) })
 	}
+	if b.stuck != nil {
+		spawn(&streams, func() error { return b.stuck.run(ctx) })
+	}
+	if b.lossyClient {
+		spawn(&streams, func() error { return b.abandonPage(ctx, serveCtx) })
+	}
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -140,8 +176,6 @@ func (b *bench) run() error {
 		}
 		// The service ends the streams only when they have delivered the whole journal,
 		// so this also brings to light what it sends beyond the expected number.
-		// A connection that the client has opened but never used holds up the shutdown.
-		b.api.client.CloseIdleConnections()
 		shutDown()
 		serving.Wait()
 		streams.Wait()
@@ -163,18 +197,48 @@ func (b *bench) run() error {
 	return err
 }
 
+// abandonPage reads a sampled stream for about a second, then only keeps it open until
+// serving is done.
+func (b *bench) abandonPage(ctx, serving context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.api.base+"/alerts/stream?lossy=1", http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("lossy stream: %s", resp.Status)
+	}
+	if n, err := io.CopyN(io.Discard, resp.Body, 64<<10); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("lossy stream: ended after %d bytes, or the run was too short: %w", n, err)
+	}
+	<-serving.Done()
+	return nil
+}
+
 // watch reports whether the run finished before it stopped making progress.
 func (b *bench) watch(finished <-chan struct{}) bool {
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	last, lastChange := int64(-1), time.Now()
+	lastEngine, lastEngineChange := uint64(0), time.Now()
 	for {
 		select {
 		case <-finished:
 			return true
 		case <-tick.C:
 		}
-		if p := b.progress(); p != last {
+		s := b.service.Engine.Stats()
+		b.peakLogBytes = max(b.peakLogBytes, s.Journal.LogBytes)
+		if engine := s.Ticks + s.Firings; engine != lastEngine || b.start.Load() == 0 {
+			lastEngine, lastEngineChange = engine, time.Now()
+		} else if b.evaluated.Load() == 0 {
+			b.longestPause = max(b.longestPause, time.Since(lastEngineChange))
+		}
+		if p := b.progress(s); p != last {
 			last, lastChange = p, time.Now()
 		} else if time.Since(lastChange) >= stallAfter {
 			return false
@@ -184,14 +248,16 @@ func (b *bench) watch(finished <-chan struct{}) bool {
 
 // progress grows with every useful step of any part, but not with polls of /stats or
 // with reconnects, which go on when everything else stands still.
-func (b *bench) progress() int64 {
-	s := b.service.Engine.Stats()
+func (b *bench) progress(s app.Stats) int64 {
 	p := int64(s.Ticks+s.ForeignTicks+s.Malformed+s.Firings) + b.api.done.Load()
 	for _, f := range b.feeds {
 		p += f.handedOver.Load()
 	}
 	for _, c := range b.subscribers {
 		p += c.received.Load()
+	}
+	if b.stuck != nil {
+		p += b.stuck.received.Load()
 	}
 	return p
 }
@@ -206,9 +272,13 @@ func (b *bench) position() string {
 		clients = append(clients, c.received.Load())
 	}
 	s := b.service.Engine.Stats()
+	stuck := ""
+	if b.stuck != nil && !b.stuck.settle() {
+		stuck = "; the stuck client has not been disconnected and told of its loss, so the run may be too short for this log"
+	}
 	return fmt.Sprintf("no progress for %v: connections have read up to tick %d of %d, %d ticks evaluated, "+
-		"shard queues %d, %d of %d rule changes acknowledged, %d alerts fired, received by client %d",
-		stallAfter, feeds, b.ticks, s.Ticks, s.QueueDepth, b.api.done.Load(), b.api.wanted, s.Firings, clients)
+		"shard queues %d, %d of %d rule changes acknowledged, %d alerts fired, received by client %d%s",
+		stallAfter, feeds, b.ticks, s.Ticks, s.QueueDepth, b.api.done.Load(), b.api.wanted, s.Firings, clients, stuck)
 }
 
 // flood returns when the subscribers have received as many alerts as the engine fired.
@@ -285,6 +355,9 @@ func (b *bench) waitDelivered(ctx context.Context) error {
 		if received >= int64(stats.Firings) {
 			for _, s := range b.subscribers {
 				settled = s.settle() && settled
+			}
+			if b.stuck != nil {
+				settled = b.stuck.settle() && settled
 			}
 			if settled {
 				return nil

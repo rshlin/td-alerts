@@ -158,7 +158,7 @@ func TestRuleBeforeFirstConnectFiresExactlyOnce(t *testing.T) {
 		var got strings.Builder
 		for range 2 { // connections
 			ctx, cancel := context.WithCancel(t.Context())
-			w := httptest.NewRecorder()
+			w := newRecorder()
 			go s.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream?owner=u1", http.NoBody))
 			synctest.Wait()
 			cancel()

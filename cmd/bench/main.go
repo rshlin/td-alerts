@@ -34,7 +34,11 @@ type options struct {
 	reachable                     float64
 	storm                         bool
 
-	clients, reconnects int
+	clients, reconnects                                int
+	slowClient, stuckClient, silentClient, lossyClient bool
+
+	logBytes             int
+	grace, writeDeadline time.Duration
 
 	seed           uint64
 	floodURL, feed string
@@ -62,6 +66,14 @@ func parseOptions() (options, error) {
 	flag.BoolVar(&o.storm, "storm", false, "all rules fire on every crossing: each tick gives about rules/symbols/1000 alerts")
 	flag.IntVar(&o.clients, "clients", 4, "alert streams; the rules are divided between their owners")
 	flag.IntVar(&o.reconnects, "reconnects", 0, "connections of clients to cut during the flood")
+	flag.BoolVar(&o.slowClient, "slow-client", false, "one more client, which reads at 4 MiB/s")
+	flag.BoolVar(&o.stuckClient, "stuck-client", false,
+		"a second stream of the first owner, which reads nothing until three quarters of the flood are over")
+	flag.BoolVar(&o.silentClient, "silent-client", false, "one more client, whose rules never fire")
+	flag.BoolVar(&o.lossyClient, "lossy-client", false, "a stream with ?lossy=1 that soon stops reading")
+	flag.IntVar(&o.logBytes, "log-bytes", 0, "run with this LOG_BYTES")
+	flag.DurationVar(&o.grace, "grace", 0, "run with this GRACE")
+	flag.DurationVar(&o.writeDeadline, "write-deadline", 0, "run with this WRITE_DEADLINE")
 	flag.Uint64Var(&o.seed, "seed", 1, "seed of the flood, the rules and the cuts")
 	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections, -skew, -late and -duplicates, and due to receipt is not measured")
 	flag.StringVar(&o.feed, "feed", "ws", "format of the feed from -flood-url: ws, ndjson or sse")
@@ -75,6 +87,8 @@ func parseOptions() (options, error) {
 		return o, errors.New("-ticks: must be between 1 and 4294967295")
 	case o.symbols < 1 || o.connections < 1 || o.clients < 1:
 		return o, errors.New("-symbols, -connections and -clients must be positive")
+	case o.logBytes < 0 || o.grace < 0 || o.writeDeadline < 0:
+		return o, errors.New("-log-bytes, -grace and -write-deadline must not be negative")
 	case o.rate < 0 || o.rules < 0 || o.wildcard < 0 || o.pairs < 0 || o.churn < 0 || o.reconnects < 0:
 		return o, errors.New("a count must not be negative")
 	case o.skew < 0 || o.skew > 1 || o.reachable < 0 || o.reachable > 1:

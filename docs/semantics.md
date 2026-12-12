@@ -222,16 +222,19 @@ log of firings lives in memory: it and its ids do not survive a restart.
     *Example: the connection breaks after 100 KiB of a 256 KiB write: the next one
     without `Last-Event-ID` starts with the first frame of that write.*
 25. **`resync`.** Connected clients that keep accepting bytes hold the log: when it
-    is full, the engine slows the feed down instead of losing firings. A client that
-    accepts nothing until the write deadline counts as disconnected. A disconnected
+    is full, the engine slows the feed down instead of losing firings. The firings are
+    written in pieces of up to 256 KiB; a client that has not accepted a piece by the
+    write deadline (5 s) counts as disconnected, and the connection is closed. A disconnected
     client holds the log only for a grace period, and not at all once the log is
     full. If the client's position has been evicted or is above the head, it gets
     `event: resync` with the current head and continues from there; the firings in
     between are lost to it. An expired grace period alone never causes a `resync`.
     *Example: a client returns after an hour and its position is still in the log:
     it gets everything.*
-26. **`?lossy=1`** is a sampled stream for the demo page. It has no guarantees and
-    never holds the log.
+26. **`?lossy=1`** is a sampled stream for the demo page, with or without `?owner=`. It
+    starts at the current head, whatever `Last-Event-ID` says, and sends the newest
+    firings, up to about 200 per second. It has no guarantees, never holds the log,
+    never gets a `resync` and does not move the owner's cursor.
     *Example: in a storm the page shows some firings and skips the rest.*
 
 ## Two series in one rule
