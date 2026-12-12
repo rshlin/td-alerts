@@ -78,6 +78,20 @@ func newRecorder() recorder { return recorder{httptest.NewRecorder()} }
 
 func (recorder) SetWriteDeadline(time.Time) error { return nil }
 
+// hooked calls written after every write of firings.
+type hooked struct {
+	recorder
+	written func()
+}
+
+func (h hooked) Write(p []byte) (int, error) {
+	n, err := h.recorder.Write(p)
+	if n > 0 {
+		h.written()
+	}
+	return n, err
+}
+
 // connect opens a stream; header "" sends no Last-Event-ID.
 func connect(ctx context.Context, url, header string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
@@ -208,10 +222,35 @@ func TestWithoutLastEventIDResumesAfterWhatWasFlushed(t *testing.T) {
 		if got := session(http.MethodGet); got != frameOf(4, "u1") {
 			t.Fatalf("second connection: %q", got)
 		}
-		if want := []int64{10, 30, 40}; !slices.Equal(recorded, want) {
-			t.Fatalf("recorded %v, want %v", recorded, want)
+		if len(recorded) > 0 {
+			t.Fatalf("recorded %v of alerts that waited for a connection", recorded)
 		}
 	})
+}
+
+// Alerts that waited for the client to connect say nothing about the engine. What a
+// connected client is behind must count, also while it catches up.
+func TestLatencyIsThatOfAlertsSinceTheConnection(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := newFeed()
+	d := streamDeps(f)
+	var recorded []int64
+	d.RecordLatency = func(recv []int64, _ int64) { recorded = append(recorded, recv...) }
+	f.append("u1", slices.Repeat([]int64{1}, 4000)...) // more than one write
+	writes, got := 0, newRecorder()
+	New(d).ServeHTTP(hooked{got, func() {
+		if writes++; writes == 1 {
+			f.append("u1", 10, 0, 30)
+			f.append("u1", 40)
+		}
+		if strings.HasSuffix(got.Body.String(), frameOf(f.seq, "u1")) {
+			cancel()
+		}
+	}}, httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream?last_event_id=0", http.NoBody))
+	if want := []int64{10, 30, 40}; !slices.Equal(recorded, want) || writes < 2 {
+		t.Errorf("recorded %v in %d writes, want %v", recorded, writes, want)
+	}
 }
 
 func TestHeartbeatsRacingWithFirings(t *testing.T) {
@@ -246,21 +285,20 @@ func TestBusyStreamEndsWithItsRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	f := newFeed()
-	d := streamDeps(f)
-	flushes := 0
-	d.RecordLatency = func([]int64, int64) {
-		if flushes++; flushes == 3 {
+	writes := 0
+	w := hooked{newRecorder(), func() {
+		if writes++; writes == 3 {
 			cancel()
 		}
-		if flushes < 100 {
+		if writes < 100 {
 			f.append("u1", 1) // the next call of Next never has to wait
 		}
-	}
+	}}
 	f.append("u1", 1)
-	New(d).ServeHTTP(newRecorder(),
+	New(streamDeps(f)).ServeHTTP(w,
 		httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream?last_event_id=0", http.NoBody))
-	if flushes != 3 {
-		t.Fatalf("%d writes, want none after the request ended at 3", flushes)
+	if writes != 3 {
+		t.Fatalf("%d writes, want none after the request ended at 3", writes)
 	}
 }
 
@@ -277,9 +315,9 @@ func TestStreamEndsWhenItHasDeliveredACompleteJournal(t *testing.T) {
 				want.WriteString(frameOf(seq, "u1"))
 			}
 		}
-		flushes := 0
-		d.RecordLatency = func([]int64, int64) {
-			if flushes++; flushes == 1 { // the busy stream is behind when the journal ends
+		writes := 0
+		behind := func() { // the busy stream is behind when the journal ends
+			if writes++; writes == 1 {
 				burst()
 				finish()
 			}
@@ -294,7 +332,7 @@ func TestStreamEndsWhenItHasDeliveredACompleteJournal(t *testing.T) {
 		go func() { h.ServeHTTP(idle, get("?owner=u2")); close(ended) }()
 		synctest.Wait()
 		burst()
-		h.ServeHTTP(busy, get("?last_event_id=0"))
+		h.ServeHTTP(hooked{busy, behind}, get("?last_event_id=0"))
 		<-ended
 		h.ServeHTTP(late, get("?last_event_id=0"))
 		if busy.Body.String() != want.String() || late.Body.String() != want.String() {

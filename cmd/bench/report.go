@@ -22,7 +22,8 @@ type report struct {
 	AlertsPerSecond float64 `json:"alerts_per_second"` // until the last one was received
 	IngestBlockedNS int64   `json:"ingest_blocked_ns"`
 	// From the moment the engine has read a tick. The time a tick had to wait to be read
-	// is not in them.
+	// is not in them. An alert that had to wait for a client to reconnect is only in the
+	// second.
 	TickToFlushNS   app.Quantiles `json:"tick_to_flush_ns"`
 	TickToReceiptNS app.Quantiles `json:"tick_to_receipt_ns"`
 	// From the moment a tick was due: all waiting is in it. Only with a rate.
@@ -255,7 +256,7 @@ func (r *report) print(w io.Writer, asJSON bool) error {
 disorder         %d stale, %d duplicate ticks
 alerts           %.0f/s
 latency
-  read to flush    %s
+  read to flush    %s  (to connected clients)
   read to receipt  %s
   due to receipt   %s
 expected         %d

@@ -426,7 +426,7 @@ type client struct {
 }
 
 // reopen connects again, every other time only after many more firings.
-func (c *client) reopen(ctx context.Context) ports.Cursor {
+func (c *client) reopen(ctx context.Context) session {
 	if c.rng.IntN(2) == 0 {
 		back := min(c.log.Head()+c.rng.Uint64N(1500), uint64(len(c.plan)))
 		for c.log.Head() < back && ctx.Err() == nil {
@@ -436,11 +436,11 @@ func (c *client) reopen(ctx context.Context) ports.Cursor {
 	return c.open()
 }
 
-func (c *client) open() ports.Cursor {
+func (c *client) open() session {
 	if !c.withID {
 		c.last = c.committed
 	}
-	return c.log.Open(c.owner, c.last, c.withID)
+	return open(c.log, c.owner, c.last, c.withID)
 }
 
 // owed returns the first n seqs above last that belong to the client.
@@ -454,7 +454,7 @@ func (c *client) owed(n int) []uint64 {
 	return seqs
 }
 
-func (c *client) read(ctx context.Context, cur ports.Cursor) error {
+func (c *client) read(ctx context.Context, cur session) error {
 	out, recv, resync, err := cur.Next(ctx, make([]byte, 0, c.rng.IntN(6000)>>c.rng.IntN(6)))
 	if err != nil {
 		return fmt.Errorf("after seq %d, head %d: %w", c.last, c.log.Head(), err)
@@ -469,13 +469,14 @@ func (c *client) read(ctx context.Context, cur ports.Cursor) error {
 	}
 	seqs := c.owed(len(recv))
 	var want strings.Builder
-	wantRecv := make([]int64, 0, len(seqs))
-	for _, seq := range seqs {
+	for i, seq := range seqs {
 		want.WriteString(wantFrame(seq, c.plan[seq-1]))
-		wantRecv = append(wantRecv, recvOf(seq))
+		if err := cur.checkRecv(seq, recv[i]); err != nil {
+			return err
+		}
 	}
-	if !slices.Equal(recv, wantRecv) || string(out) != want.String() {
-		return fmt.Errorf("after seq %d: got recv %v\n%s\nwant %v\n%s", c.last, recv, out, wantRecv, want.String())
+	if len(seqs) != len(recv) || string(out) != want.String() {
+		return fmt.Errorf("after seq %d: got %d firings\n%s\nwant %v\n%s", c.last, len(recv), out, seqs, want.String())
 	}
 	c.last = seqs[len(seqs)-1]
 	return nil

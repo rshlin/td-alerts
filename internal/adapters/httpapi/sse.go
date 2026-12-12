@@ -183,8 +183,8 @@ func (s *stream) deliver(ctx context.Context) error {
 	}
 	now := time.Now().UnixNano()
 	s.cursor.Commit()
-	// Insertion firings have recv 0. The slice belongs to the cursor, so they are
-	// skipped, not removed.
+	// Firings without a latency have recv 0. The slice belongs to the cursor, so they
+	// are skipped, not removed.
 	for len(recv) > 0 {
 		n := slices.Index(recv, 0)
 		if n < 0 {

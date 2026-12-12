@@ -48,7 +48,9 @@ type Cursor interface {
 	// Next copies ready SSE frames into dst[:0]. It blocks until there is data or
 	// ctx is done. resync == true: the position was evicted or is above the head;
 	// out then holds exactly the complete resync frame, and the cursor continues
-	// from the head named in it. recv is valid until the next call of Next.
+	// from the head named in it. Otherwise recv has FiringMeta.Recv of every frame, but
+	// 0 for a firing that was in the journal before the cursor was opened. It is valid
+	// until the next call of Next.
 	// It returns an error only if nothing was consumed.
 	Next(ctx context.Context, dst []byte) (out []byte, recv []int64, resync bool, err error)
 	// Commit must be called after the frames of the last Next were flushed.
