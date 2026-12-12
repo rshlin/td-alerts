@@ -80,7 +80,8 @@ at once. Every setting has a default that works locally; only the API key is req
 
 ## Levels completed
 
-Levels 1 to 8. Level 9 (UI) is out of scope.
+Levels 1 to 8. The engine serves no UI (level 9): the trader's desk is a separate page in [web/](web/README.md).
+With the engine running, start it with `cd web && npm ci && npm run dev`.
 
 | Level | What it relies on |
 |---|---|

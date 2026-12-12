@@ -19,6 +19,7 @@
     "analyze": "knip && depcruise src && jscpd src lint --reporters console --exit-code 1 --ignore '**/*.test.*,**/schema.d.ts'",
     "test": "vitest run",
     "e2e": "playwright test",
+    "e2e:live": "npm run build && playwright test --config playwright.live.config.ts",
     "check": "npm run generate:check && npm run lint && npm run typecheck && npm run analyze && npm test && npm run build"
   },
   "dependencies": {

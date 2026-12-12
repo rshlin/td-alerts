@@ -11,10 +11,9 @@ stated requirement. `Agreed: proposed` stays until the owner agrees the card.
 **Sources.** The task is `task-repo/README.md` ("README", local clone); the contract is
 [api/openapi.yaml](../api/openapi.yaml); decisions are in [adr/](adr/). The task design and the triage register
 (C-numbers) are local notes, `docs/superpowers/specs/2026-12-12-td-alerts-task-{design,triage}.md`. Cards describe
-the intended product. At `642a35d` (12 Dec 2026) rules are stored and backtested, but the stream engine is not wired
-(valid eval ticks answer 503), nor are recovery after a restart, the live feed, warm-up, the daily worker, news,
-the recording of metrics, and any UI. The UI (level 9) is outside the engine's scope by the owner's decision: the
-binary serves no pages, and cards UC1 to UC11 are met by the mockups in [design/](../design/README.md).
+the intended product. The engine runs rules on the stream, on daily candles and on news, and serves no pages: the UI
+(level 9) is outside its scope by the owner's decision. Cards UC1 to UC4 and UC6 to UC10 are met by [web/](../web/README.md),
+a separate page over the engine's API. UC5 (news) and UC11 (Replace) have only the mockups in [design/](../design/README.md).
 
 **Screens.** The desk is one page with two panels, alerts and rules. `desk` is `alerts-list` and `rules-list` together,
 with the rows UC7 and UC9 describe: one frame, not three. An alert's detail, a rule's page and the rule form open over
