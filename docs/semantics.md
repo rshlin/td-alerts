@@ -1,0 +1,176 @@
+# Semantics
+
+This document is the only authority on which firings a stream of ticks and
+commands must produce. The engine and the oracle are written from it
+independently. In the examples `L` is the rule's level, and the mode is
+`crosses` (`CrossAny`) and the rearm policy `every` unless stated otherwise.
+
+## Values and time
+
+1. **State is per slot.** A slot is a pair (rule, symbol). A rule on one symbol
+   has one slot; a wildcard rule (`*`) has an independent slot for every symbol.
+   Symbols are compared in ASCII upper case.
+   *Example: one tick of AAPL never changes what rule `*` does on MSFT.*
+2. **Ticks are evaluated in arrival order**, one at a time per symbol, whatever
+   their timestamps. A late or repeated tick is an ordinary tick. (Optional
+   policies that drop such ticks are off by default; a dropped tick counts as
+   never having arrived.)
+   *Example: prices 99, 101 with timestamps 10 s, 8 s: the second tick fires up.*
+3. **Symbol clock.** `now = max(previous now, tick.TS)`, over all ticks of the
+   symbol, including those that arrived before the rule was added. Windows and
+   cooldowns use `now`, never the raw timestamp or the wall clock.
+   *Example: timestamps 10, 8, 11 s give `now` = 10, 10, 11 s.*
+4. **A rule sees the values of its series**, computed by the code in
+   `internal/domain`, which the oracle shares. A tick for which the series has no
+   value does not exist for the slot: no side, no firing, no baseline. It does
+   advance the symbol clock. Values are always finite.
+   *Example: `sma(3)` on prices 1, 2, 3 gives the slot its first value on the
+   third tick.*
+
+## Crossing
+
+5. **Side.** `side(v) = v >= L`: true is "above", false is "below". The comparison
+   is exact, without a tolerance. Equality is above.
+   *Example: at L=100, side(100) is above and side(99.99) is below.*
+6. **Crossing.** A crossing is a change of side between two consecutive values of
+   the slot: up is below to above, down is above to below. Only the two end
+   points matter, so a gap crosses every level it jumps over.
+   *Example: 99, 100, 100, 99, 100 at L=100 gives up, nothing, down, up. A jump
+   from 99 to 103 fires the rules at 100, 101, 102 and 103, each once.*
+7. **Modes.** The direction of a firing is the side entered.
+
+   | Mode | Fires on | Can fire on its baseline (rule 8) |
+   |---|---|---|
+   | `crosses` | up and down | no |
+   | `crosses_up` | up | no |
+   | `crosses_down` | down | no |
+   | `is_above` | up | yes, if the baseline is above |
+   | `is_below` | down | yes, if the baseline is below |
+
+   `is_above` and `is_below` fire on entering the state, not on every tick in it.
+   *Example: `is_above` at L=100 on 101, 102, 99, 100 fires on 101 and on 100.
+   `is_below` never fires on a value of exactly 100.*
+
+## Baseline and insertion
+
+8. **The first value of a slot is its baseline.** It sets the side and is not a
+   crossing. Only `is_above` and `is_below` can fire on it.
+   *Example: first value 101 at L=100: `crosses` and `crosses_up` stay silent,
+   `is_above` fires up.*
+9. **Insertion.** An add command takes effect between two ticks of the symbol.
+   Let `n` be the number (`Tick.N`) of the symbol's latest tick before it. If the
+   series has a value at that moment, that value is the baseline, and an insertion
+   firing of `is_above` or `is_below` happens at once and carries tick `n`.
+   Crossings are possible from tick `n+1` on. If the series has no value, or the
+   symbol has not been seen, the baseline is the first value that comes later.
+   *Example: ticks 1 and 2 are 99 and 101, then rules at L=100 are added:
+   `is_above` fires at n=2; `crosses` first fires when the price falls below 100.*
+10. **Where the value at insertion comes from.** If the series already runs for
+    this symbol, it is the latest value it produced. Otherwise a new series first
+    replays the ticks the engine has retained for the symbol. At least the latest
+    tick is retained, so `last` always has a baseline on a symbol that was seen.
+    An observer that does not know what was retained can predict only `last` and
+    series that have run since the symbol's first tick.
+    *Example: `sma(3)` added after three ticks of which only one was retained has
+    no baseline; its first value comes two ticks later.*
+11. **The ack** of an add reports, per rule, `n` (0 if the symbol was not seen) and
+    the baseline, or that there is none. For a wildcard rule it reports only
+    `SymbolN`, the `n` of every symbol seen so far that the rule evaluates. Firings on tick `n` may reach a
+    subscriber before the ack reaches the caller.
+    *Example: after tick 7 at 101 the ack of a rule on `last` says n=7, baseline 101.*
+12. **Wildcard.** For every symbol already seen, adding a wildcard rule is an
+    insertion under rules 9 and 10. A symbol seen later starts with its first
+    value as the baseline. Each shard creates wildcard slots for a configured
+    number of symbols; symbols beyond it are not evaluated by wildcard rules and
+    are counted in `wildcard_overflow`.
+    *Example: `is_above *` at L=100, added when AAPL is 150 and MSFT 50, fires for
+    AAPL at once; TSLA appears later at 200 and fires on its first tick.*
+
+## Rearm
+
+13. **Every** fires on each event the mode selects.
+    *Example: `crosses_up` at L=100 on 99, 101, 99, 101 fires twice.*
+14. **Once** fires at most once per slot; an insertion firing counts. The rule
+    stays listed but the slot is finished.
+    *Example: `once *` can fire once for AAPL and once for MSFT.*
+15. **Cooldown(d).** After a firing at symbol clock `t` the slot is silent while
+    `now - t < d`; a tick with `now - t >= d` can fire. An insertion firing starts
+    a cooldown at the symbol clock of tick `n`. Suppressed events neither fire nor
+    extend the cooldown.
+    *Example: d=10 s, fired at 0 s: a crossing at 9 s is silent, one at 10 s fires.*
+16. **A crossing inside a cooldown is not remembered**, but the side is still
+    tracked on every value. The first tick after the cooldown is compared with the
+    value just before it, like any other tick. This holds for `is_above` and
+    `is_below` too: being in the state when the cooldown ends is not an event.
+    *Example: d=10 s, L=100, values 99, 101, 99, 99, 101 at 0, 1, 5, 11, 12 s:
+    up fires at 1 s, the fall at 5 s is silent, nothing happens at 11 s although
+    the cooldown is over, up fires at 12 s.*
+
+## Update and deletion
+
+17. **Update.** An add command with the ID of a live rule replaces it, whatever the
+    `Version`. The side, the spent `once` and the cooldown are forgotten, and the
+    new definition is inserted under rules 9 to 12, so an insertion firing is
+    possible. `fire_no` continues per slot; if the symbol changes, the old slot ends
+    and the new one starts at 1. One command never holds the same ID twice.
+    *Example: a `once is_above` rule fired with `fire_no` 1; updated while the
+    price is above the new level, it fires at once with `fire_no` 2.*
+18. **Deletion** takes effect between two ticks: no later tick fires the rule.
+    Firings already made are still delivered. The ack reports `n` or `SymbolN` as
+    in rule 11, the last tick the rule could fire on. Deleting an unknown ID does
+    nothing and is left out of the ack. IDs are never reused.
+    *Example: deleted with `n` = 7: a firing on tick 7 is delivered, tick 8 is silent.*
+
+## Numbering and order
+
+19. **`fire_no`** counts the firings of a slot: 1, 2, 3, ... without gaps. Insertion
+    firings count; suppressed and baseline-only events do not.
+    *Example: two firings with a suppressed crossing between them are 1 and 2.*
+20. **Order.** A slot fires at most once per tick; only an update can add an insertion
+    firing with the same `n` after it. Firings of one slot are delivered
+    in `fire_no` order, and firings of one symbol in the order of its ticks. The
+    order of the firings of different rules within one tick, or within one add
+    command, is **not guaranteed**. Neither is the order between symbols.
+    *Example: a jump from 99 to 103 may deliver the rules at 100 and 101 in either
+    order, but both before anything from the next tick of that symbol.*
+
+## Delivery
+
+Every firing gets one global sequence number `seq`, which is the SSE `id`. The
+log of firings lives in memory: it and its ids do not survive a restart,
+so a client must not resume with an id from before one.
+
+21. **A connection** receives the firings of its owner (of all owners without
+    `?owner=`) in `seq` order from its start position, without duplicates or gaps,
+    until it disconnects or gets a `resync`. Connections of one owner are
+    independent: each receives everything.
+    *Example: two tabs of owner u1 both receive every firing of u1.*
+22. **With `Last-Event-ID: s`** the start position is right after `s`. This is
+    exactly-once across reconnects, and `EventSource` does it by itself.
+    *Example: the connection broke after id 41: the next one starts with the
+    owner's first firing with `seq` > 41.*
+23. **Without it, `?owner=X`** starts at the owner's cursor: the highest position
+    any `?owner=X` connection has flushed to its socket. The cursor is created
+    at the head of the log before the owner's first rule takes effect, so firings
+    between creating the rule and the first connection are delivered. A stream
+    without `?owner=` starts at the current head and is guaranteed only while it
+    stays connected.
+    *Example: a rule is created, fires twice, then its owner connects for the first
+    time: both firings arrive.*
+24. **Two weak cases without `Last-Event-ID`.** Both give no duplicates but may lose
+    the tail:
+    - several connections of one owner: the cursor follows the fastest, so a
+      slower one that reconnects skips what it had not yet received;
+    - a connection that breaks with flushed bytes still in the kernel's socket
+      buffer: they count as delivered although the client never read them.
+25. **`resync`.** Connected clients that keep accepting bytes hold the log: when it
+    is full, the engine slows the feed down instead of losing firings. A client that
+    accepts nothing until the write deadline counts as disconnected. A disconnected
+    client holds the log only for a grace period, and not at all once the log is
+    full. If the start position has been evicted, the client gets `event: resync`
+    with the current head and continues from there; the firings in between are lost
+    to it. An expired grace period alone never causes a `resync`.
+    *Example: a client returns after an hour and its position is still in the log:
+    it gets everything.*
+26. **`?lossy=1`** is a sampled stream for the demo page. It has no guarantees and
+    never holds the log.

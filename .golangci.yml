@@ -1,0 +1,32 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - gocritic
+    - govet
+    - ineffassign
+    - misspell
+    - prealloc
+    - revive
+    - staticcheck
+    - unused
+  exclusions:
+    rules:
+      # Listing revive rules would switch off its other defaults, so "exported" is excluded here.
+      - linters: [revive]
+        text: "^exported:"
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    # Without it gofumpt takes the dotless module path for the standard library.
+    gofumpt:
+      module-path: td-alerts
+    goimports:
+      local-prefixes:
+        - td-alerts

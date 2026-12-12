@@ -1,0 +1,55 @@
+package domain
+
+import (
+	"math"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestValidateRejectsUnevaluableRules(t *testing.T) {
+	const resolution = int64(time.Second)
+	valid := func() Rule {
+		return Rule{Owner: "u1", Symbol: "AAPL", Level: 100}
+	}
+	tests := []struct {
+		name  string
+		field string // "" = accepted
+		edit  func(*Rule)
+	}{
+		{"last", "", func(*Rule) {}},
+		{"shortest window and cooldown", "", func(r *Rule) {
+			r.Series = SeriesSpec{Kind: KindVolumeSum, Window: resolution}
+			r.Rearm, r.Cooldown = Cooldown, resolution
+		}},
+		{"NaN level", "level", func(r *Rule) { r.Level = math.NaN() }},
+		{"infinite level", "level", func(r *Rule) { r.Level = math.Inf(-1) }},
+		{"no owner", "owner", func(r *Rule) { r.Owner = "" }},
+		{"no symbol", "symbol", func(r *Rule) { r.Symbol = "" }},
+		{"sma of nothing", "n", func(r *Rule) { r.Series.Kind = KindSMA }},
+		{"ema of a negative count", "n", func(r *Rule) { r.Series = SeriesSpec{Kind: KindEMA, N: -1} }},
+		{"pct_change window", "window", func(r *Rule) {
+			r.Series = SeriesSpec{Kind: KindPctChange, Window: resolution - 1}
+		}},
+		{"volume_sum window", "window", func(r *Rule) {
+			r.Series = SeriesSpec{Kind: KindVolumeSum, Window: resolution - 1}
+		}},
+		{"cooldown", "cooldown", func(r *Rule) { r.Rearm, r.Cooldown = Cooldown, resolution-1 }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := valid()
+			tt.edit(&r)
+			err := r.Validate(resolution)
+			if tt.field == "" {
+				if err != nil {
+					t.Fatalf("rejected: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.HasPrefix(err.Error(), tt.field+":") {
+				t.Fatalf("error %v, want one naming %q", err, tt.field)
+			}
+		})
+	}
+}
