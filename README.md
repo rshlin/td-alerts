@@ -26,14 +26,15 @@ The page shows latency once a client reads a full stream:
 
 ```
 feed ─> transport ─> framing ─> decoder ─> router ─> shard 0..3 ─> sequencer ─> log ─> SSE clients
-        WebSocket,   cut bytes  JSON to    by hash   evaluate      one order,   in RAM  each at its
-        HTTP stream  into       ticks      of the    the rules     seq 1, 2..           own position
-                     messages              symbol    of a symbol
+        WebSocket,   cut bytes  JSON to    by        evaluate      one order,   in RAM  each at its
+        HTTP stream  into       ticks      symbol    the rules     seq 1, 2..           own position
+                     messages                        of a symbol
                                                          ^
                                POST /rules ─> SQLite ────┘
 ```
 
-- One goroutine per shard owns its symbols, so rules are evaluated without locks.
+- A shard owns its symbols and works for one goroutine at a time. That is its own one, or for
+  a small read the one that has read it: a wake-up would take longer than the work.
 - The rules on one value of one symbol are sorted by level. A tick looks only at the
   levels it crosses, not at all the rules.
 - Nothing on the path of a tick allocates memory or uses a disk or a database.

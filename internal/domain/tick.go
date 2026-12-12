@@ -113,8 +113,8 @@ func (p *BatchPool) Put(b *Batch) {
 	p.free <- b
 }
 
-// wyhash constants. The hash is fixed, not seeded per process, so that shard
-// assignment is the same in every run.
+// wyhash constants. The hash is fixed, not seeded per process, so that
+// equal runs place the symbols on the same shards.
 const (
 	hashK0 = 0xa0761d6478bd642f
 	hashK1 = 0xe7037ed1a0b428db

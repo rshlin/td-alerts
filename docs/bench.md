@@ -1,0 +1,154 @@
+# Throughput and latency
+
+Measured on 2026-12-12 between 08:12 and 08:28, at commit `23a4d3b`. The engine has been merged
+with later changes since; a comparison at 1M ticks/s and without a limit showed no difference.
+Every run was checked by the oracle: each alert exactly once, none missing, none unexpected.
+
+## In short
+
+- One WebSocket connection: **about 7M ticks/s**. Eight connections: about 12M.
+- From 10,000 to 1M ticks/s the median alert reaches its client **about 0.1 ms after its tick was due**,
+  and 30 to 60 us after the engine has read the tick.
+- The limit in alerts is **about 6M per second**.
+- The p99 is mostly that of the machine, which was busy with other work: see
+  [What limits it](#what-limits-it).
+
+## Machine and method
+
+Apple M2 Max, 8 performance and 4 efficiency cores, 32 GiB, macOS 15.0.1, Go 1.26.0. Other
+programs kept two to three cores busy all the time. The load average before each row is in
+the table; 12 would be a full machine.
+
+- The flood is a process of its own with `GOMAXPROCS=3` and sends WebSocket frames over the
+  loopback interface. The socket's receive buffer is 6 MiB (`feed_read_buffer` in `/stats`).
+- The engine has `GOMAXPROCS=8`. **The clients that receive the alerts run in its process**,
+  so the numbers include their work.
+- A row is the median of 5 runs, with the lowest and the highest in brackets. Rows at 50% and
+  90% refer to the median maximum of the same row.
+- **read to receipt**: from the engine's read of a tick to the client's receipt of the alert.
+- **due to receipt**: from the moment the tick was due in the flood's schedule, so it includes
+  all waiting, also that of a flood that is late itself. Without a limit there is no schedule.
+- **blocked**: how long connections waited for a full shard queue, all together.
+
+Repeat a row with its name and a rate, 0 for no limit:
+
+```sh
+scripts/bench.sh ws100 0
+scripts/bench.sh ws100 100000
+SHARDS=8 scripts/bench.sh connections 0
+scripts/bench.sh ws100 1000000 -profile cpu=cpu.pprof     # or mutex, block, allocs, trace
+```
+
+| Row | What it is |
+|---|---|
+| `ws100` | 100 symbols, 10,000 rules, 4 clients, 1 connection; the others differ from it as follows |
+| `few` | 8 symbols, 1,000 rules |
+| `many` | 5,000 symbols |
+| `connections` | 8 feed connections |
+| `clients` | 50 clients |
+| `mixed` | also 100 pair rules, 10 wildcard rules, 10 broken client connections |
+| `storm` | every rule fires on every crossing |
+| `skew` | 90% of the ticks and of 100,000 rules on one symbol: about 14 alerts per tick |
+| `few-heavy` | 8 symbols, 100,000 rules: about 3 alerts per tick |
+
+## Results
+
+Latencies are p50 / p99 / p999.
+
+| Row | Rate | Load | Ticks/s | Alerts/s | Read to receipt | Due to receipt | Blocked | RSS, MiB |
+|---|---|---|---|---|---|---|---|---|
+| ws100 | 1k/s | 9 | 0.001M [0.000997-0.001] | 0k | 63 us / 156 us / 426 us | 311 us / 786 us [393 us-1.0 ms] / 1.2 ms | 0 ms | 82 |
+| ws100 | 10k/s | 10 | 0.00999M [0.00999-0.01] | 1k | 41 us / 459 us / 2.5 ms | 94 us / 3.8 ms [524 us-5.8 ms] / 6.8 ms | 0 ms | 77 |
+| ws100 | 50k/s | 12 | 0.05M [0.05-0.05] | 3k | 29 us / 131 us / 254 us | 70 us / 221 us [213 us-2.2 ms] / 1.0 ms | 0 ms | 95 |
+| ws100 | 200k/s | 12 | 0.2M [0.2-0.2] | 13k | 41 us / 393 us / 852 us | 82 us / 524 us [459 us-8.9 ms] / 2.2 ms | 0 ms | 120 |
+| ws100 | unlimited | 12 | 6.79M [6.51-6.96] | 429k | 508 us / 2.0 ms / 6.0 ms | - | 2 ms | 322 |
+| ws100 | 50% | 11 | 3.39M [3.25-3.39] | 214k | 197 us / 7.3 ms / 17.8 ms | 262 us / 75.5 ms [3.0 ms-159.4 ms] / 79.7 ms | 36 ms | 281 |
+| ws100 | 90% | 12 | 6.11M [5.33-6.11] | 383k | 393 us / 4.2 ms / 12.1 ms | 721 us / 18.9 ms [1.8 ms-318.8 ms] / 28.3 ms | 15 ms | 433 |
+| few | unlimited | 13 | 7.2M [7.1-7.26] | 224k | 377 us / 688 us / 1.1 ms | - | 0 ms | 160 |
+| few | 50% | 14 | 3.6M [3.59-3.6] | 112k | 78 us / 2.2 ms / 6.6 ms | 119 us / 5.5 ms [3.5 ms-39.8 ms] / 11.0 ms | 2 ms | 155 |
+| few | 90% | 20 | 6.44M [6.44-6.47] | 200k | 360 us / 1.2 ms / 2.2 ms | 8.4 ms / 11.0 ms [3.9 ms-37.7 ms] / 11.5 ms | 1 ms | 232 |
+| many | unlimited | 15 | 6.97M [6.71-7.03] | 64k | 410 us / 2.1 ms / 3.8 ms | - | 3 ms | 409 |
+| many | 50% | 15 | 3.48M [3.47-3.48] | 32k | 74 us / 2.2 ms / 5.5 ms | 115 us / 5.2 ms [3.3 ms-6.6 ms] / 8.9 ms | 1 ms | 406 |
+| many | 90% | 15 | 6.26M [6.26-6.27] | 57k | 131 us / 754 us / 1.6 ms | 197 us / 2.6 ms [2.4 ms-3.5 ms] / 3.1 ms | 0 ms | 677 |
+| connections | unlimited | 15 | 11.9M [11.6-12.5] | 751k | 2.4 ms / 8.9 ms / 12.1 ms | - | 3438 ms | 345 |
+| connections | 50% | 14 | 5.93M [5.67-5.93] | 371k | 442 us / 5.0 ms / 11.0 ms | 1.0 ms / 16.8 ms [8.9 ms-100.7 ms] / 26.2 ms | 862 ms | 451 |
+| connections | 90% | 14 | 10.4M [10.2-10.6] | 648k | 2.4 ms / 13.1 ms / 21.0 ms | 31.5 ms / 134.2 ms [60.8 ms-201.3 ms] / 159.4 ms | 9193 ms | 689 |
+| clients | unlimited | 14 | 6.89M [6.59-7.05] | 435k | 852 us / 2.6 ms / 3.9 ms | - | 2 ms | 324 |
+| clients | 50% | 14 | 3.44M [3.44-3.44] | 217k | 197 us / 2.5 ms / 8.1 ms | 262 us / 8.9 ms [3.4 ms-32.5 ms] / 14.2 ms | 2 ms | 294 |
+| clients | 90% | 14 | 6.19M [5.96-6.2] | 388k | 557 us / 4.5 ms / 11.0 ms | 852 us / 39.8 ms [13.6 ms-96.5 ms] / 44.0 ms | 30 ms | 453 |
+| clients | 100k/s | 15 | 0.0999M [0.0999-0.0999] | 7k | 33 us / 590 us / 1.0 ms | 74 us / 754 us [590 us-11.5 ms] / 1.3 ms | 0 ms | 128 |
+| mixed | unlimited | 13 | 6.36M [5.91-6.49] | 426k | 557 us / 1.4 ms / 1.8 ms | - | 0 ms | 337 |
+| mixed | 50% | 13 | 3.17M [3.17-3.17] | 213k | 106 us / 1.4 ms / 6.6 ms | 156 us / 4.5 ms [4.1 ms-26.2 ms] / 12.1 ms | 0 ms | 288 |
+| mixed | 90% | 13 | 5.71M [5.71-5.71] | 380k | 442 us / 2.0 ms / 7.1 ms | 688 us / 23.1 ms [2.4 ms-35.7 ms] / 25.2 ms | 16 ms | 452 |
+| storm | unlimited | 13 | 7.12M [7.05-7.16] | 752k | 377 us / 754 us / 1.3 ms | - | 0 ms | 351 |
+| storm | 50% | 13 | 3.55M [3.55-3.56] | 373k | 90 us / 1.9 ms / 6.0 ms | 139 us / 7.1 ms [5.8 ms-13.1 ms] / 14.2 ms | 0 ms | 385 |
+| storm | 90% | 13 | 6.4M [6.4-6.4] | 671k | 205 us / 1.6 ms / 4.5 ms | 311 us / 10.0 ms [9.4 ms-19.9 ms] / 11.0 ms | 1 ms | 631 |
+| skew | unlimited | 17 | 0.362M [0.251-0.428] | 5117k | 15.2 ms / 35.7 ms / 41.9 ms | - | 750 ms | 1987 |
+| skew | 50% | 19 | 0.18M [0.168-0.181] | 2671k | 377 us / 27.3 ms / 44.0 ms | 475 us / 46.1 ms [10.0 ms-469.8 ms] / 50.3 ms | 158 ms | 2334 |
+| skew | 90% | 16 | 0.324M [0.274-0.325] | 4742k | 5.5 ms / 26.2 ms / 33.6 ms | 6.0 ms / 28.3 ms [18.9 ms-671.1 ms] / 39.8 ms | 899 ms | 4312 |
+| few-heavy | unlimited | 20 | 2.24M [1.61-2.54] | 5768k | 83.9 ms / 251.7 ms / 268.4 ms | - | 797 ms | 4313 |
+| few-heavy | 50% | 17 | 1.12M [1.12-1.12] | 3325k | 508 us / 24.1 ms / 37.7 ms | 623 us / 30.4 ms [12.1 ms-52.4 ms] / 39.8 ms | 80 ms | 3154 |
+| few-heavy | 90% | 15 | 1.92M [1.57-1.99] | 5433k | 56.6 ms / 151.0 ms / 159.4 ms | 117.4 ms / 260.0 ms [125.8 ms-771.8 ms] / 260.0 ms | 1209 ms | 5545 |
+
+At 1,000 ticks/s the due-to-receipt median is higher than at 10,000 because of the flood: it
+sleeps between ticks, and here a sleep of 1 ms ends 0.25 ms late in the median.
+
+Compare the p99 and p999 of two rows only with their ranges in mind. Where a row is worse at
+50% than at 90%, such as `ws100`, stalls of the machine hit more of its runs.
+
+## What limits it
+
+**One connection: the reading goroutine and the flood.** Decoding takes 2% of the CPU time at
+7M ticks/s. Most of the rest is the kernel copying sockets. The shards are not busy: blocked
+time is near 0.
+
+**Many connections: the shards.** Connections wait for full queues.
+
+**Many alerts per tick: the delivery.** At about 6M alerts/s the sequencer, the socket writes
+and the clients are at work all the time. Past that, alerts queue up in the log.
+
+**At 100,000 ticks/s and less: nothing in the engine.** Its own code is about 1% of the CPU
+samples; the rest is the kernel, the Go scheduler and the bench asking for `/stats`.
+
+**The tail: the machine.** A small program that only reads the clock, with no engine running,
+was stopped for up to 14.6 ms, and its 1 ms sleeps ended up to 24.6 ms late. The flood's own
+delays are as long as the tail of due to receipt. The garbage collector is not the cause: with
+`GOGC=off` the tail of `skew` got longer, not shorter.
+
+## Defaults and why
+
+| Setting | Default | Reason |
+|---|---|---|
+| `SHARDS` | 4 | In `connections`, where shards are the limit, 2 is slower (9.7M ticks/s against 11.9M). 6 and 8 gain less than the noise and have a longer p999 |
+| `SHARD_BY` | `first_seen` | `hash` puts 6 of 12 common tickers on one shard of 4, this puts 3. With 8 symbols on 8 connections blocked time fell from 3.2 s to 1.3 s. No difference with 100 symbols |
+| `INLINE_LIMIT` | 64 | 27% to 32% less CPU time at 100k to 1M ticks/s than 0. 16 and 256 were not better |
+| `BATCH_TICKS` | 256 | 64 lowers the maximum by 8%; 1024 has a longer tail without a limit |
+| `READ_BUFFER` | 512 KiB | 64 KiB lowers the maximum by 6%. 256 KiB lowers the median at the maximum, but due to receipt stays the same |
+| `FIRING_CAP` | 256 | not varied |
+| `GOGC`, `GOMAXPROCS` | Go's | `GOGC=400` gained nothing in any row and took up to 280 MiB more. 4, 8 and 12 processors differ by less than the noise |
+| `GOMEMLIMIT` | set by the binary | a ceiling that follows from `LOG_BYTES` and `HISTORY_BUDGET` |
+
+So `bin/td-alerts` without any of these settings is the fast configuration.
+
+## Tried and not kept
+
+- **Cursors that do not share the log's `done` channel.** It looked faster at first. Runs in
+  turn showed the opposite: 211 to 383 ns per firing before and 2,111 to 2,315 after with
+  1,000 clients that read all the time, and no gain with 50 real ones. The likely reason: readers
+  that are held up are behind already, so a new alert need not wake them.
+- **Polling before a blocking receive** (`SPIN_US`) was not built. Small reads no longer wake
+  another goroutine, so at 10k to 200k ticks/s there is nothing left to poll for.
+- **The flip of windowed sums** (up to 2.5 ms, measured earlier with 360,000 timestamps in one window)
+  stays. The cost per tick is the same for a window of a minute and of an hour. With
+  timestamps in whole seconds, an hour is 3,600 entries.
+- **The decoder for messages with spaces** costs compact messages 3% to 10% more decoding time
+  (measured earlier). Decoding is 2% of the CPU time.
+
+## Profile-guided build
+
+Not used yet. It comes last, right before the freeze, with a profile of the real feed's shape:
+
+```sh
+scripts/bench.sh ws100 1000000 -profile cpu=/tmp/cpu.pprof
+go build -pgo=/tmp/cpu.pprof -o bin/td-alerts ./cmd/td-alerts
+```
