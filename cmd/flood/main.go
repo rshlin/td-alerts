@@ -40,6 +40,8 @@ func serve() error {
 	flag.IntVar(&p.Ticks, "ticks", 10_000_000, "messages of a run on all connections together")
 	flag.IntVar(&p.Rate, "rate", 0, "messages per second on all connections together, 0 = no limit")
 	flag.Float64Var(&p.Skew, "skew", 0, "share of the ticks that go to the first symbol, 0 = an equal share")
+	flag.Float64Var(&p.Late, "late", 0, "share of the ticks with a timestamp one or two seconds too low")
+	flag.Float64Var(&p.Duplicate, "duplicates", 0, "share of the ticks that repeat the previous one of their symbol")
 	flag.Float64Var(&p.GapProb, "gap-prob", 0.001, "chance that a tick jumps over many prices")
 	flag.DurationVar(&p.TSStep, "ts-step", time.Millisecond, "event time between two messages")
 	flag.IntVar(&p.Parts, "connections", 1, "connections of a run; each symbol is sent on one of them")
@@ -51,6 +53,8 @@ func serve() error {
 		return errors.New("-rate, -ts-step and -runs must not be negative")
 	case !(p.Skew >= 0 && p.Skew <= 1 && p.GapProb >= 0 && p.GapProb <= 1):
 		return errors.New("-skew and -gap-prob must be between 0 and 1")
+	case !(p.Late >= 0 && p.Duplicate >= 0 && p.Late+p.Duplicate <= 1):
+		return errors.New("-late and -duplicates must not be negative or exceed 1 together")
 	}
 
 	results := json.NewEncoder(os.Stdout)

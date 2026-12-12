@@ -62,7 +62,7 @@ func parseOptions() (options, error) {
 	flag.IntVar(&o.clients, "clients", 4, "alert streams; the rules are divided between their owners")
 	flag.IntVar(&o.reconnects, "reconnects", 0, "connections of clients to cut during the flood")
 	flag.Uint64Var(&o.seed, "seed", 1, "seed of the flood, the rules and the cuts")
-	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections and -skew, and due to receipt is not measured")
+	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections, -skew, -late and -duplicates, and due to receipt is not measured")
 	flag.StringVar(&o.feed, "feed", "ws", "format of the feed from -flood-url: ws, ndjson or sse")
 	flag.StringVar(&o.cpuProfile, "cpuprofile", "", "write a CPU profile of the flood to this file")
 	flag.BoolVar(&o.json, "json", false, "print the report as JSON")

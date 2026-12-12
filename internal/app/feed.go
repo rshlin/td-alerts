@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,6 +80,10 @@ func (e *Engine) RunFeed(ctx context.Context) {
 	defer cancel()
 	defer context.AfterFunc(e.stopped, cancel)()
 
+	if n := e.settings.FeedConnections; n > 1 {
+		slog.Warn("FEED_CONNECTIONS is above 1: unless the server sends each symbol on only one of them, "+
+			"every tick counts several times and alerts are wrong", "connections", n)
+	}
 	t, f := e.settings.feed()
 	var connections sync.WaitGroup
 	for i := range e.feed.activity {
@@ -88,13 +93,17 @@ func (e *Engine) RunFeed(ctx context.Context) {
 }
 
 func (s *Settings) feed() (ports.Transport, ports.Framing) {
+	header := http.Header{}
+	if name, value, ok := splitHeader(string(s.FeedHeader)); ok {
+		header.Set(name, value)
+	}
 	if s.Feed == "ws" {
 		return ws.New(ws.Config{
-			URL: s.FeedURL, Header: s.FeedHeader, Subscribe: s.FeedSubscribe,
-			Heartbeat: s.FeedHeartbeat, HeartbeatEvery: s.FeedHeartbeatEvery,
+			URL: string(s.FeedURL), Header: header, Subscribe: string(s.FeedSubscribe),
+			Heartbeat: string(s.FeedHeartbeat), HeartbeatEvery: s.FeedHeartbeatEvery,
 		}), framing.WebSocket()
 	}
-	t := httpstream.New(httpstream.Config{URL: s.FeedURL, Header: s.FeedHeader})
+	t := httpstream.New(httpstream.Config{URL: string(s.FeedURL), Header: header})
 	if s.Framing == "sse" {
 		return t, framing.SSE()
 	}

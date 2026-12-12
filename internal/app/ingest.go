@@ -24,6 +24,7 @@ type connection struct {
 	decoder ports.Decoder
 	decoded *domain.Batch
 	gave    bool // at least one tick
+	notices notices
 }
 
 func (e *Engine) newConnection() *connection {
@@ -114,7 +115,7 @@ func (c *connection) finish(framer ports.Framer, rest []byte) error {
 // consume sends the ticks of all complete messages in buf to the shards and returns
 // how many bytes it has used.
 func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used int, err error) {
-	malformed := uint64(0)
+	malformed, other := uint64(0), uint64(0)
 	for used < len(buf) {
 		msg, advance, frameErr := framer.Next(buf[used:])
 		if frameErr != nil {
@@ -128,8 +129,14 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 		if msg == nil {
 			continue
 		}
+		ticks := len(c.decoded.Ticks)
 		if c.decoder.Decode(c.decoded, msg) != nil {
 			malformed++
+			continue
+		}
+		if len(c.decoded.Ticks) == ticks {
+			other++
+			c.notices.log(msg, recv)
 			continue
 		}
 		if len(c.decoded.Ticks) >= c.engine.settings.BatchTicks {
@@ -138,6 +145,9 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 	}
 	c.scatterDecoded(recv)
 	c.flush()
+	if other > 0 {
+		c.engine.other.Add(other)
+	}
 	if malformed > 0 {
 		total := c.engine.malformed.Add(malformed)
 		c.engine.logBadInput("malformed messages skipped", "total", total)
