@@ -345,3 +345,30 @@ func TestResponseRecordsCreditMetrics(t *testing.T) {
 		t.Fatalf("spent %d, left %v after an answer without header", m.spent, m.left)
 	}
 }
+
+func TestPreviousMinuteAnswerLeavesGaugeAlone(t *testing.T) {
+	fc := newFakeClock()
+	clock := fc.clock()
+	m := &fakeMetrics{}
+	f := &fakeFetcher{credits: domain.Credits{Used: 5, Left: 605}, gate: make(chan struct{})}
+	s, err := service.New(service.DefaultConfig(), f, service.Options{Clock: &clock, Metrics: m})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Get(context.Background(), req("quote", "AAPL", domain.Priority(0)))
+		done <- err
+	}()
+	eventually(t, "fetch started", func() bool { return f.calls.Load() == 1 })
+	fc.NextMinute() // the answer arrives in a later minute than its ticket
+	f.gate <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.spent != 1 || len(m.left) != 0 {
+		t.Fatalf("spent %d, left %v; want 1 and no gauge update", m.spent, m.left)
+	}
+}

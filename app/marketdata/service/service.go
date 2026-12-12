@@ -253,9 +253,11 @@ func (s *Service) attempt(ctx context.Context, key string, f *flight, req domain
 		}
 		var de *domain.Error
 		if err == nil {
-			s.limiter.Done(ticket, Feedback{Credits: resp.Credits})
+			current := s.limiter.Done(ticket, Feedback{Credits: resp.Credits})
 			s.spent(cost)
-			s.left(resp.Credits)
+			if current {
+				s.left(resp.Credits) // an answer of an earlier minute says nothing about this one
+			}
 			resp.Sent = sent
 			return resp, nil
 		}

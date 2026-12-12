@@ -64,7 +64,9 @@ func (s *Stream) observe(ticks []domain.Tick, step domain.Step) {
 	}
 	for _, a := range step.Alerts {
 		if at, ok := arrived[a.Symbol]; ok && !at.IsZero() {
-			s.metrics.AlertLatency(a.DetectedAt.Sub(at))
+			if d := a.DetectedAt.Sub(at); d >= 0 {
+				s.metrics.AlertLatency(d)
+			}
 		}
 	}
 }
