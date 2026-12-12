@@ -31,5 +31,6 @@ type Adapter struct {
 // Run runs the contract on the adapter.
 func Run(t *testing.T, open Opener, a Adapter) {
 	t.Run("TestSaveStateRoundTrip", func(t *testing.T) { testSaveStateRoundTrip(t, open, a) })
+	t.Run("TestSaveStateRacesDelete", func(t *testing.T) { testSaveStateRacesDelete(t, open, a) })
 	t.Run("TestStoreRoundTripAndUserScope", func(t *testing.T) { testStoreRoundTripAndUserScope(t, open, a) })
 }
