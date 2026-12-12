@@ -29,6 +29,15 @@ database:
   # DATABASE_MAX_CONNS; empty means the app's default (10).
   maxConns: ""
 
+  # TCP port of the database host, opened in the NetworkPolicy egress (DigitalOcean managed Postgres: 25060).
+  port: 25060
+
+# Engine pods. Above 1 needs database.existingSecret (Postgres): symbols are sharded across the pods by
+# leases, the pods forward to each other on 10000 (headless Service), and a PodDisruptionBudget keeps
+# one pod unavailable at most. The StatefulSet's serviceName changes with it (immutable: recreate the
+# StatefulSet with --cascade=orphan when scaling a live release from 1).
+replicaCount: 1
+
 persistence:
   size: 2Gi
   # Empty means the cluster's default StorageClass.

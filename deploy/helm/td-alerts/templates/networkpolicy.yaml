@@ -17,6 +17,16 @@ spec:
     - ports:
         - protocol: TCP
           port: 10000
+    {{- if gt (int .Values.replicaCount) 1 }}
+    # Engine to engine (forwarding), from pods of this release only.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "td-alerts.policySelectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 10000
+    {{- end }}
   egress:
     # DNS to any destination: kube-dns, or a node-local DNS cache on some clusters.
     - ports:
@@ -32,6 +42,16 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+    {{- if .Values.database.existingSecret }}
+    # The Postgres host: DigitalOcean managed Postgres, a public address on database.port.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports:
+        - protocol: TCP
+          port: {{ .Values.database.port }}
+    {{- end }}
     {{- if .Values.stub.enabled }}
     # The local Twelve Data stub.
     - to:
