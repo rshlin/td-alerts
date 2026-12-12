@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"td-alerts/app/condition"
 	"td-alerts/app/indicator"
 	"td-alerts/app/stream/domain"
 )
@@ -126,8 +125,9 @@ func (e *Engine) Warming() []WarmPair {
 // reconnect, a restart, or a lost and regained slot): there may be a gap since
 // their last tick. On the next tick of each, every pair whose interval boundary
 // the gap crossed starts warming before the tick is applied, so its stale candles
-// never reach a rule. A pair that warms up already waits for that tick again: the
-// first local candle is the one after the latest gap.
+// never reach a rule. A pair that warms up already gets a new generation, so an
+// answer to a request sent before the gap is discarded, and waits for that tick
+// again: the first local candle is the one after the latest gap.
 func (e *Engine) Resume(symbols []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -139,7 +139,11 @@ func (e *Engine) Resume(symbols []string) {
 		s.resumed = true
 		for iv := range s.ivs {
 			if w, ok := e.warming[pairKey{n, iv}]; ok {
-				w.hasFirst = false
+				// A new generation: an answer to a request sent before the
+				// reconnect must not merge after the first new tick.
+				e.warmGen++
+				w.gen, w.hasFirst = e.warmGen, false
+				e.signalWarmUp()
 			}
 		}
 	}
@@ -259,15 +263,4 @@ func (e *Engine) settled(iv domain.Interval, bars []indicator.Bar, first, sent t
 		}
 	}
 	return !sent.Before(first.Add(e.settle))
-}
-
-// storedFrame is the symbol's step as stored: the last tick with the indicator
-// values after the kept closed bars, also for pairs that warm up.
-func (e *Engine) storedFrame(s *symState) condition.Frame {
-	f := make(condition.Frame, len(s.keys)+1)
-	f[priceKey] = condition.Of(s.price)
-	for k, u := range s.keys {
-		f[k] = e.computed(s, u.op)
-	}
-	return f
 }

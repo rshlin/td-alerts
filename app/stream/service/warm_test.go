@@ -236,7 +236,8 @@ func TestResumeWarmsThePairsTheGapCrossed(t *testing.T) {
 	if p := onlyPair(t, e); p.Ready {
 		t.Fatal("ready before a tick since the new gap")
 	}
-	merge(t, e, p, apiBars(time.Minute, 15, 1, 2, 3, 4, 5), at(20, 30), service.MergeWait)
+	// The answer to a request sent before the new gap belongs to the old warm-up.
+	merge(t, e, p, apiBars(time.Minute, 15, 1, 2, 3, 4, 5), at(20, 30), service.MergeStale)
 	apply(t, e, feedTick("BTC/USD", 65, 1, 14)) // the next hour: 1h warms up too
 	if got := intervals(); !slices.Equal(got, []string{"1min", "1h"}) {
 		t.Fatalf("warming %v, want both", got)
@@ -262,9 +263,11 @@ func TestWarmUpTakesTheHourGridFromTheAPI(t *testing.T) {
 	}
 }
 
-// TestCrossingDuringWarmUpFiresOnceAcrossTwoKills: the price crosses the sma
-// while the engine is down and warming up after a kill -9; a second kill -9
-// mid-warm-up loses nothing, and the end of the warm-up gives one alert.
+// TestCrossingDuringWarmUpFiresOnceAcrossTwoKills: a reconnect gap starts a
+// warm-up while the process runs, which writes the rule's Held step; the price
+// crosses the sma during the warm-up, through a kill -9 and a second kill -9
+// mid-warm-up. The restored Held is the only previous step across a restart,
+// and the end of the warm-up gives exactly one alert.
 func TestCrossingDuringWarmUpFiresOnceAcrossTwoKills(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
 	cfg := service.DefaultConfig()
@@ -289,14 +292,16 @@ func TestCrossingDuringWarmUpFiresOnceAcrossTwoKills(t *testing.T) {
 	tick(d, feedTick(sym, 3, 1, 90))
 	mergeAll(d, apiBars(time.Minute, 0, 100, 100, 100), at(3, 2))
 	tick(d, feedTick(sym, 3, 10, 90)) // complete: 90 below the sma 100
-	if err := d.stream.Flush(ctx); err != nil {
-		t.Fatal(err)
+	d.stream.Resume([]string{sym})    // a reconnect
+	tick(d, feedTick(sym, 5, 1, 95))  // the gap crossed a minute: warming, Held written
+	if n := countRows(t, d, `SELECT count(*) FROM rule_state WHERE held IS NOT NULL`); n != 1 {
+		t.Fatalf("held rows %d, want 1", n)
 	}
 	_ = d.db.Close() // kill -9
 
 	d = openDurable(t, path, cfg, 1)
 	d.stream.Resume([]string{sym})
-	tick(d, feedTick(sym, 9, 1, 120)) // crossed while down; the pair warms up
+	tick(d, feedTick(sym, 9, 1, 120)) // crossed; still warming, Held kept
 	_ = d.db.Close()                  // kill -9 again, mid-warm-up
 
 	d = openDurable(t, path, cfg, 2)
@@ -352,4 +357,110 @@ func TestRestartAfterIdleDoesNotRepeatAnAlert(t *testing.T) {
 	if got := storedAlerts(t, path); len(got) != 2 {
 		t.Fatalf("alerts %v after the restart, want the same two", got)
 	}
+}
+
+// TestKillBeforeTheFirstWarmUpEqualsAnUninterruptedRun: a new rule's pair never
+// finished its first warm-up when the process died, so it never had a complete
+// step and no Held. The restored previous step is unknown, as it was: the same
+// alerts as a run that never stopped (no crossing from the local bars).
+func TestKillBeforeTheFirstWarmUpEqualsAnUninterruptedRun(t *testing.T) {
+	ctx := context.Background()
+	cfg := service.DefaultConfig()
+	const sym = "BTC/USD"
+	before := []domain.Tick{feedTick(sym, 1, 1, 50), feedTick(sym, 2, 1, 50), feedTick(sym, 3, 1, 50), feedTick(sym, 4, 1, 40)}
+	after := []domain.Tick{feedTick(sym, 9, 1, 120), feedTick(sym, 9, 20, 121), feedTick(sym, 9, 40, 122)}
+	api := apiBars(time.Minute, 0, 100, 100, 100, 100, 100, 100, 100, 100, 100) // 15:00 .. 15:08
+	run := func(path string, kill bool) []string {
+		d := openDurable(t, path, cfg, 0)
+		d.create(t, streamRule("r1", cmp(price, "crosses_above", sma("1min", 2)), sym))
+		for _, tk := range before {
+			if err := d.stream.OnTick(ctx, tk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := d.stream.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if kill {
+			_ = d.db.Close()
+			d = openDurable(t, path, cfg, 1)
+		}
+		defer func() { _ = d.db.Close() }()
+		d.stream.Resume([]string{sym})
+		for i, tk := range after {
+			if err := d.stream.OnTick(ctx, tk); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				if res, err := d.stream.Merge(ctx, onlyPair(t, d.engine), api, at(9, 2)); err != nil || res != service.MergeDone {
+					t.Fatalf("merge %s %v", res, err)
+				}
+			}
+		}
+		return storedAlerts(t, path)
+	}
+	want := run(filepath.Join(t.TempDir(), "db"), false)
+	got := run(filepath.Join(t.TempDir(), "db"), true)
+	if !slices.Equal(got, want) {
+		t.Fatalf("alerts after a kill before the first warm-up %v, uninterrupted %v", got, want)
+	}
+}
+
+// TestCrossingAcrossARestartWithoutHeldIsMissedNeverDoubled: the pair was warm
+// and below the sma when the process died with no warm-up in progress, so no
+// Held was stored. Nothing about warm-up is persisted (another instance may own
+// the symbol after a restart), so the restarted rule has no previous step and
+// crosses_* is false on its first complete step: a crossing exactly across the
+// restart is missed. This is the accepted limit; what must hold is that nothing
+// fires twice, and that the next real crossing fires once.
+func TestCrossingAcrossARestartWithoutHeldIsMissedNeverDoubled(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	cfg := service.DefaultConfig()
+	ctx := context.Background()
+	const sym = "BTC/USD"
+	tick := func(d *durable, tk domain.Tick) {
+		t.Helper()
+		if err := d.stream.OnTick(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := openDurable(t, path, cfg, 0)
+	d.create(t, streamRule("r1", cmp(price, "crosses_above", sma("1min", 2)), sym))
+	tick(d, feedTick(sym, 3, 1, 90))
+	if res, err := d.stream.Merge(ctx, onlyPair(t, d.engine), apiBars(time.Minute, 0, 100, 100, 100), at(3, 2)); err != nil || res != service.MergeDone {
+		t.Fatalf("merge %s %v", res, err)
+	}
+	tick(d, feedTick(sym, 3, 10, 90)) // complete, below
+	if err := d.stream.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.db.Close() // kill -9
+
+	d = openDurable(t, path, cfg, 1)
+	defer func() { _ = d.db.Close() }()
+	d.stream.Resume([]string{sym})
+	tick(d, feedTick(sym, 9, 1, 120)) // above: crossed across the restart
+	if res, err := d.stream.Merge(ctx, onlyPair(t, d.engine), apiBars(time.Minute, 0, 100, 100, 100, 100, 100, 100, 100, 100, 100), at(9, 2)); err != nil || res != service.MergeDone {
+		t.Fatalf("merge %s %v", res, err)
+	}
+	tick(d, feedTick(sym, 9, 20, 121))
+	tick(d, feedTick(sym, 9, 30, 122))
+	if got := storedAlerts(t, path); len(got) != 0 {
+		t.Fatalf("alerts %v: the crossing across the restart is the accepted miss", got)
+	}
+	tick(d, feedTick(sym, 9, 40, 80))  // below again
+	tick(d, feedTick(sym, 9, 50, 130)) // a real crossing
+	tick(d, feedTick(sym, 9, 55, 131))
+	if got := storedAlerts(t, path); len(got) != 1 {
+		t.Fatalf("alerts %v, want the later crossing once", got)
+	}
+}
+
+func countRows(t *testing.T, d *durable, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := d.db.Read.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

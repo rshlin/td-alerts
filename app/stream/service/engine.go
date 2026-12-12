@@ -290,7 +290,7 @@ func (e *Engine) correct(s *symState, t domain.Tick, b *stepBuilder) {
 			}
 			e.attach(ser, u.op)
 			if v, ok := s.prev[u.op.key]; ok && v.State != condition.Unknown {
-				s.prev[u.op.key] = e.computed(s, u.op)
+				s.prev[u.op.key] = e.value(s, u.op)
 			}
 		}
 	}
