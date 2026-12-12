@@ -29,6 +29,7 @@ type Stream struct {
 	store    Store
 	interval time.Duration
 	fatal    func(error)
+	metrics  Metrics
 
 	mu      sync.Mutex
 	err     error
@@ -39,6 +40,35 @@ type Stream struct {
 // the error, when a commit fails.
 func NewStream(cfg Config, engine *Engine, store Store, fatal func(error)) *Stream {
 	return &Stream{engine: engine, store: store, interval: cfg.FlushInterval, fatal: fatal, pending: newPending()}
+}
+
+// Metrics records the alert latency. app/platform/metrics implements it.
+type Metrics interface{ AlertLatency(d time.Duration) }
+
+// WithMetrics makes the stream record, for every alert it commits, the time from the arrival of the
+// tick that fired it to the alert's detected_at. Call it before the stream is used.
+func (s *Stream) WithMetrics(m Metrics) *Stream {
+	s.metrics = m
+	return s
+}
+
+// observe records the latency of the alerts of a committed step. An alert is matched to the last tick
+// of its symbol in the batch; one without a tick (a merge) has no arrival time and is skipped.
+func (s *Stream) observe(ticks []domain.Tick, step domain.Step) {
+	if s.metrics == nil || len(step.Alerts) == 0 {
+		return
+	}
+	arrived := make(map[string]time.Time, len(ticks))
+	for _, t := range ticks {
+		arrived[t.Symbol] = t.ReceivedAt
+	}
+	for _, a := range step.Alerts {
+		if at, ok := arrived[a.Symbol]; ok && !at.IsZero() {
+			if d := a.DetectedAt.Sub(at); d >= 0 {
+				s.metrics.AlertLatency(d)
+			}
+		}
+	}
 }
 
 // Ingest applies a batch of eval ticks and commits the Step before it returns,
@@ -57,6 +87,7 @@ func (s *Stream) Ingest(ctx context.Context, ticks []domain.Tick) (accepted int,
 	if err := s.commitNow(ctx, step); err != nil {
 		return 0, err
 	}
+	s.observe(ticks, step)
 	return len(ticks), nil
 }
 
@@ -83,7 +114,11 @@ func (s *Stream) OnTick(ctx context.Context, tick domain.Tick) error {
 		s.pending.add(step)
 		return nil
 	}
-	return s.commitNow(ctx, step)
+	if err := s.commitNow(ctx, step); err != nil {
+		return err
+	}
+	s.observe([]domain.Tick{tick}, step)
+	return nil
 }
 
 // Forget erases the previous tick of symbols (live unsubscribe) in memory and on

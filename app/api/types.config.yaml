@@ -1,0 +1,5 @@
+# oapi-codegen configuration for the DTOs; run `go generate ./...` from the module root.
+package: api
+output: types.gen.go
+generate:
+  models: true

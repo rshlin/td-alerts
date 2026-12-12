@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "td-alerts.fullname" . }}
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+    app.kubernetes.io/component: engine
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "10000"
+    prometheus.io/path: /metrics
+    {{- with .Values.service.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  {{- if has .Values.service.type (list "LoadBalancer" "NodePort") }}
+  externalTrafficPolicy: {{ .Values.service.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    {{- include "td-alerts.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+    {{- with .Values.service.tlsPort }}
+    - name: https
+      port: {{ . }}
+      targetPort: http
+    {{- end }}

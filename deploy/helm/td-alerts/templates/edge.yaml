@@ -1,0 +1,215 @@
+{{- if .Values.edge.enabled -}}
+{{- $fullname := include "td-alerts.fullname" . -}}
+{{- $host := required "edge.host is required when edge.enabled (e.g. <lb-ip-dashed>.sslip.io: install the edge, read its load balancer IP, set the host, upgrade)" .Values.edge.host -}}
+{{- if not (has .Values.edge.tls (list "acme" "internal")) -}}
+{{- fail (printf "edge.tls must be acme or internal, got %q" .Values.edge.tls) -}}
+{{- end -}}
+{{- $upstream := printf "%s.%s.svc.cluster.local:%v" $fullname .Release.Namespace .Values.service.port -}}
+# HTTPS edge: Caddy in front of the engine Service. Plain http and https both serve the app; the
+# certificate comes from Let's Encrypt (edge.tls=acme, HTTP-01 or TLS-ALPN-01) or Caddy's own CA
+# (edge.tls=internal, local tests). The certificate lives on the /data volume across restarts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-edge
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+data:
+  Caddyfile: |
+    {
+    	http_port 8080
+    	https_port 8443
+    	admin off
+    	{{- with .Values.edge.email }}
+    	email {{ . }}
+    	{{- end }}
+    	{{- if eq .Values.edge.tls "internal" }}
+    	skip_install_trust
+    	{{- end }}
+    }
+
+    http://{{ $host }} {
+    	reverse_proxy {{ $upstream }}
+    }
+
+    https://{{ $host }} {
+    	{{- if eq .Values.edge.tls "internal" }}
+    	tls internal
+    	{{- end }}
+    	reverse_proxy {{ $upstream }}
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-edge-data
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+  annotations:
+    # Kept on uninstall: the certificate and ACME account outlive the release (Let's Encrypt rate limits).
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.edge.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.edge.persistence.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-edge
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # One pod owns the RWO certificate volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "td-alerts.edgeSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "td-alerts.edgeSelectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/caddyfile: {{ printf "%s|%s|%s|%s" $host .Values.edge.tls .Values.edge.email $upstream | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: caddy
+          image: "{{ .Values.edge.image.repository }}:{{ .Values.edge.image.tag }}"
+          imagePullPolicy: {{ .Values.edge.image.pullPolicy }}
+          command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+          securityContext:
+            {{- include "td-alerts.securityContext" . | nindent 12 }}
+          env:
+            - name: XDG_CONFIG_HOME
+              value: /config
+            - name: XDG_DATA_HOME
+              value: /data
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.edge.resources | nindent 12 }}
+          volumeMounts:
+            - name: caddyfile
+              mountPath: /etc/caddy
+              readOnly: true
+            - name: config
+              mountPath: /config
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: caddyfile
+          configMap:
+            name: {{ $fullname }}-edge
+        - name: config
+          emptyDir: {}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $fullname }}-edge-data
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-edge
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+  {{- with .Values.edge.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.edge.service.type }}
+  {{- if has .Values.edge.service.type (list "LoadBalancer" "NodePort") }}
+  externalTrafficPolicy: Cluster
+  {{- end }}
+  selector:
+    {{- include "td-alerts.edgeSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    - name: https
+      port: 443
+      targetPort: https
+{{- if .Values.networkPolicy.enabled }}
+---
+# The edge pod: ingress on its two ports from anywhere; egress DNS, HTTP/HTTPS to anywhere (the ACME
+# CA; also what an HTTP-01 self-check needs), and the engine pods on the app port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-edge
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "td-alerts.edgeSelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8443
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "td-alerts.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 10000
+{{- end }}
+{{- end }}

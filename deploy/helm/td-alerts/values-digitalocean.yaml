@@ -1,0 +1,58 @@
+# DigitalOcean Kubernetes (DOKS) with the image in DigitalOcean Container Registry.
+#   helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml
+# Placeholders: <registry>, the tag, and (for HTTPS) the certificate id.
+image:
+  repository: registry.digitalocean.com/<registry>/td-alerts
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+# DOKS pulls from DOCR once the registry is integrated with the cluster
+# (doctl kubernetes cluster registry add <cluster>); otherwise add the generated pull secret here.
+imagePullSecrets: []
+#  - name: registry-<registry>
+
+twelvedata:
+  existingSecret: td-alerts-twelvedata
+
+persistence:
+  storageClass: do-block-storage
+  accessModes: [ReadWriteOnce]
+  size: 5Gi
+
+# A public endpoint without an ingress controller: a DigitalOcean Load Balancer.
+service:
+  type: LoadBalancer
+  port: 80
+  # For HTTPS on the load balancer, uncomment tlsPort and the annotations below.
+  # tlsPort: 443
+  annotations: {}
+  #  service.beta.kubernetes.io/do-loadbalancer-name: td-alerts
+  #  service.beta.kubernetes.io/do-loadbalancer-protocol: http
+  #  service.beta.kubernetes.io/do-loadbalancer-tls-ports: "443"
+  #  service.beta.kubernetes.io/do-loadbalancer-certificate-id: <certificate-id>
+  #  service.beta.kubernetes.io/do-loadbalancer-redirect-http-to-https: "true"
+  #  service.beta.kubernetes.io/do-loadbalancer-healthcheck-protocol: http
+  #  service.beta.kubernetes.io/do-loadbalancer-healthcheck-path: /readyz
+
+ingress:
+  enabled: false
+
+# HTTPS without a domain: Caddy with its own load balancer and a Let's Encrypt certificate for
+# <lb-ip-dashed>.sslip.io (e.g. 203-0-113-7.sslip.io). Two steps:
+#   1. install/upgrade with edge.enabled=true, a placeholder host and tls=internal (no ACME attempt
+#      for a host that does not point here; the edge LB gets an IP):
+#        helm upgrade --install td-alerts deploy/helm/td-alerts -f values-digitalocean.yaml \
+#          --set edge.enabled=true --set edge.host=pending.sslip.io --set edge.tls=internal
+#   2. kubectl get svc td-alerts-edge  -> EXTERNAL-IP a.b.c.d; set the host and upgrade:
+#        ... --set edge.enabled=true --set edge.host=a-b-c-d.sslip.io
+# Caddy then gets the certificate on its own; http://a-b-c-d.sslip.io keeps working too.
+edge:
+  enabled: false
+  host: <lb-ip-dashed>.sslip.io
+  tls: acme
+  email: ""
+  service:
+    type: LoadBalancer
+    annotations: {}
+    #  service.beta.kubernetes.io/do-loadbalancer-name: td-alerts-edge
+  persistence:
+    storageClass: do-block-storage

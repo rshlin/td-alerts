@@ -1,0 +1,132 @@
+image:
+  repository: td-alerts
+  tag: dev
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# fullnameOverride names every object; the default is the release name.
+fullnameOverride: ""
+
+# Every app setting is an environment variable (README "Settings"); put any of them here, for example
+#   LOG_LEVEL: debug
+#   TWELVEDATA_CREDITS_PER_MINUTE: "610"
+# HTTP_ADDR and DB_PATH are fixed by the chart (the port and the volume) and win over this map.
+env: {}
+
+twelvedata:
+  # An existing Secret holding the key TWELVEDATA_API_KEY. Required unless stub.enabled.
+  # The chart never takes the key as a value.
+  existingSecret: ""
+  # Optional URL overrides (TWELVEDATA_REST_URL / TWELVEDATA_WS_URL); empty means the app's default.
+  restURL: ""
+  wsURL: ""
+
+persistence:
+  size: 2Gi
+  # Empty means the cluster's default StorageClass.
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+
+resources:
+  requests:
+    cpu: 250m
+    # docs/load.md: RSS up to about 570 MB with 5000 daily symbols.
+    memory: 768Mi
+  limits:
+    memory: 1536Mi
+
+# Above HTTP_SHUTDOWN_TIMEOUT (10s by default), so the graceful shutdown always finishes.
+terminationGracePeriodSeconds: 30
+
+# The first start after a crash replays the WAL and restores state; give it time before liveness.
+startupProbe:
+  periodSeconds: 5
+  failureThreshold: 60
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+service:
+  # ClusterIP by default; LoadBalancer gives a public endpoint without an ingress controller
+  # (values-digitalocean.yaml).
+  type: ClusterIP
+  port: 80
+  # Optional second port (e.g. 443) to the same backend, for a load balancer that terminates TLS.
+  tlsPort: ""
+  annotations: {}
+  # LoadBalancer and NodePort only. Cluster spreads traffic over all nodes; Local keeps the client
+  # address but needs the load balancer's health check to find the pod's node.
+  externalTrafficPolicy: Cluster
+
+# A NetworkPolicy for the engine pod (templates/networkpolicy.yaml): ingress only on port 10000, egress
+# only DNS, TCP 443 to public addresses, and the stub when stub.enabled. Check it after a deploy with
+# scripts/k8s-netcheck.sh.
+networkPolicy:
+  enabled: true
+  # More egress rules (NetworkPolicyEgressRule objects), e.g. for a twelvedata.restURL on another port.
+  extraEgress: []
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: td-alerts.example.com
+  # tls:
+  #   - secretName: td-alerts-tls
+  #     hosts: [td-alerts.example.com]
+  tls: []
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}
+
+# In-cluster Twelve Data stub (cmd/tdstub) for local testing. When enabled, the app's Twelve Data URLs
+# point at it and a dummy key Secret is used. The stub image bakes in the git-ignored samples, so it is
+# built locally (Dockerfile --target tdstub) and never pushed.
+stub:
+  enabled: false
+  image:
+    repository: td-alerts-stub
+    tag: dev
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+
+# Optional HTTPS edge (templates/edge.yaml): Caddy in front of the engine Service with its own
+# LoadBalancer, serving both http:// and https:// for edge.host (no redirect). Let's Encrypt issues
+# the certificate (edge.tls=acme); edge.tls=internal uses Caddy's own CA (local tests, curl -k).
+# Without a domain, use <lb-ip-dashed>.sslip.io: install with the edge enabled, read the edge
+# Service's EXTERNAL-IP, set edge.host, upgrade.
+edge:
+  enabled: false
+  # Required when enabled.
+  host: ""
+  # acme | internal
+  tls: acme
+  # Optional ACME account email.
+  email: ""
+  image:
+    repository: caddy
+    tag: "2"
+    pullPolicy: IfNotPresent
+  service:
+    type: LoadBalancer
+    annotations: {}
+  # The certificate and ACME account (Let's Encrypt rate limits: keep them across restarts).
+  persistence:
+    size: 1Gi
+    # Empty means the cluster's default StorageClass.
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

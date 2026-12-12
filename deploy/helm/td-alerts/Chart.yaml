@@ -1,0 +1,6 @@
+apiVersion: v2
+name: td-alerts
+description: Alert engine on Twelve Data (one process, one SQLite file on a PersistentVolume)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

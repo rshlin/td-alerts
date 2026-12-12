@@ -1,0 +1,48 @@
+{{- if .Values.networkPolicy.enabled -}}
+# The engine pod: ingress only on the app port, egress only DNS, HTTPS to public addresses (the
+# Twelve Data REST API and WebSocket are both on 443), and the in-cluster stub when it is enabled.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "td-alerts.fullname" . }}
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "td-alerts.policySelectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # From anywhere: load balancer traffic reaches the pod through the nodes, often SNATed.
+    - ports:
+        - protocol: TCP
+          port: 10000
+  egress:
+    # DNS to any destination: kube-dns, or a node-local DNS cache on some clusters.
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # HTTPS to public addresses only.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports:
+        - protocol: TCP
+          port: 443
+    {{- if .Values.stub.enabled }}
+    # The local Twelve Data stub.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "td-alerts.stubSelectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8099
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}

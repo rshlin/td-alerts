@@ -167,6 +167,76 @@ All Twelve Data REST calls go through one service (`app/marketdata/service`); th
   429s in a row the call fails; the workers retry it later.
 - A failed daily load is an error, never a false value, so a rule neither fires nor re-arms on it.
 
+## Deploy to Kubernetes
+
+The `Dockerfile` builds a static binary into a distroless non-root image (`ENTRYPOINT ["/td-alerts",
+"serve"]`, port 10000). The Helm chart is `deploy/helm/td-alerts`: a StatefulSet with one replica and a
+PersistentVolumeClaim for the SQLite file (`DB_PATH=/data/td-alerts.db`), a ClusterIP Service on port
+80, probes on `/healthz` (startup, liveness) and `/readyz` (readiness), an optional Ingress and
+ServiceMonitor, and `/metrics` annotated for Prometheus. Every setting from the table above goes in
+`values.env`; the API key comes only from an existing Secret.
+
+Replicas are fixed at 1: one process owns one SQLite file (see "Running several instances" below).
+
+```sh
+docker build -t registry.example.com/td-alerts:0.1.0 . && docker push registry.example.com/td-alerts:0.1.0
+# the key from a file with one line TWELVEDATA_API_KEY=..., never a literal on the command line
+kubectl create secret generic td-alerts-twelvedata --from-env-file=twelvedata.env
+helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-example.yaml
+```
+
+`values-example.yaml` sets the image, the Secret and an Ingress (the host is a placeholder).
+
+DigitalOcean Kubernetes with DigitalOcean Container Registry (`values-digitalocean.yaml`: the
+`do-block-storage` class and a `LoadBalancer` Service, so no ingress controller is needed; HTTPS on the
+load balancer via the commented `do-loadbalancer-*` annotations and `service.tlsPort`):
+
+```sh
+doctl registry login
+doctl kubernetes cluster registry add <cluster>     # lets the cluster pull from the registry
+docker buildx build --platform linux/amd64 -t registry.digitalocean.com/<registry>/td-alerts:0.1.0 --push .
+kubectl create secret generic td-alerts-twelvedata --from-env-file=twelvedata.env
+helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml
+kubectl get svc td-alerts                           # EXTERNAL-IP of the load balancer
+```
+
+HTTPS without a domain (`edge.*` values): the chart can add Caddy (`caddy:2`) as an edge with its own
+LoadBalancer. It serves the app on both `http://` and `https://` for `edge.host` (no redirect) and gets
+a Let's Encrypt certificate on its own (HTTP-01 or TLS-ALPN-01), kept on a 1Gi volume across restarts.
+The host is the edge load balancer's IP under sslip.io, so the install takes two steps; the app's own
+LoadBalancer Service stays as it was:
+
+```sh
+helm upgrade --install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml \
+  --set edge.enabled=true --set edge.host=pending.sslip.io --set edge.tls=internal   # placeholder, no ACME
+kubectl get svc td-alerts-edge                      # EXTERNAL-IP a.b.c.d
+helm upgrade td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml \
+  --set edge.enabled=true --set edge.host=a-b-c-d.sslip.io
+scripts/k8s-netcheck.sh --kubeconfig <file> --context <ctx> --edge-url https://a-b-c-d.sslip.io
+```
+
+`edge.tls=internal` uses Caddy's own CA instead (local tests; `--insecure` in the netcheck).
+
+Local test on kind: `make k8s-local` (`scripts/k8s-local.sh`) builds both images, creates or reuses
+the kind cluster `td-alerts` (kubeconfig in `var/kind/kubeconfig`, never `~/.kube/config`), loads the
+images, installs the chart with the in-cluster stub (`stub.enabled=true`), runs all eval sections
+through a port-forward, force-deletes the pod (the `kill -9` analogue), and runs the restart check.
+`scripts/k8s-local.sh --down` removes the release and its volume. The stub image
+(`docker build --target tdstub --build-context samples=...`) contains the git-ignored samples, so it is
+for local testing only and is never pushed.
+
+Network: the chart adds a NetworkPolicy for the engine pod (`networkPolicy.enabled`, on by default):
+ingress only on port 10000, egress only DNS (port 53), TCP 443 to public addresses (the Twelve Data REST
+API and WebSocket; RFC1918 and link-local ranges excluded) and, with `stub.enabled`, the stub; more egress
+rules go in `networkPolicy.extraEgress`. The pod runs under its own ServiceAccount with no token mounted.
+After a deploy, `scripts/k8s-netcheck.sh --kubeconfig <file> --context <ctx> [--url https://<public-url>]
+--expect-enforced` checks in about 15 seconds that the pod is Ready with its volume bound, the Service
+points at it, an outside client gets `/healthz` and `/readyz`, the pod resolves and reaches the Twelve Data
+hosts on 443 (a TLS handshake, no key), and that the policy blocks an in-cluster address on 443, other
+cluster ports and ingress on other ports; each check prints one PASS/FAIL line. Without
+`--expect-enforced` a CNI that ignores NetworkPolicy gives SKIP instead of FAIL (kind's current kindnet
+enforces it; DOKS's Cilium does). `scripts/k8s-local.sh --install` installs on kind without the evals.
+
 ## Decisions and open questions
 
 Each decision is an ADR in `docs/adr`:
