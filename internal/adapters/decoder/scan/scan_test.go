@@ -164,31 +164,3 @@ func TestScanDoesNotAllocate(t *testing.T) {
 		t.Errorf("%v allocations per %d messages", allocs, len(msgs))
 	}
 }
-
-func BenchmarkDecode(b *testing.B) {
-	const batch = 250
-	msgs := flood.Corpus(1, 40*batch)
-	size := int64(0)
-	for _, msg := range msgs {
-		size += int64(len(msg))
-	}
-	for _, d := range decoders {
-		b.Run(d.name, func(b *testing.B) {
-			dec := d.new(decoder.Options{})
-			dst := domain.Batch{Ticks: make([]domain.Tick, 0, batch)}
-			b.SetBytes(size)
-			b.ReportAllocs()
-			for b.Loop() {
-				for i, msg := range msgs {
-					if i%batch == 0 {
-						dst.Reset()
-					}
-					if err := dec.Decode(&dst, msg); err != nil {
-						b.Fatal(err)
-					}
-				}
-			}
-			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(msgs)), "ns/msg")
-		})
-	}
-}
