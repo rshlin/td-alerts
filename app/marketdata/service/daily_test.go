@@ -68,12 +68,11 @@ func TestFieldFormsOnTheStub(t *testing.T) {
 		noWrap   = condition.OperandKey("earnings.0.surprise_prc")
 		missing  = condition.OperandKey("statistics.valuations_metrics.nope")
 		object   = condition.OperandKey("statistics.valuations_metrics")
-		noPath   = condition.OperandKey("statistics")
 	)
-	f := load(t, d, "AAPL", short, long, earnings, noWrap, missing, object, noPath)
+	f := load(t, d, "AAPL", short, long, earnings, noWrap, missing, object)
 	want := map[condition.OperandKey]condition.Value{
 		short: condition.Of(38.02116), long: condition.Of(38.02116), earnings: condition.Of(6.06),
-		noWrap: condition.None(), missing: condition.None(), object: condition.None(), noPath: condition.None(),
+		noWrap: condition.None(), missing: condition.None(), object: condition.None(),
 	}
 	for k, v := range want {
 		if f[k] != v {
@@ -409,9 +408,7 @@ func TestFieldValuesFromTheResponse(t *testing.T) {
 		"income_statement.income_statement.1.sales":  condition.Of(20),
 		"income_statement.income_statement.00.sales": condition.None(),
 		"income_statement.1.sales":                   condition.None(),
-		"statistics..a":                              condition.None(),
 		"price_target.price_target.average":          condition.None(),
-		"Bad/endpoint.x":                             condition.None(),
 	}
 	keys := make([]condition.OperandKey, 0, len(want))
 	for k := range want {

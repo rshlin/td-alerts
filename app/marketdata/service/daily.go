@@ -63,10 +63,10 @@ func (c DailyConfig) Validate() error {
 // Daily serves daily rules and backtests: closed daily candles, indicators on them and fundamentals
 // fields, through the credit-limited Service and a cache that refetches only when new data is due.
 type Daily struct {
-	md      *Service
-	cfg     DailyConfig
-	now     func() time.Time
-	catalog indicator.Catalog
+	md   *Service
+	cfg  DailyConfig
+	now  func() time.Time
+	keys *condition.Parser
 
 	mu          sync.Mutex
 	tables      map[string]tableEntry
@@ -84,7 +84,7 @@ func NewDaily(md *Service, cfg DailyConfig) (*Daily, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Daily{md: md, cfg: cfg, now: md.now, catalog: cat,
+	return &Daily{md: md, cfg: cfg, now: md.now, keys: condition.NewParser(cat),
 		tables: map[string]tableEntry{}, funds: map[string]fundamentalsEntry{}}, nil
 }
 
@@ -176,11 +176,11 @@ func (d *Daily) frames(ctx context.Context, symbol string, keys []condition.Oper
 	ops := make([]dailyOperand, 0, len(keys))
 	period := 0
 	for _, k := range keys {
-		op, err := parseOperand(d.catalog, k)
+		op, err := parseOperand(d.keys, k)
 		if err != nil {
 			return nil, nil, err
 		}
-		if op.kind == opLocal {
+		if op.Kind == condition.KindIndicator && op.Indicator.Local {
 			period = max(period, op.period)
 		}
 		ops = append(ops, op)
@@ -196,11 +196,11 @@ func (d *Daily) frames(ctx context.Context, symbol string, keys []condition.Oper
 	}
 	empty := condition.Frame{}
 	for _, op := range ops {
-		switch op.kind {
-		case opNews:
+		switch {
+		case op.Kind == condition.KindNews:
 			continue
-		case opField:
-			v, err := d.field(ctx, prio, symbol, op.field, typ)
+		case op.Kind == condition.KindField:
+			v, err := d.field(ctx, prio, symbol, op.Field, typ)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -209,15 +209,15 @@ func (d *Daily) frames(ctx context.Context, symbol string, keys []condition.Oper
 				frames[i].Frame[op.key] = v
 			}
 			continue
-		case opPrice:
+		case op.Kind == condition.KindPrice:
 			for i := range frames {
 				frames[i].Frame[op.key] = condition.Of(bars[start+i].Close)
 			}
-		case opLocal:
+		case op.Indicator.Local:
 			if err := d.localValues(op, bars, start, frames); err != nil {
 				return nil, nil, err
 			}
-		case opRemote:
+		default:
 			if err := d.remoteValues(ctx, prio, symbol, op, days, frames); err != nil {
 				return nil, nil, err
 			}
@@ -229,7 +229,7 @@ func (d *Daily) frames(ctx context.Context, symbol string, keys []condition.Oper
 
 // localValues feeds every closed bar into the indicator and records its value on the window's bars.
 func (d *Daily) localValues(op dailyOperand, bars []indicator.Bar, start int, frames []DailyFrame) error {
-	ind, err := op.newIndicator(d.catalog)
+	ind, err := op.newIndicator()
 	if err != nil {
 		return fmt.Errorf("operand key %q: %w", op.key, err)
 	}
@@ -238,7 +238,7 @@ func (d *Daily) localValues(op dailyOperand, bars []indicator.Bar, start int, fr
 		if i < start {
 			continue
 		}
-		v, ok := ind.Value(op.output)
+		v, ok := ind.Value(op.Indicator.Output)
 		frames[i-start].Frame[op.key] = valueOf(v, ok)
 	}
 	return nil
@@ -251,14 +251,14 @@ func (d *Daily) remoteValues(ctx context.Context, prio domain.Priority, symbol s
 		return nil
 	}
 	// The API answer includes the open bar; one more row is spare.
-	t, err := d.dailyTable(ctx, prio, symbol, op.name, op.params, roundUp(days+2))
+	t, err := d.dailyTable(ctx, prio, symbol, op.Indicator.Name, op.apiParams(), roundUp(days+2))
 	if err != nil {
 		return err
 	}
 	byDate := make(map[time.Time]condition.Value, len(t.dates))
 	warm := false
 	for i, date := range t.dates {
-		v, ok := t.col(op.output, i)
+		v, ok := t.col(op.Indicator.Output, i)
 		warm = warm || ok && v != 0
 		byDate[date] = valueOf(v, ok && warm)
 	}

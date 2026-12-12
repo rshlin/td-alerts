@@ -4,19 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 )
 
-// endpointName is what a field's first segment must look like to become a request path.
-var endpointName = regexp.MustCompile(`^[a-z][a-z_]*$`)
-
 // fieldPath splits a field "endpoint.path.in.response" into the endpoint and the path. ok is false when
-// the field cannot name a value: no path, an empty segment, or an endpoint that is not a plain name.
+// the field cannot name a value: no path or an empty segment (the condition parser already rejects both).
 func fieldPath(field string) (endpoint string, path []string, ok bool) {
 	endpoint, rest, found := strings.Cut(field, ".")
-	if !found || !endpointName.MatchString(endpoint) {
+	if !found || endpoint == "" {
 		return "", nil, false
 	}
 	path = strings.Split(rest, ".")

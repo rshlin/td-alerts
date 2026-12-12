@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	marketdata "td-alerts/app/marketdata/service"
 )
 
 func TestMain(m *testing.M) {
@@ -38,12 +40,19 @@ func TestMarketDataConfig(t *testing.T) {
 	if md.Client.BaseURL != "https://api.twelvedata.com" || md.Credits.CreditsPerMinute != 610 || md.Credits.BackgroundReserve != 0.1 {
 		t.Errorf("defaults: %q %d %v", md.Client.BaseURL, md.Credits.CreditsPerMinute, md.Credits.BackgroundReserve)
 	}
+	if md.Daily != marketdata.DefaultDailyConfig() {
+		t.Errorf("daily defaults: %+v", md.Daily)
+	}
 	if fmt.Sprint(md.Client.APIKey) != "***" || md.Client.APIKey.Reveal() != "test-key" {
 		t.Errorf("key prints %v", md.Client.APIKey)
 	}
-	cfg, err = loadConfig(withKey(map[string]string{"TWELVEDATA_CREDITS_PER_MINUTE": "8", "TWELVEDATA_BACKGROUND_RESERVE": "0.25", "TWELVEDATA_REST_URL": "http://127.0.0.1:9"}))
+	cfg, err = loadConfig(withKey(map[string]string{"TWELVEDATA_CREDITS_PER_MINUTE": "8", "TWELVEDATA_BACKGROUND_RESERVE": "0.25", "TWELVEDATA_REST_URL": "http://127.0.0.1:9",
+		"TWELVEDATA_DAILY_SHORT_CACHE": "30s", "TWELVEDATA_FUNDAMENTALS_TTL": "1h"}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if d := cfg.MarketData.Daily; d.ShortCache != 30*time.Second || d.FundamentalsTTL != time.Hour || d.ShortRetries != 3 {
+		t.Errorf("daily overrides: %+v", d)
 	}
 	if cfg.MarketData.Credits.CreditsPerMinute != 8 || cfg.MarketData.Credits.Reserve() != 2 || cfg.MarketData.Client.BaseURL != "http://127.0.0.1:9" {
 		t.Errorf("overrides: %+v", cfg.MarketData)
@@ -83,6 +92,8 @@ func TestLoadConfigReportsEveryError(t *testing.T) {
 		{"missing key", map[string]string{}, []string{"TWELVEDATA_API_KEY"}},
 		{"marketdata", withKey(map[string]string{"TWELVEDATA_REST_URL": "api", "TWELVEDATA_CREDITS_PER_MINUTE": "0", "TWELVEDATA_BACKGROUND_RESERVE": "2"}),
 			[]string{"TWELVEDATA_REST_URL", "CREDITS_PER_MINUTE", "BACKGROUND_RESERVE"}},
+		{"daily cache", withKey(map[string]string{"TWELVEDATA_DAILY_RECHECK": "0s", "TWELVEDATA_FUNDAMENTALS_TTL": "-1h"}),
+			[]string{"TWELVEDATA_DAILY_RECHECK", "TWELVEDATA_FUNDAMENTALS_TTL"}},
 		{"validate", withKey(map[string]string{"HTTP_MAX_BODY_BYTES": "0", "HTTP_SHUTDOWN_TIMEOUT": "0s"}), []string{"HTTP_MAX_BODY_BYTES", "HTTP_SHUTDOWN_TIMEOUT"}},
 	}
 	for _, tt := range tests {
