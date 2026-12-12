@@ -187,19 +187,28 @@ func TestFeedRefreshFollowsRulesAndForgetsUnsubscribed(t *testing.T) {
 	}
 }
 
-// TestFeedForgetsEverySymbolWhenTheConnectionDrops: a dropped connection is a
-// gap, so the previous tick of every symbol it carried is erased.
-func TestFeedForgetsEverySymbolWhenTheConnectionDrops(t *testing.T) {
+// TestFeedKeepsWantedTicksAcrossDropAndShutdown: a drop or a graceful stop is
+// not an unsubscribe, so the previous tick of a wanted symbol stays (warm-up
+// covers the gap).
+func TestFeedKeepsWantedTicksAcrossDropAndShutdown(t *testing.T) {
 	srv := newFake(t, 500, allKnown)
 	st := &fakeStream{}
 	f := NewFeed(fastConfig(srv.url()), secret.Secret("key"), st, func() map[string]int { return set("BTC/USD", "EUR/USD") }, FeedDeps{})
-	runFeed(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.Run(ctx) }()
 	waitFor(t, "both subscribed", time.Second, func() bool { return len(f.client.Subscribed()) == 2 })
 	srv.drop(true)
-	waitFor(t, "both forgotten", time.Second, func() bool {
-		_, forgot := st.got()
-		return slices.ContainsFunc(forgot, func(s []string) bool { return slices.Equal(s, []string{"BTC/USD", "EUR/USD"}) })
+	waitFor(t, "both subscribed again", 2*time.Second, func() bool {
+		return srv.connCount() == 2 && len(f.client.Subscribed()) == 2
 	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+	if _, forgot := st.got(); len(forgot) != 0 {
+		t.Errorf("forgot %v across a drop and a shutdown, want nothing", forgot)
+	}
 }
 
 // TestFeedReadyOnlyWhileConnected: the readiness check follows the connection.

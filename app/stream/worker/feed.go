@@ -99,6 +99,8 @@ func (f *Feed) onTick(ctx context.Context, t domain.Tick) {
 	case err == nil:
 		if f.met != nil {
 			f.met.TickApplied()
+			// The feed timestamp is the start of the price's minute, so this is
+			// the age since that minute started (0–60 s plus delivery delay).
 			f.met.DataAge(t.ReceivedAt.Sub(t.TS))
 		}
 	case errors.Is(err, domain.ErrOutOfOrder):
@@ -114,9 +116,10 @@ func (f *Feed) onTick(ctx context.Context, t domain.Tick) {
 	}
 }
 
-// forget erases the previous tick of symbols whose subscription ended, so no
-// crossing is computed across the gap. It runs after the reader stopped or
-// in order with the ticks, and commits even while the session is stopping.
+// forget erases the previous tick of symbols that were unsubscribed because no
+// rule wants them any more (never on a drop or a shutdown, see
+// Deps.OnUnsubscribed). It runs in order with the ticks or after the reader
+// stopped, and commits even while the session is stopping.
 func (f *Feed) forget(symbols []string) {
 	if err := f.stream.Forget(context.Background(), symbols); err != nil {
 		f.log.Error("previous ticks not forgotten", "symbols", symbols, "err", err)

@@ -75,7 +75,7 @@ func wireFeed(w *wiring, logger *slog.Logger) {
 		deps.Metrics = w.metrics
 	}
 	feed := feedworker.NewFeed(w.cfg.Feed.Config, w.cfg.MarketData.Client.APIKey, w.stream, w.engine.Wanted, deps)
-	w.ruleChanged = append(w.ruleChanged, feed.Refresh)
+	w.onRuleChange = append(w.onRuleChange, feed.Refresh)
 	if w.readiness != nil {
 		w.readiness.Register(server.Check{Name: "feed", Func: feed.Ready})
 	}

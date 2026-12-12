@@ -34,8 +34,10 @@ const stopGrace = 2 * time.Second
 type Deps struct {
 	// OnUnsubscribed gets the symbols whose subscription ended: from the reader
 	// goroutine, in order with the ticks, when the server confirms an unsubscribe,
-	// and when a connection ends (every symbol it carried), after the reader has
-	// stopped. The previous tick of each symbol is stale from then on.
+	// and when a connection ends, after the reader has stopped, with the symbols it
+	// carried that are no longer wanted (their unsubscribe was in flight). A drop or
+	// a shutdown does not report wanted symbols. The previous tick of each reported
+	// symbol is stale from then on.
 	OnUnsubscribed func(symbols []string)
 	Now            func() time.Time // [time.Now]
 	Log            *slog.Logger     // [slog.Default()]
@@ -238,7 +240,12 @@ func (c *Client) session(ctx context.Context, reconnect bool) (healthy bool, err
 		var lost []string
 		if c.conn != nil {
 			for s := range c.conn.subscribed {
-				lost = append(lost, s)
+				// A wanted symbol is subscribed again on the next connection and
+				// keeps its previous tick (warm-up covers the gap); only a symbol
+				// whose unsubscribe was still in flight is reported.
+				if _, wanted := c.wanted[s]; !wanted {
+					lost = append(lost, s)
+				}
 			}
 		}
 		c.conn = nil
