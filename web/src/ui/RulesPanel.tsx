@@ -22,6 +22,7 @@ function RuleItem({ desk, rule, onOpen }: RuleItemProps) {
       <button
         type="button"
         className="td-row td-rule"
+        data-rule={rule.rule_id}
         title={`${rule.symbols.join(', ')} ${condition}`}
         onClick={() => onOpen(rule.rule_id)}
       >

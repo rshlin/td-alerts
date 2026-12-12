@@ -6,13 +6,14 @@ import { useFocusTrap } from './use-focus-trap';
 interface DrawerProps {
   label: string;
   wide?: boolean;
+  bodyClass?: string;
   onClose: () => void;
   // Escape goes there instead of closing.
   onBack?: () => void;
   children: ReactNode;
 }
 
-export function Drawer({ label, wide, onClose, onBack, children }: DrawerProps) {
+export function Drawer({ label, wide, bodyClass = '', onClose, onBack, children }: DrawerProps) {
   const box = useRef<HTMLElement>(null);
   useFocusTrap(box, true, onBack ?? onClose);
   return (
@@ -30,7 +31,7 @@ export function Drawer({ label, wide, onClose, onBack, children }: DrawerProps) 
         <button type="button" className="td-x" aria-label="Close" onClick={onClose}>
           <Icon name="close" />
         </button>
-        <div className="td-drawer-body">{children}</div>
+        <div className={`td-drawer-body ${bodyClass}`.trim()}>{children}</div>
       </section>
     </div>
   );

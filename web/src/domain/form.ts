@@ -1,4 +1,4 @@
-import { FIELDS, PARAM_TEXT, indicatorSpec } from './catalog';
+import { FIELDS, OPERATORS, PARAM_TEXT, indicatorSpec } from './catalog';
 import { isEval } from './backtest';
 import { plainNumber } from './numbers';
 import { classOf, parts } from './rule-class';
@@ -215,6 +215,10 @@ function uncrossed(op: Operator): Operator {
   return op === 'crosses_below' ? 'lt' : op;
 }
 
+/** Two fixed sides never cross, so a crossing is not offered between them. */
+export const operatorsFor = ({ left, right }: Row) =>
+  isFixed(left) && isFixed(right) ? OPERATORS.filter(([op]) => op === uncrossed(op)) : OPERATORS;
+
 function settled(row: Row): Row {
   const right = row.left.kind === 'price' && row.right.kind === 'price' ? blankValue() : row.right;
   const op = isFixed(row.left) && isFixed(right) ? uncrossed(row.op) : row.op;
@@ -236,6 +240,16 @@ export function changeKind(
     rows: model.rows.map((r, index) => (index === row ? settled({ ...r, [side]: next }) : r)),
   };
 }
+
+export const changeRow = (model: FormModel, row: number, change: Partial<Row>): FormModel => ({
+  ...model,
+  rows: model.rows.map((r, index) => (index === row ? { ...r, ...change } : r)),
+});
+
+export const removeRow = (model: FormModel, row: number): FormModel => ({
+  ...model,
+  rows: model.rows.filter((_, index) => index !== row),
+});
 
 const daily = (s: Side): Side => (s.kind === 'indicator' ? { ...s, interval: '1day' } : s);
 

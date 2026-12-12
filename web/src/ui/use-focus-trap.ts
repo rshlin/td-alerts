@@ -43,7 +43,8 @@ export function useFocusTrap(
       escape();
     };
     traps.push(own);
-    scope.focus();
+    const first = scope.querySelector<HTMLElement>('[data-autofocus]') ?? scope;
+    first.focus({ preventScroll: true });
     // why: a redraw may take the focused button away, and the keys must still work
     document.addEventListener('keydown', onKey);
     return () => {

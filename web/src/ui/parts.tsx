@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps, KeyboardEvent, ReactNode } from 'react';
 
 import type { DeskSnapshot } from '../desk/store';
 import { firedAt, isNews } from '../domain/alerts';
@@ -33,6 +33,55 @@ export const Note = ({ tone, children }: { tone: 'warning' | 'success'; children
     {children}
   </div>
 );
+
+const STEPS: Record<string, number> = {
+  ArrowRight: 1,
+  ArrowDown: 1,
+  ArrowLeft: -1,
+  ArrowUp: -1,
+};
+
+interface SegmentedProps<T extends string> {
+  label: string;
+  options: [value: T, text: string][];
+  value: T;
+  onChange: (value: T) => void;
+}
+
+export function Segmented<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: SegmentedProps<T>) {
+  function move(e: KeyboardEvent<HTMLDivElement>) {
+    const step = STEPS[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const at = options.findIndex(([option]) => option === value);
+    const to = (at + step + options.length) % options.length;
+    const next = options[to];
+    if (!next) return;
+    onChange(next[0]);
+    e.currentTarget.querySelectorAll('button')[to]?.focus();
+  }
+  return (
+    <div className="seg td-seg" role="radiogroup" aria-label={label} onKeyDown={move}>
+      {options.map(([option, text]) => (
+        <button
+          key={option}
+          type="button"
+          role="radio"
+          aria-checked={option === value}
+          tabIndex={option === value ? 0 : -1}
+          onClick={() => onChange(option)}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 interface BadgeProps {
   tone?: 'accent' | 'success' | 'warning';

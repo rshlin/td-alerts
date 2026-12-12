@@ -8,12 +8,14 @@ import { Drawer } from './Drawer';
 import { Icon } from './icons';
 import { LiveBadge } from './LiveBadge';
 import { LinkButton, ruleIn } from './parts';
+import { RuleForm } from './RuleForm';
 import { searchFor } from './search';
 import { useFlash } from './use-flash';
+import { useRuleForm, type RuleFormControl } from './use-rule-form';
 import { useSeen } from './use-seen';
 
 export type DrawerView =
-  { kind: 'alert'; id: string; back?: string } | { kind: 'rule'; id: string } | { kind: 'form' };
+  { kind: 'alert'; id: string; back?: string } | { kind: 'rule'; id: string };
 
 const FIRST_ROWS = 12;
 const MORE_ROWS = 24;
@@ -27,12 +29,6 @@ interface OpenDrawerProps {
 
 function OpenDrawer({ desk, view, onView, onOpenRule }: OpenDrawerProps) {
   const close = () => onView(null);
-  if (view.kind === 'form')
-    return (
-      <Drawer label="New rule" wide onClose={close}>
-        <h2 className="page-title">New rule</h2>
-      </Drawer>
-    );
   if (view.kind === 'rule') {
     const rule = ruleIn(desk, view.id);
     const title = rule ? titleOf(rule) : 'This rule was deleted';
@@ -85,6 +81,37 @@ const Head = ({ desk, text, scrolled, onSearch, onTop }: HeadProps) => (
   </header>
 );
 
+function FormDrawer({ form, close, startOver }: RuleFormControl) {
+  return (
+    form && (
+      <Drawer key={form.key} label="New rule" wide bodyClass="td-form-grid" onClose={close}>
+        <RuleForm session={form.session} onStartOver={form.kept ? startOver : undefined} />
+      </Drawer>
+    )
+  );
+}
+
+interface SectionsProps {
+  user: string;
+  onLeave: () => void;
+  onHome: () => void;
+}
+
+const Sections = ({ user, onLeave, onHome }: SectionsProps) => (
+  <nav className="app-nav" aria-label="Sections">
+    <div className="td-user">
+      <p className="app-user" title={user}>
+        {user}
+      </p>
+      <LinkButton onClick={onLeave}>Switch user</LinkButton>
+    </div>
+    <button type="button" aria-current="page" onClick={onHome}>
+      <Icon name="home" />
+      Home
+    </button>
+  </nav>
+);
+
 const toTop = (frame: RefObject<HTMLElement | null>) => frame.current?.scrollTo({ top: 0 });
 
 export function Desk({ desk, store }: { desk: DeskSnapshot; store: DeskStore }) {
@@ -94,7 +121,10 @@ export function Desk({ desk, store }: { desk: DeskSnapshot; store: DeskStore }) 
   const [flashes, say] = useFlash();
   const frame = useRef<HTMLDivElement>(null);
   const search = (next: string) => setList({ text: next, limit: FIRST_ROWS });
-  useSeen(frame, !view && desk.fresh.size > 0, (ids) => store.markSeen(ids, true));
+  const ruleForm = useRuleForm(store, say, () => search(''));
+  useSeen(frame, !view && !ruleForm.form && desk.fresh.size > 0, (ids) =>
+    store.markSeen(ids, true),
+  );
 
   function openAlert(id: string) {
     if (desk.fresh.has(id)) store.markSeen([id]);
@@ -114,18 +144,7 @@ export function Desk({ desk, store }: { desk: DeskSnapshot; store: DeskStore }) 
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
       >
         <div className="app td-app">
-          <nav className="app-nav" aria-label="Sections">
-            <div className="td-user">
-              <p className="app-user" title={desk.user}>
-                {desk.user}
-              </p>
-              <LinkButton onClick={store.leave}>Switch user</LinkButton>
-            </div>
-            <button type="button" aria-current="page" onClick={() => toTop(frame)}>
-              <Icon name="home" />
-              Home
-            </button>
-          </nav>
+          <Sections user={desk.user} onLeave={store.leave} onHome={() => toTop(frame)} />
           <div className="app-main">
             <Head
               desk={desk}
@@ -142,7 +161,7 @@ export function Desk({ desk, store }: { desk: DeskSnapshot; store: DeskStore }) 
                 limit={limit}
                 onMore={() => setList({ text, limit: limit + MORE_ROWS })}
                 onClearSearch={() => search('')}
-                onNewRule={() => setView({ kind: 'form' })}
+                onNewRule={ruleForm.open}
                 onOpenRule={openRule}
                 onOpenAlert={openAlert}
               />
@@ -159,6 +178,7 @@ export function Desk({ desk, store }: { desk: DeskSnapshot; store: DeskStore }) 
           onOpenRule={openRule}
         />
       )}
+      <FormDrawer {...ruleForm} />
       <div className="td-flash" aria-live="polite">
         {flashes.map(({ id, message }) => (
           <div key={id}>{message}</div>
