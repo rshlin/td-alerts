@@ -3,6 +3,7 @@
 Go alert engine for the Twelve Data hackathon task described in `task-repo/README.md`.
 
 - `make check` is the one gate (generate + clean diff, gofmt, golangci-lint, `go test -race`). Run it before every commit.
+- `web/` is the frontend (React, Vite), separate from the engine: `make web-check` is its gate, for commits that touch `web/` or `api/openapi.yaml`. Design and mockups: `design/`.
 - Secrets only through `ws-secret run twelvedata/api-key -- <command>` (env `TWELVEDATA_API_KEY`). No key values in files.
 - The real Twelve Data API is used only by the final e2e; everything else runs against the stub (reads `testdata/twelvedata/`).
 - Architecture: `docs/architecture.md` (layer map, depguard rules, "how to add an operator / indicator / operand / endpoint / config setting / migration").

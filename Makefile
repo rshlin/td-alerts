@@ -1,7 +1,7 @@
 GOLANGCI_VERSION := v2.16.0
 GOLANGCI := $(CURDIR)/bin/golangci-lint
 
-.PHONY: tools fmt lint test check
+.PHONY: tools fmt lint test check web-check
 
 # The linter must be built with the module's Go version or newer, otherwise it refuses to run.
 tools:
@@ -27,3 +27,7 @@ check:
 	test -z "$$(gofmt -l $$(git ls-files '*.go'))"
 	$(GOLANGCI) run
 	go test -race ./...
+
+# The frontend's own gate (web/): the engine's gate needs no Node.
+web-check:
+	cd web && npm ci --no-fund --no-audit && npm run check

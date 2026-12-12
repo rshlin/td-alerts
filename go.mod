@@ -2,6 +2,9 @@ module td-alerts
 
 go 1.26.0
 
+// npm packages may carry Go files; they are not part of this module.
+ignore ./web/node_modules
+
 tool github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen
 
 require (
