@@ -68,6 +68,9 @@ func wireStream(w *wiring) error {
 		logger.Error("stopping", "err", err)
 		os.Exit(1)
 	})
+	if w.metrics != nil {
+		w.stream.WithMetrics(w.metrics)
+	}
 	w.workers = append(w.workers, worker{name: "stream flush", run: w.stream.Run})
 	w.controllers.StreamController = stream.New(w.stream, nil)
 	wireFeed(w, logger)

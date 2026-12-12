@@ -105,12 +105,13 @@ func (l *Limiter) Acquire(ctx context.Context, tag string, prio domain.Priority,
 
 // Done reports the answer to a request. It frees the in-flight slot, applies the credit headers
 // when the request belongs to the current minute, and stops everyone after a 429 until the next minute.
-func (l *Limiter) Done(t Ticket, fb Feedback) {
+// It reports whether the ticket belongs to the current minute: an answer of an earlier one is ignored.
+func (l *Limiter) Done(t Ticket, fb Feedback) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.rollLocked()
 	if !t.window.Equal(l.window) {
-		return // an answer from an earlier minute says nothing about this one
+		return false // an answer from an earlier minute says nothing about this one
 	}
 	l.inFlight--
 	if fb.RateLimited {
@@ -129,6 +130,7 @@ func (l *Limiter) Done(t Ticket, fb Feedback) {
 		}
 	}
 	l.dispatchLocked()
+	return true
 }
 
 // Remaining is the credits that can still be granted in the current minute.
