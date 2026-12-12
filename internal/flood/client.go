@@ -17,15 +17,16 @@ type ResyncError struct{}
 
 func (*ResyncError) Error() string { return "the server lost the position: resync" }
 
-// Collect reads the alert stream at url and calls onFrame for every firing. The
-// byte slices are valid only during the call. It returns the id to pass as
+// Collect reads the alert stream at url and calls onFrame for every firing; recv is
+// when the server received the tick, in ns. The byte slices are valid only during the
+// call. It returns the id to pass as
 // lastEventID in order to continue right after the last firing reported;
 // lastEventID "" opens the stream without one. The error is nil when the server
 // ended the stream and a *ResyncError when firings were lost. Anything else in
 // the stream that is not a complete firing is an error too, never skipped.
 func Collect(
-	ctx context.Context, url, lastEventID string,
-	onFrame func(id uint64, ruleID, symbol []byte, fireNo, n uint64, up bool),
+	ctx context.Context, client *http.Client, url, lastEventID string,
+	onFrame func(id uint64, ruleID, symbol []byte, fireNo, n uint64, up bool, recv int64),
 ) (last string, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
@@ -36,7 +37,7 @@ func Collect(
 	if lastEventID != "" {
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return lastEventID, err
 	}
@@ -51,6 +52,9 @@ func Collect(
 	for {
 		line, err := in.ReadSlice('\n')
 		if err == io.EOF {
+			if len(line)+len(id)+len(event)+len(data) > 0 {
+				return string(lastBytes), io.ErrUnexpectedEOF
+			}
 			return string(lastBytes), nil
 		}
 		if err != nil {
@@ -88,7 +92,7 @@ func Collect(
 			if err != nil {
 				return string(lastBytes), fmt.Errorf("frame %d: %w in %s", seq, err, data)
 			}
-			onFrame(seq, f.ruleID, f.symbol, f.fireNo, f.n, f.up)
+			onFrame(seq, f.ruleID, f.symbol, f.fireNo, f.n, f.up, int64(f.recv))
 			lastBytes = append(lastBytes[:0], id...)
 		case len(id) > 0:
 			return string(lastBytes), fmt.Errorf("frame %s has no data", id)
@@ -100,6 +104,7 @@ func Collect(
 type firing struct {
 	ruleID, symbol []byte
 	fireNo, n      uint64
+	recv           uint64
 	up             bool
 }
 
@@ -108,7 +113,7 @@ var errSyntax = errors.New("malformed JSON")
 // parseFiring reads the members of the top-level object only: a series may have
 // an "n" of its own.
 func parseFiring(data []byte) (firing, error) {
-	const all = 1<<5 - 1
+	const all = 1<<6 - 1
 	var f firing
 	found := 0
 	if len(data) == 0 || data[0] != '{' {
@@ -146,6 +151,9 @@ func parseFiring(data []byte) (firing, error) {
 				err = fmt.Errorf("dir %s", value)
 			}
 			found |= 16
+		case "recv_ns":
+			f.recv, err = parseUint(value)
+			found |= 32
 		}
 		if err != nil {
 			return f, err

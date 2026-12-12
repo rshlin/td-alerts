@@ -16,6 +16,7 @@ type frame struct {
 	ruleID, symbol string
 	fireNo, n      uint64
 	up             bool
+	recv           int64
 }
 
 // TestCollectResumesAfterADrop cuts the stream at random bytes: whatever was not
@@ -25,12 +26,12 @@ func TestCollectResumesAfterADrop(t *testing.T) {
 	want := make([]frame, frames)
 	wire := make([]string, frames)
 	for i := range want {
-		f := frame{uint64(i + 1), fmt.Sprintf(`r"%d\`, i), "EUR/USD", uint64(i + 2), uint64(i + 3), i%3 == 0}
+		f := frame{uint64(i + 1), fmt.Sprintf(`r"%d\`, i), "EUR/USD", uint64(i + 2), uint64(i + 3), i%3 == 0, int64(i + 4)}
 		want[i] = f
 		dir := map[bool]string{true: "up", false: "down"}[f.up]
 		wire[i] = fmt.Sprintf("id: %d\ndata: "+
-			`{"rule_id":%q,"owner":"\"n\":9}","symbol":%q,"series":{"kind":"sma","n":77,"x":["}"]},"value":null,"n":%d,"dir":%q,"fire_no":%d,"emit_ns":1}`+
-			"\n\n", f.id, f.ruleID, f.symbol, f.n, dir, f.fireNo)
+			`{"rule_id":%q,"owner":"\"n\":9}","symbol":%q,"series":{"kind":"sma","n":77,"x":["}"]},"value":null,"recv_ns":%d,"n":%d,"dir":%q,"fire_no":%d,"emit_ns":1}`+
+			"\n\n", f.id, f.ruleID, f.symbol, f.recv, f.n, dir, f.fireNo)
 		if i%10 == 0 {
 			wire[i] = ": heartbeat\n\n" + wire[i]
 		}
@@ -60,8 +61,8 @@ func TestCollectResumesAfterADrop(t *testing.T) {
 	last := ""
 	for {
 		var err error
-		last, err = Collect(t.Context(), server.URL, last, func(id uint64, ruleID, symbol []byte, fireNo, n uint64, up bool) {
-			got = append(got, frame{id, string(ruleID), string(symbol), fireNo, n, up})
+		last, err = Collect(t.Context(), server.Client(), server.URL, last, func(id uint64, ruleID, symbol []byte, fireNo, n uint64, up bool, recv int64) {
+			got = append(got, frame{id, string(ruleID), string(symbol), fireNo, n, up, recv})
 		})
 		if err == nil {
 			break
@@ -84,7 +85,7 @@ func TestCollectResumesAfterADrop(t *testing.T) {
 }
 
 func TestCollectStopsWhenItCannotVouchForTheStream(t *testing.T) {
-	const good = "id: 41\ndata: {\"rule_id\":\"r\",\"symbol\":\"A\",\"n\":1,\"dir\":\"up\",\"fire_no\":1}\n\n"
+	const good = "id: 41\ndata: {\"rule_id\":\"r\",\"symbol\":\"A\",\"recv_ns\":1,\"n\":1,\"dir\":\"up\",\"fire_no\":1}\n\n"
 	tests := []struct {
 		name, stream, last string
 		resync             bool
@@ -92,10 +93,11 @@ func TestCollectStopsWhenItCannotVouchForTheStream(t *testing.T) {
 		{"resync", good + "id: 90\nevent: resync\ndata: {}\n\n", "90", true},
 		{"resync without id or data", good + "event: resync\n\n", "41", true},
 		{"unknown event", good + "id: 42\nevent: other\ndata: {}\n\n", "41", false},
+		{"end inside a frame", good + strings.TrimSuffix(good, "\n"), "41", false},
 		{"id without a firing", good + "id: 42\n\n", "41", false},
-		{"field missing", good + "id: 42\ndata: {\"rule_id\":\"r\",\"symbol\":\"A\",\"n\":1,\"dir\":\"up\"}\n\n", "41", false},
+		{"field missing", good + "id: 42\ndata: {\"rule_id\":\"r\",\"symbol\":\"A\",\"recv_ns\":1,\"n\":1,\"dir\":\"up\"}\n\n", "41", false},
 		{"broken payload", good + "id: 42\ndata: {\"rule_id\":\"r\n\n", "41", false},
-		{"no id", good + "data: {\"rule_id\":\"r\",\"symbol\":\"A\",\"n\":1,\"dir\":\"up\",\"fire_no\":1}\n\n", "41", false},
+		{"no id", good + "data: {\"rule_id\":\"r\",\"symbol\":\"A\",\"recv_ns\":1,\"n\":1,\"dir\":\"up\",\"fire_no\":1}\n\n", "41", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -103,7 +105,7 @@ func TestCollectStopsWhenItCannotVouchForTheStream(t *testing.T) {
 				_, _ = w.Write([]byte(tt.stream))
 			}))
 			defer server.Close()
-			last, err := Collect(t.Context(), server.URL, "7", func(uint64, []byte, []byte, uint64, uint64, bool) {})
+			last, err := Collect(t.Context(), server.Client(), server.URL, "7", func(uint64, []byte, []byte, uint64, uint64, bool, int64) {})
 			if err == nil || last != tt.last {
 				t.Errorf("last id %q, error %v", last, err)
 			}
