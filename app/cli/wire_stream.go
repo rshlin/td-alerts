@@ -7,9 +7,11 @@ import (
 
 	"td-alerts/app/condition"
 	"td-alerts/app/indicator"
+	"td-alerts/app/server"
 	stream "td-alerts/app/stream/controller"
 	"td-alerts/app/stream/repository"
 	"td-alerts/app/stream/service"
+	feedworker "td-alerts/app/stream/worker"
 )
 
 // streamConfig holds the stream module settings, read from STREAM_* variables (MAX_IDLE_SYMBOLS,
@@ -18,9 +20,16 @@ type streamConfig struct {
 	service.Config
 }
 
+// feedConfig holds the live feed settings, read from TWELVEDATA_WS_* variables (URL, HEARTBEAT,
+// SILENCE, BACKOFF_MIN, BACKOFF_MAX, RECONCILE, LIMIT_RETRY, MAX_SYMBOLS); the API key is
+// TWELVEDATA_API_KEY, shared with the REST client.
+type feedConfig struct {
+	feedworker.Config
+}
+
 // wireStream runs first: it builds the shared condition parser and the stream engine, restores the
 // engine from the database before the HTTP server or any worker starts, serves POST /eval/ticks
-// through the durable stream, and runs the flush of live ticks as a worker.
+// through the durable stream, and runs the flush of live ticks and the live feed as workers.
 func wireStream(w *wiring) error {
 	catalog, err := indicator.LoadCatalog()
 	if err != nil {
@@ -54,5 +63,21 @@ func wireStream(w *wiring) error {
 	})
 	w.workers = append(w.workers, worker{name: "stream flush", run: w.stream.Run})
 	w.controllers.StreamController = stream.New(w.stream, nil)
+	wireFeed(w, logger)
 	return nil
+}
+
+// wireFeed runs the WebSocket feed into the durable stream: the engine's wanted symbols drive the
+// subscriptions, read again after every rule change, and readiness needs the connection.
+func wireFeed(w *wiring, logger *slog.Logger) {
+	deps := feedworker.FeedDeps{Log: logger}
+	if w.metrics != nil {
+		deps.Metrics = w.metrics
+	}
+	feed := feedworker.NewFeed(w.cfg.Feed.Config, w.cfg.MarketData.Client.APIKey, w.stream, w.engine.Wanted, deps)
+	w.ruleChanged = append(w.ruleChanged, feed.Refresh)
+	if w.readiness != nil {
+		w.readiness.Register(server.Check{Name: "feed", Func: feed.Ready})
+	}
+	w.workers = append(w.workers, worker{name: "stream feed", run: feed.Run})
 }

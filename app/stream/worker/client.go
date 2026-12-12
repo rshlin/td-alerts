@@ -127,6 +127,13 @@ func (c *Client) pendingLocked() int {
 	return n
 }
 
+// Connected reports whether a connection to the server is open now.
+func (c *Client) Connected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn != nil
+}
+
 // Unknown lists the wanted symbols the server rejected as unknown on this connection.
 func (c *Client) Unknown() []string {
 	c.mu.Lock()
