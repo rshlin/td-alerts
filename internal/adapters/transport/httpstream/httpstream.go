@@ -90,6 +90,15 @@ type stream struct {
 	readBuffer int
 }
 
+// Read hides errors that may quote the server, for example a malformed trailer.
+func (s *stream) Read(p []byte) (int, error) {
+	n, err := s.ReadCloser.Read(p)
+	if err != nil {
+		err = transport.RequestError(err)
+	}
+	return n, err
+}
+
 // Write always fails: the request has no body to write to.
 func (s *stream) Write([]byte) (int, error) { return 0, errors.ErrUnsupported }
 

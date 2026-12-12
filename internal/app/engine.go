@@ -61,6 +61,7 @@ type Engine struct {
 	blockedNS    atomic.Int64
 	_            [cacheLine]byte
 	latency      sharedHDR
+	feed         feedCounters
 }
 
 // ruleKey is what the engine knows of a live rule.
@@ -79,6 +80,7 @@ func NewEngine(s Settings, d Deps) *Engine {
 		rules:      map[string]ruleKey{},
 		dispatched: make(chan struct{}),
 	}
+	e.feed.init(&s)
 	close(e.dispatched)
 	e.stopped, e.stop = context.WithCancel(context.Background())
 	for i := range s.Shards {

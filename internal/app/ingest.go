@@ -23,6 +23,7 @@ type connection struct {
 	router
 	decoder ports.Decoder
 	decoded *domain.Batch
+	gave    bool // at least one tick
 }
 
 func (e *Engine) newConnection() *connection {
@@ -34,11 +35,21 @@ func (e *Engine) newConnection() *connection {
 // handing over what it has read; if rw is an io.Closer, it is closed then, because
 // nothing else ends a blocked Read.
 func (e *Engine) Ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) error {
+	_, err := e.ingest(ctx, rw, f)
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
+}
+
+// ingest also reports whether the connection gave any ticks. Its error is never nil: it
+// wraps io.EOF at the end of the connection.
+func (e *Engine) ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) (gaveTicks bool, err error) {
 	if err := e.waitReady(ctx); err != nil {
-		return err
+		return false, err
 	}
 	if err := e.enter(); err != nil {
-		return err
+		return false, err
 	}
 	defer e.callers.Done()
 
@@ -48,11 +59,12 @@ func (e *Engine) Ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) 
 	if c, ok := rw.(io.Closer); ok {
 		defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 	}
-	err := e.newConnection().read(ctx, rw, f.NewFramer(rw))
-	if err != nil && ctx.Err() != nil {
-		return context.Cause(ctx)
+	c := e.newConnection()
+	err = c.read(ctx, rw, f.NewFramer(rw))
+	if ctx.Err() != nil && !errors.Is(err, io.EOF) {
+		err = context.Cause(ctx)
 	}
-	return err
+	return c.gave, err
 }
 
 func (c *connection) read(ctx context.Context, rw io.Reader, framer ports.Framer) error {
@@ -61,16 +73,15 @@ func (c *connection) read(ctx context.Context, rw io.Reader, framer ports.Framer
 	for ctx.Err() == nil {
 		if n == len(buf) {
 			if n >= maxMessage {
-				c.engine.logBadInput("connection ended", "err", errTooLong)
 				return errTooLong
 			}
-			buf = append(buf, make([]byte, n)...)
+			buf = append(buf, make([]byte, min(n, maxMessage-n))...)
 		}
 		got, readErr := rw.Read(buf[n:])
 		if got > 0 {
 			used, err := c.consume(framer, buf[:n+got], time.Now().UnixNano())
 			if err != nil {
-				return c.ended(err)
+				return fmt.Errorf("framing: %w", err)
 			}
 			n = copy(buf, buf[used:n+got])
 		}
@@ -84,29 +95,20 @@ func (c *connection) read(ctx context.Context, rw io.Reader, framer ports.Framer
 	return ctx.Err()
 }
 
-// finish completes a last line that has no line end.
+// finish completes a last line that has no line end. It returns io.EOF if nothing is left.
 func (c *connection) finish(framer ports.Framer, rest []byte) error {
 	if len(rest) == 0 {
-		return nil
+		return io.EOF
 	}
 	rest = append(rest, '\n')
 	used, err := c.consume(framer, rest, time.Now().UnixNano())
 	if err != nil {
-		return c.ended(err)
+		return fmt.Errorf("framing: %w", err)
 	}
 	if used < len(rest) {
 		return io.ErrUnexpectedEOF
 	}
-	return nil
-}
-
-// ended turns the error of a framer into that of Ingest.
-func (c *connection) ended(err error) error {
-	if errors.Is(err, io.EOF) { // the peer said goodbye
-		return nil
-	}
-	c.engine.logBadInput("connection ended", "err", err)
-	return fmt.Errorf("framing: %w", err)
+	return io.EOF
 }
 
 // consume sends the ticks of all complete messages in buf to the shards and returns
@@ -144,6 +146,7 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 }
 
 func (c *connection) scatterDecoded(recv int64) {
+	c.gave = c.gave || len(c.decoded.Ticks) > 0
 	c.scatter(c.decoded, recv)
 	c.decoded.Reset()
 }

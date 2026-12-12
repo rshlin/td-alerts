@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"td-alerts/internal/adapters/decoder"
@@ -30,6 +31,7 @@ const drainTimeout = 5 * time.Second
 type Service struct {
 	Engine *app.Engine
 
+	feed     bool
 	store    *rulestore.Store
 	listener net.Listener
 	server   *http.Server
@@ -62,6 +64,7 @@ func New(s app.Settings) (*Service, error) {
 	}))
 	return &Service{
 		Engine:   engine,
+		feed:     s.Feed != "none",
 		store:    store,
 		listener: listener,
 		server:   httpapi.NewServer(s.HTTPAddr, mux),
@@ -72,8 +75,9 @@ func New(s app.Settings) (*Service, error) {
 // Addr returns the address that is being listened on.
 func (s *Service) Addr() string { return s.listener.Addr().String() }
 
-// Run serves until ctx is done. Before it returns, connected clients get every firing
-// of the ticks that were received, unless one of them takes longer than drainTimeout.
+// Run serves, and reads the feed of the settings, until ctx is done. Before it returns,
+// connected clients get every firing of the ticks that were received, unless one of them
+// takes longer than drainTimeout.
 func (s *Service) Run(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -83,7 +87,13 @@ func (s *Service) Run(ctx context.Context) error {
 		stop()
 	}()
 
+	var feed sync.WaitGroup
+	if s.feed {
+		feed.Go(func() { s.Engine.RunFeed(ctx) })
+	}
+
 	err := s.Engine.Run(ctx)
+	feed.Wait()
 	s.complete()
 	closing, cancel := context.WithTimeout(context.Background(), drainTimeout)
 	defer cancel()
