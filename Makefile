@@ -17,9 +17,12 @@ test:
 	go test -race ./...
 
 # The one gate: generated code is committed, formatting is clean, lint and tests pass.
+# The diff check covers only the spec and the generated code, so unrelated work in progress
+# does not fail it.
 check:
 	go generate ./...
-	git diff --exit-code
+	git diff --exit-code -- api app/api
+	test -z "$$(git status --porcelain -- api app/api)"
 	test -z "$$(gofmt -l .)"
 	$(GOLANGCI) run
 	go test -race ./...

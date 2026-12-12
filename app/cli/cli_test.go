@@ -1,0 +1,125 @@
+package cli
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestMain(m *testing.M) {
+	gin.SetMode(gin.TestMode)
+	os.Exit(m.Run())
+}
+
+func TestLoadConfigDefaults(t *testing.T) {
+	cfg, err := loadConfig(map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTP.Addr != "127.0.0.1:10000" {
+		t.Errorf("HTTP.Addr = %q, want 127.0.0.1:10000", cfg.HTTP.Addr)
+	}
+	if cfg.LogLevel != slog.LevelInfo {
+		t.Errorf("LogLevel = %v, want INFO", cfg.LogLevel)
+	}
+}
+
+func TestLoadConfigReadsEnvironment(t *testing.T) {
+	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": "0.0.0.0:8080", "LOG_LEVEL": "debug"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTP.Addr != "0.0.0.0:8080" || cfg.LogLevel != slog.LevelDebug {
+		t.Errorf("got addr %q level %v", cfg.HTTP.Addr, cfg.LogLevel)
+	}
+}
+
+func TestLoadConfigReportsEveryError(t *testing.T) {
+	tests := []struct {
+		name    string
+		environ map[string]string
+		want    []string
+	}{
+		{"parse", map[string]string{"LOG_LEVEL": "loud", "HTTP_SHUTDOWN_TIMEOUT": "soon"}, []string{`"loud"`, `"soon"`}},
+		{"validate", map[string]string{"HTTP_MAX_BODY_BYTES": "0", "HTTP_SHUTDOWN_TIMEOUT": "0s"}, []string{"HTTP_MAX_BODY_BYTES", "HTTP_SHUTDOWN_TIMEOUT"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := loadConfig(tt.environ)
+			if err == nil {
+				t.Fatal("loadConfig() = nil error")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %s", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestServeStopsWhenContextIsDone(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err := http.Get("http://" + addr + "/healthz")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server did not come up: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("serve() = %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve() did not return after cancel")
+	}
+}
+
+func TestServeFailsWhenAddressIsTaken(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": ln.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serve(context.Background(), cfg, slog.New(slog.DiscardHandler)); err == nil {
+		t.Fatal("serve() on a taken address = nil error")
+	}
+}
