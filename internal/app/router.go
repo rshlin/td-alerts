@@ -2,7 +2,6 @@ package app
 
 import (
 	"maps"
-	"time"
 
 	"td-alerts/internal/domain"
 )
@@ -34,6 +33,7 @@ type router struct {
 	engine *Engine
 	pool   *domain.BatchPool
 	filled []*domain.Batch // by shard, nil = no ticks waiting
+	ticks  int             // scattered since begin
 	// forward is the table of subscriptions, nil = empty. It may change only while no
 	// ticks are waiting: a forwarded tick that waited for longer than its subscription
 	// lived could reach the shard in the place of those that came after it.
@@ -53,12 +53,16 @@ func newRouter(e *Engine) router {
 }
 
 // begin must be called before the first scatter and after every flush.
-func (r *router) begin() { r.forward = r.engine.subscriptions.table.Load() }
+func (r *router) begin() {
+	r.forward = r.engine.subscriptions.table.Load()
+	r.ticks = 0
+}
 
 // scatter copies the ticks of src, received at recv, into the batches of their shards
 // and sends the full ones.
 func (r *router) scatter(src *domain.Batch, recv int64) {
 	forward := r.forward
+	r.ticks += len(src.Ticks)
 	for i := range src.Ticks {
 		t := &src.Ticks[i]
 		t.Recv = recv
@@ -84,29 +88,25 @@ func (r *router) fill(shard int, src *domain.Batch, i int) {
 	}
 	b.CopyTick(src, i)
 	if len(b.Ticks) >= r.engine.settings.BatchTicks {
-		r.send(shard)
+		r.send(shard, false)
 	}
 }
 
 // flush sends the batches that are not full.
 func (r *router) flush() {
+	inline := r.ticks <= r.engine.settings.InlineLimit
 	for shard, b := range r.filled {
 		if b != nil {
-			r.send(shard)
+			r.send(shard, inline)
 		}
 	}
 }
 
-func (r *router) send(shard int) {
+func (r *router) send(shard int, inline bool) {
 	m := message{batch: r.filled[shard], pool: r.pool}
 	r.filled[shard] = nil
-	in := r.engine.shards[shard].in
-	select {
-	case in <- m:
-	default:
-		start := time.Now()
-		in <- m
-		r.engine.blockedNS.Add(int64(time.Since(start)))
+	if blocked := r.engine.shards[shard].queue.put(m, inline); blocked > 0 {
+		r.engine.blockedNS.Add(int64(blocked))
 	}
 }
 

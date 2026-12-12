@@ -48,6 +48,7 @@ type bench struct {
 	peakLogBytes int64
 	logLimit     int64
 	collections  uint32        // of garbage during the flood
+	cpu          time.Duration // that the process used during the flood
 	pauseLimit   time.Duration // with a stuck client
 }
 
@@ -298,7 +299,9 @@ func (b *bench) flood(ctx context.Context, spawn func(*sync.WaitGroup, func() er
 	}
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
+	cpu := cpuTime()
 	defer func() {
+		b.cpu = cpuTime() - cpu
 		var after runtime.MemStats
 		runtime.ReadMemStats(&after)
 		b.collections = after.NumGC - before.NumGC

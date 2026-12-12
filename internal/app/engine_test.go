@@ -30,7 +30,7 @@ import (
 )
 
 func testSettings() Settings {
-	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024}
+	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, InlineLimit: 64, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024}
 }
 
 // storedRules is a RuleStore that can only be listed.

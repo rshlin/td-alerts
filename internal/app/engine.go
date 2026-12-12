@@ -1,9 +1,10 @@
 // Package app connects the parts of the engine.
 //
 // The goroutine of every Ingest call reads, decodes and routes ticks to the shards.
-// Each shard goroutine evaluates rules and hands firings to the one sequencer
-// goroutine, which appends them to the journal. All hand-overs block when the
-// receiver is behind, so nothing is dropped and the feed slows down instead.
+// Each shard evaluates rules and hands firings to the one sequencer, which appends them
+// to the journal. All hand-overs block when the receiver is behind, so nothing is dropped
+// and the feed slows down instead. The shards and the sequencer have goroutines, but a
+// small piece of work is done by the goroutine that hands it over: see workQueue.
 package app
 
 import (
@@ -42,7 +43,7 @@ type Engine struct {
 	store      ports.RuleStore
 	newDecoder func() ports.Decoder
 	shards     []*shard
-	firings    chan *domain.FiringBatch
+	sequencer  *workQueue[*domain.FiringBatch]
 
 	ready   chan struct{} // closed when the stored rules are in effect
 	stopped context.Context
@@ -77,24 +78,24 @@ type ruleKey struct {
 
 func NewEngine(s Settings, d Deps) *Engine {
 	e := &Engine{
-		settings:   s,
-		journal:    d.Journal,
-		store:      d.Store,
-		newDecoder: d.NewDecoder,
-		// It has room for all batches, so sending never blocks: a shard waits for
-		// the sequencer only when it takes an empty batch from free.
-		firings:       make(chan *domain.FiringBatch, s.Shards*firingBatches),
+		settings:      s,
+		journal:       d.Journal,
+		store:         d.Store,
+		newDecoder:    d.NewDecoder,
 		ready:         make(chan struct{}),
 		pending:       make(chan struct{}, s.MaxPending),
 		rules:         map[string]ruleKey{},
 		dispatched:    make(chan struct{}),
 		subscriptions: subscriptions{rules: map[subscription]int{}},
 	}
+	// It has room for all batches, so put never blocks: a shard waits for the sequencer only
+	// when it takes an empty batch from free.
+	e.sequencer = newWorkQueue(s.Shards*firingBatches, e.appendFirings)
 	e.feed.init(&s)
 	close(e.dispatched)
 	e.stopped, e.stop = context.WithCancel(context.Background())
 	for i := range s.Shards {
-		e.shards = append(e.shards, newShard(i, s, d.Renderer, e.firings))
+		e.shards = append(e.shards, newShard(i, s, d.Renderer, e.sequencer))
 	}
 	return e
 }
@@ -104,9 +105,9 @@ func NewEngine(s Settings, d Deps) *Engine {
 // once.
 func (e *Engine) Run(ctx context.Context) error {
 	var shards, sequencer sync.WaitGroup
-	sequencer.Go(e.sequence)
+	sequencer.Go(e.sequencer.run)
 	for _, s := range e.shards {
-		shards.Go(s.run)
+		shards.Go(s.queue.run)
 	}
 	err := e.load(ctx)
 	if err == nil {
@@ -120,10 +121,10 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.stop()
 	e.callers.Wait()
 	for _, s := range e.shards {
-		close(s.in)
+		s.queue.close()
 	}
 	shards.Wait()
-	close(e.firings)
+	e.sequencer.close()
 	sequencer.Wait()
 	return err
 }
@@ -418,7 +419,7 @@ func (e *Engine) dispatchLocked(cmds []*domain.Command) (replies, error) {
 		<-previous
 		for i, cmd := range cmds {
 			if cmd != nil {
-				e.shards[i].in <- message{cmd: cmd}
+				e.shards[i].queue.put(message{cmd: cmd}, false)
 			}
 		}
 	}()
@@ -438,21 +439,22 @@ func (r replies) wait() ([]domain.RuleAck, error) {
 	return merge(acks), nil
 }
 
-// sequence gives the firings of all shards one order.
-func (e *Engine) sequence() {
-	for b := range e.firings {
-		e.journal.Append(b, time.Now().UnixNano())
-		b.Metas, b.Payload = b.Metas[:0], b.Payload[:0]
-		e.shards[b.Shard].free <- b
-	}
+// appendFirings is the work of the sequencer, which gives the firings of all shards one
+// order.
+func (e *Engine) appendFirings(b *domain.FiringBatch) {
+	e.journal.Append(b, time.Now().UnixNano())
+	b.Metas, b.Payload = b.Metas[:0], b.Payload[:0]
+	e.shards[b.Shard].free <- b
 }
 
-// shard is a domain.Shard with its goroutine, which owns everything but the atomics.
+// shard is a domain.Shard with its queue. Everything but the atomics belongs to whoever
+// processes the queue.
 type shard struct {
-	in      chan message
-	core    *domain.Shard
-	firings chan<- *domain.FiringBatch
-	free    chan *domain.FiringBatch // has room for all batches of the shard
+	queue       *workQueue[message]
+	core        *domain.Shard
+	sequencer   *workQueue[*domain.FiringBatch]
+	free        chan *domain.FiringBatch // has room for all batches of the shard
+	inlineLimit int
 
 	_         [cacheLine]byte
 	counters  shardCounters
@@ -460,12 +462,13 @@ type shard struct {
 	_         [cacheLine]byte
 }
 
-func newShard(id int, s Settings, renderer domain.Renderer, firings chan<- *domain.FiringBatch) *shard {
+func newShard(id int, s Settings, renderer domain.Renderer, sequencer *workQueue[*domain.FiringBatch]) *shard {
 	sh := &shard{
-		in:      make(chan message, queueDepth),
-		firings: firings,
-		free:    make(chan *domain.FiringBatch, firingBatches),
+		sequencer:   sequencer,
+		free:        make(chan *domain.FiringBatch, firingBatches),
+		inlineLimit: s.InlineLimit,
 	}
+	sh.queue = newWorkQueue(queueDepth, sh.process)
 	for range firingBatches {
 		sh.free <- &domain.FiringBatch{
 			Metas:   make([]domain.FiringMeta, 0, s.FiringCap),
@@ -482,27 +485,25 @@ func newShard(id int, s Settings, renderer domain.Renderer, firings chan<- *doma
 
 // Emit implements domain.FiringSink.
 func (s *shard) Emit(full *domain.FiringBatch) (empty *domain.FiringBatch) {
-	s.firings <- full
+	s.sequencer.put(full, len(full.Metas) <= s.inlineLimit)
 	return <-s.free
 }
 
-func (s *shard) run() {
-	for m := range s.in {
-		if m.cmd != nil {
-			ack := s.core.Exec(*m.cmd)
-			s.core.Flush()
-			s.counters.publish(s.core.Stats())
-			m.cmd.Reply <- ack
-			continue
-		}
-		s.core.Apply(m.batch)
+func (s *shard) process(m message) {
+	if m.cmd != nil {
+		ack := s.core.Exec(*m.cmd)
 		s.core.Flush()
-		for i := range m.batch.Ticks {
-			if t := &m.batch.Ticks[i]; t.Flags&domain.FlagForeign == 0 {
-				s.feedDelay.Record(t.Recv - t.TS)
-			}
-		}
-		m.pool.Put(m.batch)
 		s.counters.publish(s.core.Stats())
+		m.cmd.Reply <- ack
+		return
 	}
+	s.core.Apply(m.batch)
+	s.core.Flush()
+	for i := range m.batch.Ticks {
+		if t := &m.batch.Ticks[i]; t.Flags&domain.FlagForeign == 0 {
+			s.feedDelay.Record(t.Recv - t.TS)
+		}
+	}
+	m.pool.Put(m.batch)
+	s.counters.publish(s.core.Stats())
 }

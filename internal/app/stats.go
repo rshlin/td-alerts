@@ -94,7 +94,7 @@ func (e *Engine) Stats() Stats {
 		s.Symbols += int(sh.counters.symbols.Load())
 		s.Slots += int(sh.counters.slots.Load())
 		s.HistoryCapped += int(sh.counters.capped.Load())
-		s.QueueDepth = append(s.QueueDepth, len(sh.in))
+		s.QueueDepth = append(s.QueueDepth, len(sh.queue.items))
 		delay.Merge(&sh.feedDelay)
 	}
 	e.latency.mergeInto(&latency)

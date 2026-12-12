@@ -28,6 +28,7 @@ type report struct {
 	// From the moment a tick was due: all waiting is in it. Only with a rate.
 	DueToReceiptNS *app.Quantiles `json:"due_to_receipt_ns,omitempty"`
 	MaxLagNS       *int64         `json:"max_lag_ns,omitempty"` // of the engine's reads, or of the writes of cmd/flood, behind the schedule
+	CPUNS          int64          `json:"cpu_ns"`               // of the engine, the clients and a feed in this process, during the flood
 	Collections    uint32         `json:"collections"`          // of garbage during the flood
 	Expected       int            `json:"expected"`
 	Received       int            `json:"received"`
@@ -62,7 +63,7 @@ func (b *bench) report(generator *flood.Generator) (*report, error) {
 		RuleChanges: b.api.changes.Load(), IngestBlockedNS: b.stats.IngestBlockedNS,
 		TickToFlushNS: b.stats.TickToFlushNS, PeakRSS: b.peakRSS,
 		LongestPauseNS: int64(b.longestPause), LogBlockedNS: b.stats.Journal.BlockedNs,
-		Collections: b.collections, PeakLogBytes: b.peakLogBytes, LogEvicted: b.stats.Journal.Evicted,
+		CPUNS: int64(b.cpu), Collections: b.collections, PeakLogBytes: b.peakLogBytes, LogEvicted: b.stats.Journal.Evicted,
 	}
 	if r.PeakLogBytes > b.logLimit {
 		r.problem("the log took %d bytes, its limit is %d", r.PeakLogBytes, b.logLimit)
@@ -275,6 +276,7 @@ engine           longest pause %v
 log              at most %.1f MiB, %d alerts evicted, waited %v for clients
 peak RSS         %d MiB, of which prepared feed %d MiB
 collections      %d
+CPU time         %v
 %s
 `,
 		r.Ticks, r.TicksPerSecond, time.Duration(r.IngestBlockedNS).Round(time.Millisecond),
@@ -282,13 +284,21 @@ collections      %d
 		r.AlertsPerSecond, line(r.TickToFlushNS), line(r.TickToReceiptNS), due,
 		r.Expected, r.Received, r.Duplicates, r.Missing, r.Unexpected, r.Misrouted,
 		r.RuleChanges, r.Reconnects, r.Resyncs, stuck, time.Duration(r.LongestPauseNS).Round(time.Millisecond),
-		float64(r.PeakLogBytes)/(1<<20), r.LogEvicted, time.Duration(r.LogBlockedNS).Round(time.Millisecond), r.PeakRSS>>20, r.PreparedFeed>>20, r.Collections, result)
+		float64(r.PeakLogBytes)/(1<<20), r.LogEvicted, time.Duration(r.LogBlockedNS).Round(time.Millisecond), r.PeakRSS>>20, r.PreparedFeed>>20, r.Collections, time.Duration(r.CPUNS).Round(time.Millisecond), result)
 	for _, p := range r.Problems {
 		if err == nil {
 			_, err = fmt.Fprintln(w, "-", p)
 		}
 	}
 	return err
+}
+
+func cpuTime() time.Duration {
+	var usage syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) != nil {
+		return 0
+	}
+	return time.Duration(usage.Utime.Nano() + usage.Stime.Nano())
 }
 
 func peakRSS() (int64, error) {

@@ -20,10 +20,13 @@ import (
 // and prices seem to cross back and forth, which gives false alerts. DROP_DUPLICATES does
 // not repair that.
 type Settings struct {
-	HTTPAddr           string        // HTTP_ADDR=127.0.0.1:8080
-	Shards             int           // SHARDS=4
-	BatchTicks         int           // BATCH_TICKS=256: ticks per batch sent to a shard
-	FiringCap          int           // FIRING_CAP=256: firings per batch sent to the sequencer
+	HTTPAddr   string // HTTP_ADDR=127.0.0.1:8080
+	Shards     int    // SHARDS=4
+	BatchTicks int    // BATCH_TICKS=256: ticks per batch sent to a shard
+	FiringCap  int    // FIRING_CAP=256: firings per batch sent to the sequencer
+	// INLINE_LIMIT=64: a read with at most this many ticks, and a batch with at most this many
+	// firings, is processed by the goroutine that has it instead of waking another. 0 = never.
+	InlineLimit        int
 	ReadBuffer         int           // READ_BUFFER=524288: initial bytes per connection
 	LogLevel           slog.Level    // LOG_LEVEL=info
 	Feed               string        // FEED=none|ws|http
@@ -66,6 +69,7 @@ func LoadSettings() (Settings, error) {
 		Shards:             env.positive("SHARDS", 4),
 		BatchTicks:         env.positive("BATCH_TICKS", 256),
 		FiringCap:          env.positive("FIRING_CAP", 256),
+		InlineLimit:        env.notNegative("INLINE_LIMIT", 64),
 		ReadBuffer:         env.positive("READ_BUFFER", 512<<10),
 		Feed:               env.oneOf("FEED", "none", "ws", "http"),
 		FeedURL:            NewSecret(env.text("FEED_URL", "")),
@@ -127,6 +131,14 @@ func (e *environment) positive(name string, fallback int) int {
 	n, err := strconv.Atoi(e.text(name, strconv.Itoa(fallback)))
 	if err != nil || n <= 0 {
 		e.fail(name, "must be a positive integer")
+	}
+	return n
+}
+
+func (e *environment) notNegative(name string, fallback int) int {
+	n, err := strconv.Atoi(e.text(name, strconv.Itoa(fallback)))
+	if err != nil || n < 0 {
+		e.fail(name, "must be 0 or a positive integer")
 	}
 	return n
 }
