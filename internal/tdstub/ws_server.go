@@ -30,7 +30,6 @@ type WSConfig struct {
 	EventLimit   int              // subscribe/unsubscribe/reset events per minute per connection [100]
 	TickMin      time.Duration    // per-symbol gap between ticks, lower bound [1s]
 	TickMax      time.Duration    // per-symbol gap between ticks, upper bound [2s]
-	Heartbeat    time.Duration    // [10s]
 	MaxLate      time.Duration    // largest delay of a new minute for forex and stocks; digital gets a quarter [4s]
 }
 
@@ -52,9 +51,6 @@ func (c *WSConfig) defaults() {
 	}
 	if c.TickMax < c.TickMin {
 		c.TickMax = 2 * c.TickMin
-	}
-	if c.Heartbeat == 0 {
-		c.Heartbeat = 10 * time.Second
 	}
 	if c.MaxLate == 0 {
 		c.MaxLate = 4 * time.Second
@@ -108,8 +104,8 @@ func (s *WSServer) Handler() http.Handler {
 
 // WSFault is the body of POST /_stub/ws/fault.
 type WSFault struct {
-	Drop          bool    `json:"drop"`           // drop every open connection
-	SilentSeconds float64 `json:"silent_seconds"` // send no ticks or heartbeats for this long
+	Drop          bool     `json:"drop"`           // drop every open connection
+	SilentSeconds *float64 `json:"silent_seconds"` // send nothing at all for this long; 0 ends a silence, absent leaves it
 }
 
 // ServeFault applies a WSFault.
@@ -119,13 +115,18 @@ func (s *WSServer) ServeFault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var f WSFault
-	if err := json.NewDecoder(r.Body).Decode(&f); err != nil || f.SilentSeconds < 0 {
+	if err := json.NewDecoder(r.Body).Decode(&f); err != nil || (f.SilentSeconds != nil && *f.SilentSeconds < 0) {
 		http.Error(w, `body must be {"drop":bool,"silent_seconds":number>=0}`, http.StatusBadRequest)
 		return
 	}
-	if f.SilentSeconds > 0 {
+	silent := 0.0
+	if f.SilentSeconds != nil {
+		silent = *f.SilentSeconds
 		s.mu.Lock()
-		s.silentUntil = s.cfg.Now().Add(time.Duration(f.SilentSeconds * float64(time.Second)))
+		s.silentUntil = time.Time{}
+		if silent > 0 {
+			s.silentUntil = s.cfg.Now().Add(time.Duration(silent * float64(time.Second)))
+		}
 		s.mu.Unlock()
 	}
 	dropped := 0
@@ -133,7 +134,7 @@ func (s *WSServer) ServeFault(w http.ResponseWriter, r *http.Request) {
 		dropped = s.DropAll()
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"dropped": dropped, "silent_seconds": f.SilentSeconds})
+	_ = json.NewEncoder(w).Encode(map[string]any{"dropped": dropped, "silent_seconds": silent})
 }
 
 // DropAll closes every open connection abruptly and returns how many there were.
@@ -196,12 +197,17 @@ type wsConn struct {
 
 // ServeWS serves one stream connection; the API key comes from ?apikey=.
 func (s *WSServer) ServeWS(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("apikey")
+	if key == "" {
+		http.Error(w, `{"code":401,"message":"apikey is missing","status":"error"}`, http.StatusUnauthorized)
+		return
+	}
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
 	ws.SetReadLimit(1 << 20)
-	c := &wsConn{s: s, key: r.URL.Query().Get("apikey"), ws: ws, subs: map[string]*wsSub{}}
+	c := &wsConn{s: s, key: key, ws: ws, subs: map[string]*wsSub{}}
 	s.mu.Lock()
 	s.conns[c] = struct{}{}
 	s.mu.Unlock()
@@ -220,10 +226,15 @@ func (s *WSServer) ServeWS(w http.ResponseWriter, r *http.Request) {
 	c.subs = map[string]*wsSub{}
 	c.mu.Unlock()
 	// Symbols of a dropped connection stay charged for a while, as measured.
+	// The delay runs on the real clock, not on cfg.Now.
 	time.AfterFunc(s.cfg.ReleaseDelay, func() { s.release(c.key, n) })
 }
 
+// send writes one message; while a silence fault is active it writes nothing at all.
 func (c *wsConn) send(ctx context.Context, v any) error {
+	if c.s.silent() {
+		return nil
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -290,7 +301,9 @@ func (c *wsConn) read(ctx context.Context) {
 				c.reset()
 				reply = map[string]string{"event": "reset", "status": "ok"}
 			}
-		default: // heartbeat and anything unknown: no reply
+		case "heartbeat":
+			reply = map[string]string{"event": "heartbeat", "status": "ok"}
+		default: // anything unknown: no reply
 			continue
 		}
 		if c.send(ctx, reply) != nil {
@@ -404,25 +417,16 @@ func (c *wsConn) reset() {
 	c.subs = map[string]*wsSub{}
 }
 
-// push sends heartbeats and the price ticks of every subscribed symbol.
+// push sends the price ticks of every subscribed symbol.
 func (c *wsConn) push(ctx context.Context) {
 	res := min(max(c.s.cfg.TickMin/4, 5*time.Millisecond), 100*time.Millisecond)
 	tick := time.NewTicker(res)
 	defer tick.Stop()
-	beat := time.NewTicker(c.s.cfg.Heartbeat)
-	defer beat.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-beat.C:
-			if !c.s.silent() && c.send(ctx, map[string]string{"event": "heartbeat", "status": "ok"}) != nil {
-				return
-			}
 		case <-tick.C:
-			if c.s.silent() {
-				continue
-			}
 			for _, p := range c.due() {
 				if c.send(ctx, p) != nil {
 					return

@@ -352,19 +352,42 @@ func TestWSEventLimitPerConnection(t *testing.T) {
 	readEvent(t, other, "subscribe-status")
 }
 
-func TestWSHeartbeat(t *testing.T) {
-	h := newWSHarness(t, WSConfig{Heartbeat: 30 * time.Millisecond})
+func TestWSHeartbeatIsAnswered(t *testing.T) {
+	h := newWSHarness(t, WSConfig{TickMin: time.Hour})
 	c := h.dial("k")
+	send(t, c, "heartbeat")
 	if m := readEvent(t, c, "heartbeat"); m["status"] != "ok" {
 		t.Fatalf("%v", m)
 	}
-	send(t, c, "heartbeat") // no reply, connection stays usable
-	send(t, c, "subscribe", "EUR/USD")
-	readEvent(t, c, "subscribe-status")
+}
+
+func TestWSMissingAPIKeyRefused(t *testing.T) {
+	h := newWSHarness(t, WSConfig{})
+	resp, err := http.Get(h.ts.URL + WSPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+}
+
+func TestWSSymbolsAsJSONArray(t *testing.T) {
+	h := newWSHarness(t, WSConfig{TickMin: time.Hour})
+	c := h.dial("k")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := c.Write(ctx, websocket.MessageText, []byte(`{"action":"subscribe","params":{"symbols":["BTC/USD","EUR/USD"]}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if st := readEvent(t, c, "subscribe-status"); len(list(st, "success")) != 2 {
+		t.Fatalf("%v", st)
+	}
 }
 
 func TestWSFaultSilence(t *testing.T) {
-	h := newWSHarness(t, WSConfig{TickMin: 10 * time.Millisecond, TickMax: 20 * time.Millisecond, Heartbeat: 30 * time.Millisecond})
+	h := newWSHarness(t, WSConfig{TickMin: 10 * time.Millisecond, TickMax: 20 * time.Millisecond})
 	c := h.dial("k")
 	send(t, c, "subscribe", "EUR/USD")
 	arrivals := make(chan time.Time, 1000)
@@ -378,6 +401,7 @@ func TestWSFaultSilence(t *testing.T) {
 	}()
 	<-arrivals
 	h.fault(`{"silent_seconds":0.6}`)
+	send(t, c, "heartbeat")                              // not answered during the silence either
 	silentFrom := time.Now().Add(100 * time.Millisecond) // allow for messages in flight
 	silentTo := silentFrom.Add(400 * time.Millisecond)
 	deadline := time.After(3 * time.Second)
@@ -395,8 +419,17 @@ func TestWSFaultSilence(t *testing.T) {
 	}
 }
 
+func TestWSFaultSilenceCanBeCleared(t *testing.T) {
+	h := newWSHarness(t, WSConfig{})
+	c := h.dial("k")
+	h.fault(`{"silent_seconds":60}`)
+	h.fault(`{"silent_seconds":0}`)
+	send(t, c, "heartbeat")
+	readEvent(t, c, "heartbeat")
+}
+
 func TestWSFaultDropClosesConnections(t *testing.T) {
-	h := newWSHarness(t, WSConfig{Heartbeat: time.Hour})
+	h := newWSHarness(t, WSConfig{})
 	a, b := h.dial("k"), h.dial("k")
 	if got := h.fault(`{"drop":true}`)["dropped"]; got != 2.0 {
 		t.Fatalf("dropped = %v", got)
@@ -453,7 +486,7 @@ func TestWSSubscribeStatusMatchesRecording(t *testing.T) {
 		t.Fatalf("got  %s\nwant %s", bytes.TrimSpace(g), bytes.TrimSpace(w))
 	}
 
-	// The recorded 1500-symbol subscription: first 495 succeed, the rest carry the text.
+	// The recorded 1500-symbol subscription: 500 succeed (the recording has 495 because 5 were already subscribed), the rest fail.
 	lf, err := os.Open(dir + "/stream/large_subscription.ndjson")
 	if err != nil {
 		t.Fatal(err)
@@ -465,7 +498,7 @@ func TestWSSubscribeStatusMatchesRecording(t *testing.T) {
 	var big struct {
 		Message struct {
 			Success []struct{ Symbol string } `json:"success"`
-			Fails   []struct{ Symbol string } `json:"fails"`
+			Fails   []map[string]any          `json:"fails"`
 		} `json:"message"`
 	}
 	if err := json.Unmarshal(lsc.Bytes(), &big); err != nil {
@@ -476,12 +509,23 @@ func TestWSSubscribeStatusMatchesRecording(t *testing.T) {
 		all = append(all, e.Symbol)
 	}
 	for _, e := range big.Message.Fails {
-		all = append(all, e.Symbol)
+		all = append(all, e["symbol"].(string))
 	}
 	h2 := newWSHarness(t, WSConfig{Source: src, TickMin: time.Hour})
 	d := h2.dial("k")
 	send(t, d, "subscribe", all...)
 	st := readEvent(t, d, "subscribe-status")
+	// Our fails start 5 symbols later than the recording (it had 5 subscribed already);
+	// the object for the same symbol must be identical.
+	if f := list(st, "fails"); len(f) > 0 {
+		for _, rec := range big.Message.Fails {
+			if rec["symbol"] == f[0].(map[string]any)["symbol"] {
+				if !reflect.DeepEqual(f[0], rec) {
+					t.Fatalf("limit fail %v, recorded %v", f[0], rec)
+				}
+			}
+		}
+	}
 	if len(list(st, "success")) != 500 || len(list(st, "fails")) != len(all)-500 || st["status"] != "warning" {
 		t.Fatalf("1500 symbols: %d ok, %d fails", len(list(st, "success")), len(list(st, "fails")))
 	}
