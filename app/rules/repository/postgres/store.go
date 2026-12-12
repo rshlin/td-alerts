@@ -12,10 +12,17 @@ import (
 	"td-alerts/app/rules/service"
 )
 
-// Store keeps rules in the rules table of Postgres.
+// Store keeps rules in the rules table of Postgres. Every insert and delete
+// notifies the other instances on Channel, in the same transaction.
 type Store struct{ write, read *sql.DB }
 
-var _ service.Store = (*Store)(nil)
+// Channel is the NOTIFY channel of rule changes; the payload is the rule id.
+const Channel = "rules_changed"
+
+var (
+	_ service.Store       = (*Store)(nil)
+	_ service.RemoteStore = (*Store)(nil)
+)
 
 // NewStore returns a Store that writes through write and reads through read.
 func NewStore(write, read *sql.DB) *Store { return &Store{write: write, read: read} }
@@ -26,12 +33,33 @@ func (s *Store) Insert(ctx context.Context, r domain.Rule) error {
 	if err != nil {
 		return fmt.Errorf("encode symbols: %w", err)
 	}
-	if _, err := s.write.ExecContext(ctx,
-		`INSERT INTO rules (id, user_id, name, symbols, condition, class, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		r.ID, r.UserID, r.Name, string(symbols), string(r.Condition), string(r.Class), r.CreatedAt.UnixNano()); err != nil {
+	err = s.notifying(ctx, r.ID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO rules (id, user_id, name, symbols, condition, class, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			r.ID, r.UserID, r.Name, string(symbols), string(r.Condition), string(r.Class), r.CreatedAt.UnixNano())
+		return err
+	})
+	if err != nil {
 		return fmt.Errorf("insert rule %s: %w", r.ID, err)
 	}
 	return nil
+}
+
+// notifying runs write and NOTIFY Channel with ruleID in one transaction, so the
+// notification is delivered exactly when the change commits.
+func (s *Store) notifying(ctx context.Context, ruleID string, write func(*sql.Tx) error) error {
+	tx, err := s.write.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := write(tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_notify($1, $2)`, Channel, ruleID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 const columns = `id, user_id, name, symbols, condition, class, created_at`
@@ -48,8 +76,11 @@ func (s *Store) Get(ctx context.Context, userID, ruleID string) (domain.Rule, er
 
 // List returns the user's rules, oldest first.
 func (s *Store) List(ctx context.Context, userID string) ([]domain.Rule, error) {
-	rows, err := s.read.QueryContext(ctx,
-		`SELECT `+columns+` FROM rules WHERE user_id = $1 ORDER BY created_at, seq`, userID)
+	return s.query(ctx, s.read, `SELECT `+columns+` FROM rules WHERE user_id = $1 ORDER BY created_at, seq`, userID)
+}
+
+func (s *Store) query(ctx context.Context, db *sql.DB, query string, args ...any) ([]domain.Rule, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query rules: %w", err)
 	}
@@ -70,16 +101,44 @@ func (s *Store) List(ctx context.Context, userID string) ([]domain.Rule, error) 
 
 // Delete removes the user's rule; its state, cursors and news rows go with it by cascade.
 func (s *Store) Delete(ctx context.Context, userID, ruleID string) error {
-	res, err := s.write.ExecContext(ctx, `DELETE FROM rules WHERE user_id = $1 AND id = $2`, userID, ruleID)
+	err := s.notifying(ctx, ruleID, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM rules WHERE user_id = $1 AND id = $2`, userID, ruleID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return service.ErrNotFound
+		}
+		return nil
+	})
+	if errors.Is(err, service.ErrNotFound) {
+		return err
+	}
 	if err != nil {
 		return fmt.Errorf("delete rule %s: %w", ruleID, err)
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("delete rule %s: %w", ruleID, err)
-	} else if n == 0 {
-		return service.ErrNotFound
-	}
 	return nil
+}
+
+// Lookup returns the rule with this id, of any user; ok is false when it is not
+// stored. It reads the primary, where the notifying commit already is.
+func (s *Store) Lookup(ctx context.Context, ruleID string) (domain.Rule, bool, error) {
+	row := s.write.QueryRowContext(ctx, `SELECT `+columns+` FROM rules WHERE id = $1`, ruleID)
+	r, err := scan(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Rule{}, false, nil
+	}
+	if err != nil {
+		return domain.Rule{}, false, err
+	}
+	return r, true, nil
+}
+
+// All returns every stored rule, oldest first, read from the primary.
+func (s *Store) All(ctx context.Context) ([]domain.Rule, error) {
+	return s.query(ctx, s.write, `SELECT `+columns+` FROM rules ORDER BY created_at, seq`)
 }
 
 func scan(scan func(...any) error) (domain.Rule, error) {
