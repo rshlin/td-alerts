@@ -11,10 +11,17 @@ import (
 	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/server"
 	stream "td-alerts/app/stream/controller"
+	streampg "td-alerts/app/stream/repository/postgres"
 	streamlite "td-alerts/app/stream/repository/sqlite"
 	"td-alerts/app/stream/service"
 	feedworker "td-alerts/app/stream/worker"
 )
+
+// streamStore is the stream adapter: the service's Store plus the Load that restores the engine.
+type streamStore interface {
+	service.Store
+	Load(ctx context.Context) (service.Snapshot, error)
+}
 
 // streamConfig holds the stream module settings, read from STREAM_* variables (MAX_IDLE_SYMBOLS,
 // FLUSH_INTERVAL, WARMUP_RETRY, WARMUP_SETTLE, WARMUP_CONCURRENCY).
@@ -43,7 +50,12 @@ func wireStream(w *wiring) error {
 		logger = slog.Default()
 	}
 	cfg := w.cfg.Stream.Config
-	store := streamlite.NewStore(w.db.Write)
+	var store streamStore
+	if w.store.pg {
+		store = streampg.NewStore(w.store.write)
+	} else {
+		store = streamlite.NewStore(w.store.write)
+	}
 	snap, err := store.Load(context.Background())
 	if err != nil {
 		return err

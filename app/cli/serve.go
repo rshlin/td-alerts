@@ -15,7 +15,6 @@ import (
 	"td-alerts/app/condition"
 	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/platform/metrics"
-	"td-alerts/app/platform/sqlite"
 	rulesservice "td-alerts/app/rules/service"
 	"td-alerts/app/server"
 	streamservice "td-alerts/app/stream/service"
@@ -47,9 +46,9 @@ func newServeCommand() *cobra.Command {
 type wiring struct {
 	cfg    Config
 	logger *slog.Logger
-	// db is the one database of the process, opened before the modules are wired and closed after
+	// store is the one database of the process, opened before the modules are wired and closed after
 	// the server and the workers have stopped.
-	db          *sqlite.DB
+	store       storage
 	controllers server.Controllers
 	// metrics records the service's metrics; each service takes the small interface it needs.
 	metrics *metrics.Metrics
@@ -93,20 +92,18 @@ type worker struct {
 // them fails.
 func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	logger.InfoContext(ctx, "starting", "config", cfg)
-	db, err := sqlite.Open(ctx, cfg.DBPath)
+	store, err := openStorage(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := db.Close(); err != nil {
+		if err := store.Close(); err != nil {
 			logger.ErrorContext(ctx, "closing database", "err", err)
 		}
 	}()
 	readiness := &server.Readiness{}
-	readiness.Register(server.Check{Name: "sqlite", Func: func(ctx context.Context) error {
-		return errors.Join(db.Write.PingContext(ctx), db.Read.PingContext(ctx))
-	}})
-	w := &wiring{cfg: cfg, logger: logger, db: db, metrics: metrics.New(), readiness: readiness}
+	readiness.Register(store.check())
+	w := &wiring{cfg: cfg, logger: logger, store: store, metrics: metrics.New(), readiness: readiness}
 	w.controllers.Health = server.Health{Readiness: readiness, Logger: logger}
 	for _, wire := range []func(*wiring) error{wireStream, wireRules, wireAlerts, wireMarketData, wireWarmUp, wireDaily, wireNews} {
 		if err := wire(w); err != nil {

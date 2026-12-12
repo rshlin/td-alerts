@@ -54,3 +54,11 @@ without becoming a Service endpoint.
 app.kubernetes.io/instance: {{ .Release.Name }}
 td-alerts/netpol: engine
 {{- end -}}
+
+{{/* The replica count; above 1 it fails without the Postgres store (SQLite is one process). */}}
+{{- define "td-alerts.replicas" -}}
+{{- if and (gt (int .Values.replicaCount) 1) (not .Values.database.existingSecret) -}}
+{{- fail "replicaCount above 1 needs database.existingSecret (Postgres); SQLite is one process" -}}
+{{- end -}}
+{{- int .Values.replicaCount -}}
+{{- end -}}

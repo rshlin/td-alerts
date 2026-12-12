@@ -42,6 +42,7 @@ linters:
             - td-alerts/app/platform/apperr
             # modules
             - td-alerts/app/alerts/domain
+            - td-alerts/app/cluster/domain
             - td-alerts/app/daily/domain
             - td-alerts/app/marketdata/domain
             - td-alerts/app/news/domain
@@ -84,6 +85,12 @@ linters:
               desc: "declare a small metrics interface; app/platform/metrics implements it"
             # modules
             - pkg: td-alerts/app/alerts/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/cluster/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/cluster/repository
+              desc: "an adapter: take the Ownership port and a Fence option instead"
+            - pkg: td-alerts/app/cluster/worker
               desc: "an adapter: declare a port in the service"
             - pkg: td-alerts/app/alerts/repository
               desc: "an adapter: declare a port in the service"

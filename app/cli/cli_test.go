@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,11 +17,12 @@ import (
 	"github.com/gin-gonic/gin"
 
 	marketdata "td-alerts/app/marketdata/service"
+	"td-alerts/app/platform/postgres/pgtest"
 )
 
 func TestMain(m *testing.M) {
 	gin.SetMode(gin.TestMode)
-	os.Exit(m.Run())
+	pgtest.Main(m)
 }
 
 // noFeed is a feed URL nothing listens on, so serve tests never dial Twelve Data.
