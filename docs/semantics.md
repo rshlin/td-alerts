@@ -54,8 +54,11 @@ independently. In the examples `L` is the rule's level, and the mode is
    `volume_sum` adds up the increases of `day_volume` over a reference, the last
    value accepted. A value below half of the reference starts a new day: it counts
    in full and becomes the reference. A smaller drop is a late tick: it adds nothing
-   and the reference stays.
-   *Example: `day_volume` 1000, 1200, 1150, 1250, 30 adds 0, 200, 0, 50, 30.*
+   and the reference stays. A late tick of the previous day that comes after the reset
+   cannot be told from trading: its increase counts as volume, and the next tick of the
+   new day then usually looks like another reset and counts in full again.
+   *Example: `day_volume` 1000, 1200, 1150, 1250, 30 adds 0, 200, 0, 50, 30. If a late
+   1260 and then 40 follow, they add 1230 and 40.*
 
 ## Crossing
 
@@ -199,6 +202,9 @@ log of firings lives in memory: it and its ids do not survive a restart.
 22. **With `Last-Event-ID: s`** the start position is right after `s`. This is
     exactly-once across reconnects, and `EventSource` does it by itself. If `s` is
     above the head, as after a restart, the client gets a `resync` (rule 25).
+    An id from before a restart that is not above the new head cannot be recognised: the
+    client continues after that number in the new log, without a `resync`, and misses the
+    firings up to it.
     *Example: the connection broke after id 41: the next one starts with the
     owner's first firing with `seq` > 41.*
 23. **Without it, `?owner=X`** starts at the owner's cursor: the highest position
