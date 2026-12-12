@@ -1,0 +1,124 @@
+// Package server is the HTTP shell: a gin engine with an explicit middleware chain, the generated
+// routes bound to the module controllers, JSON errors everywhere and graceful shutdown.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"td-alerts/app/api"
+)
+
+const readHeaderTimeout = 10 * time.Second
+
+// Server serves the API.
+type Server struct {
+	cfg    Config
+	logger *slog.Logger
+	http   *http.Server
+}
+
+// New builds the server; it does not listen yet.
+func New(cfg Config, logger *slog.Logger, controllers Controllers) (*Server, error) {
+	router, err := newRouter(cfg, logger, controllers)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{
+		cfg:    cfg,
+		logger: logger,
+		http: &http.Server{
+			Handler:           router,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
+		},
+	}, nil
+}
+
+// Run listens on the configured address and serves until ctx is done, then shuts down gracefully.
+func (s *Server) Run(ctx context.Context) error {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", s.cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", s.cfg.Addr, err)
+	}
+	return s.Serve(ctx, ln)
+}
+
+// Serve serves on ln until ctx is done, then stops accepting requests and waits for the ones in
+// flight for at most the shutdown timeout.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	served := make(chan error, 1)
+	go func() { served <- s.http.Serve(ln) }()
+	s.logger.InfoContext(ctx, "listening", "addr", ln.Addr().String())
+
+	select {
+	case err := <-served:
+		return fmt.Errorf("serve: %w", err)
+	case <-ctx.Done():
+	}
+
+	s.logger.InfoContext(ctx, "shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.ShutdownTimeout)
+	defer cancel()
+	if err := s.http.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
+	}
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serve: %w", err)
+	}
+	return nil
+}
+
+func newRouter(cfg Config, logger *slog.Logger, ssi api.StrictServerInterface) (*gin.Engine, error) {
+	spec, err := specJSON()
+	if err != nil {
+		return nil, err
+	}
+
+	r := gin.New()
+	// Route on the escaped path so a user_id with %2F stays one segment. gin would unescape the
+	// parameters as a query string (+ becomes a space), so unescapePathParams does it instead.
+	r.UseRawPath = true
+	r.UnescapePathValues = false
+	r.HandleMethodNotAllowed = true
+	// Handlers get *gin.Context as their context; let it carry the request's cancellation.
+	r.ContextWithFallback = true
+
+	r.Use(recovery(logger), unescapePathParams, limitBody(cfg.MaxBodyBytes))
+	r.NoRoute(noRoute)
+	r.NoMethod(noMethod)
+
+	r.GET("/openapi.json", func(c *gin.Context) {
+		c.Data(http.StatusOK, "application/json", spec)
+	})
+
+	handler := api.NewStrictHandlerWithOptions(ssi, nil, api.StrictGinServerOptions{
+		RequestErrorHandlerFunc:  requestError,
+		HandlerErrorFunc:         handlerError(logger),
+		ResponseErrorHandlerFunc: responseError(logger),
+	})
+	api.RegisterHandlersWithOptions(r, handler, api.GinServerOptions{ErrorHandler: paramError})
+	return r, nil
+}
+
+// specJSON renders the embedded OpenAPI spec as JSON.
+func specJSON() ([]byte, error) {
+	spec, err := api.GetSwagger()
+	if err != nil {
+		return nil, fmt.Errorf("load embedded spec: %w", err)
+	}
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return nil, fmt.Errorf("encode embedded spec: %w", err)
+	}
+	return b, nil
+}

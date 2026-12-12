@@ -1,4 +1,10 @@
+// Command td-alerts runs the alert engine; see `td-alerts --help`.
 package main
 
-// The CLI arrives in task 1a.
-func main() {}
+import (
+	"os"
+
+	"td-alerts/app/cli"
+)
+
+func main() { os.Exit(cli.Execute()) }
