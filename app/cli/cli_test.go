@@ -76,7 +76,7 @@ func TestServeStopsWhenContextIsDone(t *testing.T) {
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": addr, "ALERTS_DB_PATH": filepath.Join(t.TempDir(), "db")})
+	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": addr, "DB_PATH": filepath.Join(t.TempDir(), "db")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestServeFailsWhenAddressIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": ln.Addr().String(), "ALERTS_DB_PATH": filepath.Join(t.TempDir(), "db")})
+	cfg, err := loadConfig(map[string]string{"HTTP_ADDR": ln.Addr().String(), "DB_PATH": filepath.Join(t.TempDir(), "db")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,7 @@ import (
 
 	alerts "td-alerts/app/alerts/controller"
 	alertsdomain "td-alerts/app/alerts/domain"
+	"td-alerts/app/alerts/service"
 	"td-alerts/app/api"
 	daily "td-alerts/app/daily/controller"
 	"td-alerts/app/platform/apperr"
@@ -271,4 +272,18 @@ func TestAlertsAreServed(t *testing.T) {
 	if status != http.StatusOK || strings.TrimSpace(string(body)) != `{"alerts":[]}` {
 		t.Errorf("= %d %s, want 200 with an empty list", status, body)
 	}
+}
+
+func TestAlertsBadSinceIs400(t *testing.T) {
+	h := newTestRouter(t, Controllers{AlertsController: alerts.New(service.New(emptyStore{}))})
+	status, body := do(t, h, http.MethodGet, "/users/u1/alerts?since=yesterday", "")
+	if msg := errorMessage(t, body); status != http.StatusBadRequest || !strings.HasPrefix(msg, "since:") {
+		t.Errorf("= %d %s, want 400 with a since reason", status, body)
+	}
+}
+
+type emptyStore struct{}
+
+func (emptyStore) List(context.Context, string, time.Time) ([]alertsdomain.Alert, error) {
+	return nil, nil
 }

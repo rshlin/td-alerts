@@ -15,6 +15,9 @@ import (
 type Config struct {
 	LogLevel slog.Level `env:"LOG_LEVEL" envDefault:"info"`
 
+	// DBPath is the SQLite file shared by every module.
+	DBPath string `env:"DB_PATH" envDefault:"var/td-alerts.db"`
+
 	HTTP       server.Config    `envPrefix:"HTTP_"`
 	Rules      rulesConfig      `envPrefix:"RULES_"`
 	Alerts     alertsConfig     `envPrefix:"ALERTS_"`
