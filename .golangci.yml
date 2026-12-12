@@ -47,6 +47,11 @@ linters:
             - td-alerts/app/news/domain
             - td-alerts/app/rules/domain
             - td-alerts/app/stream/domain
+          deny:
+            - pkg: td-alerts/app/platform/postgres
+              desc: "domains do no SQL"
+            - pkg: github.com/jackc
+              desc: "domains do no SQL"
         service:
           files: ["**/app/*/service/{**/,}*.go", "!$test"]
           list-mode: lax
@@ -62,6 +67,10 @@ linters:
             - pkg: td-alerts/app/api
               desc: "generated web types belong to controllers"
             - pkg: td-alerts/app/platform/sqlite
+              desc: "services reach storage through their ports"
+            - pkg: td-alerts/app/platform/postgres
+              desc: "services reach storage through their ports"
+            - pkg: github.com/jackc
               desc: "services reach storage through their ports"
             - pkg: td-alerts/app/marketdata/client
               desc: "an adapter: declare a port in the service"
@@ -133,6 +142,24 @@ linters:
               desc: "only the stream, daily and news repositories and app/cli use it"
             - pkg: td-alerts/app/rules/repository
               desc: "only the stream, daily and news repositories and app/cli use it"
+        test-support:
+          # Shared contract suites and the Postgres test container: imported only from tests.
+          files: ["**/app/**/*.go", "!$test"]
+          list-mode: lax
+          deny:
+            - pkg: td-alerts/app/platform/postgres/pgtest
+              desc: "test support: import it from _test.go files only"
+            # modules
+            - pkg: td-alerts/app/alerts/repository/repotest
+              desc: "test support: import it from _test.go files only"
+            - pkg: td-alerts/app/daily/repository/repotest
+              desc: "test support: import it from _test.go files only"
+            - pkg: td-alerts/app/news/repository/repotest
+              desc: "test support: import it from _test.go files only"
+            - pkg: td-alerts/app/rules/repository/repotest
+              desc: "test support: import it from _test.go files only"
+            - pkg: td-alerts/app/stream/repository/repotest
+              desc: "test support: import it from _test.go files only"
         app-no-stub:
           files: ["**/app/**/*.go", "!$test"]
           list-mode: lax
