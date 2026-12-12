@@ -62,9 +62,19 @@ type wiring struct {
 	parser *condition.Parser
 	// rules is the rules service; wireRules builds it, the daily backtest reads rules through it.
 	rules *rulesservice.Service
+	// onRuleChange runs after a rule was created or deleted; the daily (and news) workers add their
+	// wake-up here, so a new rule is checked at once.
+	onRuleChange []func()
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
 	workers []worker
+}
+
+// ruleChanged is the rules service's onChange: it calls every hook in onRuleChange.
+func (w *wiring) ruleChanged() {
+	for _, f := range w.onRuleChange {
+		f()
+	}
 }
 
 // worker is a named long-running function; the name appears in the log when it stops.

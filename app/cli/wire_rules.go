@@ -31,7 +31,7 @@ func wireRules(w *wiring) error {
 	}
 	w.parser = condition.NewParser(catalog)
 	w.rules = service.New(repository.NewStore(w.db.Write, w.db.Read), w.parser,
-		directEngine{}, func() {}, time.Now, rand.Text)
+		directEngine{}, w.ruleChanged, time.Now, rand.Text)
 	w.controllers.RulesController = rules.New(w.rules)
 	return nil
 }

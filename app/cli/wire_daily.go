@@ -1,16 +1,38 @@
 package cli
 
 import (
+	"crypto/rand"
+	"time"
+
 	daily "td-alerts/app/daily/controller"
+	"td-alerts/app/daily/repository"
 	"td-alerts/app/daily/service"
+	dailyworker "td-alerts/app/daily/worker"
 )
 
-// dailyConfig holds the daily module settings, read from DAILY_* variables.
-type dailyConfig struct{}
+// dailyConfig holds the daily module settings, read from DAILY_* variables: the live worker's
+// CONCURRENCY and RETRY_AFTER.
+type dailyConfig struct {
+	Worker dailyworker.Config
+}
+
+// Validate checks the worker settings.
+func (c dailyConfig) Validate() error { return c.Worker.Validate() }
 
 // wireDaily builds the backtest over the rules service, the daily market data cache (the module's
-// Source) and the shared condition parser; it runs after wireRules and wireMarketData.
+// Source) and the shared condition parser, and the live daily worker, which wakes on every rule
+// change; it runs after wireRules and wireMarketData.
 func wireDaily(w *wiring) error {
 	w.controllers.DailyController = daily.New(service.NewBacktester(w.rules, w.dailyData, w.parser))
+	live := newDailyWorker(w, time.Now)
+	w.onRuleChange = append(w.onRuleChange, live.Wake)
+	w.workers = append(w.workers, worker{name: "daily", run: live.Run})
 	return nil
+}
+
+// newDailyWorker builds the live daily worker on the clock of the market data (now), which its due
+// times are compared with.
+func newDailyWorker(w *wiring, now func() time.Time) *dailyworker.Worker {
+	checker := service.NewChecker(w.dailyData, repository.NewStore(w.db.Write, w.db.Read), w.parser, now, rand.Text)
+	return dailyworker.New(checker, w.cfg.Daily.Worker, now, w.logger)
 }
