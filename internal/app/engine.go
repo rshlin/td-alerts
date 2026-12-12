@@ -247,6 +247,9 @@ func (e *Engine) create(rules []*domain.Rule) (finish func() ([]domain.RuleAck, 
 			return nil, fmt.Errorf("rule %s: given twice", r.ID)
 		}
 		ids[r.ID] = true
+		if !r.Mode.Known() {
+			return nil, fmt.Errorf("rule %s: mode %d is not implemented", r.ID, r.Mode)
+		}
 		for spec := range r.AllSeries() {
 			if _, err := domain.NewSeries(spec); err != nil {
 				return nil, fmt.Errorf("rule %s: %w", r.ID, err)

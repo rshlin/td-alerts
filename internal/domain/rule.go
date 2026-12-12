@@ -17,6 +17,8 @@ const (
 	CrossDown
 	IsAbove
 	IsBelow
+
+	modeCount // must stay the last one
 )
 
 // Rearm says when a rule may fire again.
@@ -26,6 +28,8 @@ const (
 	Once Rearm = iota
 	Every
 	Cooldown
+
+	rearmCount // must stay the last one
 )
 
 // PairOp combines the two operands of a pair rule.
@@ -34,6 +38,8 @@ type PairOp uint8
 const (
 	Diff PairOp = iota
 	Ratio
+
+	opCount // must stay the last one
 )
 
 // PairSpec makes the value of a rule "Rule.Series on Rule.Symbol, Op, Other on
@@ -93,9 +99,8 @@ type Limits struct {
 	MaxWindow  int64 // ns, 0 = no limit
 }
 
-// Validate checks the owner, the symbols and the numeric fields. It does not check
-// that Mode, Rearm, PairSpec.Op, SeriesSpec.Kind and SeriesSpec.Base are declared
-// constants. The error starts with the name of the offending field.
+// Validate checks that r can be evaluated and rendered. The error starts with the name of
+// the offending field.
 func (r *Rule) Validate(limits Limits) error {
 	shortest := max(limits.TSResolution, 1)
 	switch {
@@ -105,6 +110,10 @@ func (r *Rule) Validate(limits Limits) error {
 		return errors.New("symbol: must not be empty")
 	case math.IsNaN(r.Level) || math.IsInf(r.Level, 0):
 		return errors.New("level: must be finite")
+	case !r.Mode.Known():
+		return unknown("mode", ModeNames, r.Mode)
+	case RearmNames.Of(r.Rearm) == "":
+		return unknown("rearm", RearmNames, r.Rearm)
 	case r.Rearm == Cooldown && r.Cooldown < shortest:
 		return fmt.Errorf("cooldown: must be at least %d ns, the timestamp resolution", shortest)
 	}
@@ -119,6 +128,8 @@ func (r *Rule) Validate(limits Limits) error {
 			return errors.New("pair.symbol: must not be empty")
 		case r.Pair.OtherSymbol == anySymbol:
 			return errors.New("pair.symbol: a pair needs one symbol, not a wildcard")
+		case OpNames.Of(r.Pair.Op) == "":
+			return unknown("pair.op", OpNames, r.Pair.Op)
 		}
 		if err := r.Pair.Other.validate("pair.series", &limits); err != nil {
 			return err
@@ -139,7 +150,18 @@ func (r *Rule) Validate(limits Limits) error {
 	return nil
 }
 
+// unknown is the error for a value that has no name or that nothing implements.
+func unknown[T ~uint8](field string, names Names[T], v T) error {
+	return fmt.Errorf("%s: %d (%q) is not implemented", field, v, names.Of(v))
+}
+
 func (s *SeriesSpec) validate(field string, limits *Limits) error {
+	if KindNames.Of(s.Kind) == "" || seriesKinds[s.Kind] == nil {
+		return unknown(field+".kind", KindNames, s.Kind)
+	}
+	if BaseNames.Of(s.Base) == "" {
+		return unknown(field+".base", BaseNames, s.Base)
+	}
 	switch s.Kind {
 	case KindSMA, KindEMA:
 		if s.N <= 0 {

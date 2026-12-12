@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/oklog/ulid/v2"
@@ -24,23 +23,7 @@ const (
 	nsPerMS            = 1_000_000
 )
 
-// The names of the enums in JSON, indexed by value.
-var (
-	kindNames = []string{
-		domain.KindLast: "last", domain.KindPctChange: "pct_change", domain.KindSMA: "sma",
-		domain.KindEMA: "ema", domain.KindVolumeSum: "volume_sum",
-	}
-	baseNames = []string{
-		domain.BaseMin: "min", domain.BaseMax: "max", domain.BaseFirst: "first", domain.BaseExact: "exact",
-	}
-	modeNames = []string{
-		domain.CrossAny: "crosses", domain.CrossUp: "crosses_up", domain.CrossDown: "crosses_down",
-		domain.IsAbove: "is_above", domain.IsBelow: "is_below",
-	}
-	opNames    = []string{domain.Diff: "diff", domain.Ratio: "ratio"}
-	sideNames  = []string{"below", "above"} // indexed by domain.Condition.Above
-	rearmNames = []string{domain.Once: "once", domain.Every: "every", domain.Cooldown: "cooldown"}
-)
+var sideNames = domain.Names[uint8]{"below", "above"} // indexed by domain.Condition.Above
 
 type seriesJSON struct {
 	Kind     string `json:"kind"`
@@ -240,11 +223,11 @@ func (j *ruleJSON) decode(limits domain.Limits) (*domain.Rule, error) {
 	if err != nil {
 		return nil, err
 	}
-	mode, err := parseName("mode", modeNames, j.Mode)
+	mode, err := parseName("mode", domain.ModeNames, j.Mode)
 	if err != nil {
 		return nil, err
 	}
-	rearm, err := parseName("rearm", rearmNames, j.Rearm)
+	rearm, err := parseName("rearm", domain.RearmNames, j.Rearm)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +237,7 @@ func (j *ruleJSON) decode(limits domain.Limits) (*domain.Rule, error) {
 	}
 	r := &domain.Rule{
 		ID: ulid.Make().String(), Owner: j.Owner, Symbol: upperASCII(j.Symbol), Series: series, Pair: pair,
-		Mode: domain.Mode(mode), Rearm: domain.Rearm(rearm), Cooldown: cooldown,
+		Mode: mode, Rearm: rearm, Cooldown: cooldown,
 	}
 	if j.Level == nil {
 		return nil, errors.New("level: must be given")
@@ -287,7 +270,7 @@ func (j *pairJSON) decode() (*domain.PairSpec, error) {
 	if j.Pair != nil {
 		return nil, errors.New("pair.pair: a pair of a pair is not supported")
 	}
-	op, err := parseName("pair.op", opNames, j.Op)
+	op, err := parseName("pair.op", domain.OpNames, j.Op)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +278,7 @@ func (j *pairJSON) decode() (*domain.PairSpec, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &domain.PairSpec{Op: domain.PairOp(op), OtherSymbol: upperASCII(j.Symbol), Other: other}, nil
+	return &domain.PairSpec{Op: op, OtherSymbol: upperASCII(j.Symbol), Other: other}, nil
 }
 
 func (j *conditionJSON) decode(field string) (c domain.Condition, err error) {
@@ -315,11 +298,11 @@ func (j *conditionJSON) decode(field string) (c domain.Condition, err error) {
 
 // decode names the series field in its errors.
 func (j *seriesJSON) decode(field string) (s domain.SeriesSpec, err error) {
-	kind, err := parseName(field+".kind", kindNames, j.Kind)
+	kind, err := parseName(field+".kind", domain.KindNames, j.Kind)
 	if err != nil {
 		return s, err
 	}
-	s.Kind, s.N = domain.SeriesKind(kind), j.N
+	s.Kind, s.N = kind, j.N
 	if s.Window, err = parseMS(field+".window_ms", j.WindowMS); err != nil {
 		return s, err
 	}
@@ -334,23 +317,23 @@ func (j *seriesJSON) decode(field string) (s domain.SeriesSpec, err error) {
 		return s, fmt.Errorf("%s.base: not used by kind %q", field, j.Kind)
 	}
 	if s.Kind == domain.KindPctChange {
-		base, err := parseName(field+".base", baseNames, j.Base)
+		base, err := parseName(field+".base", domain.BaseNames, j.Base)
 		if err != nil {
 			return s, err
 		}
-		s.Base = domain.BaseKind(base)
+		s.Base = base
 	}
 	return s, nil
 }
 
 func encodeRule(r *domain.Rule) storedRuleJSON {
 	out := storedRuleJSON{ID: r.ID, ruleJSON: ruleJSON{
-		Owner: r.Owner, Symbol: r.Symbol, Mode: modeNames[r.Mode], Level: &r.Level,
-		Rearm: rearmNames[r.Rearm], CooldownMS: r.Cooldown / nsPerMS,
+		Owner: r.Owner, Symbol: r.Symbol, Mode: domain.ModeNames.Of(r.Mode), Level: &r.Level,
+		Rearm: domain.RearmNames.Of(r.Rearm), CooldownMS: r.Cooldown / nsPerMS,
 		Series: encodeSeries(r.Series),
 	}}
 	if p := r.Pair; p != nil {
-		out.Pair = &pairJSON{Op: opNames[p.Op], Symbol: p.OtherSymbol, Series: encodeSeries(p.Other)}
+		out.Pair = &pairJSON{Op: domain.OpNames.Of(p.Op), Symbol: p.OtherSymbol, Series: encodeSeries(p.Other)}
 	}
 	for i := range r.All {
 		c := &r.All[i]
@@ -364,19 +347,19 @@ func encodeRule(r *domain.Rule) storedRuleJSON {
 }
 
 func encodeSeries(s domain.SeriesSpec) seriesJSON {
-	out := seriesJSON{Kind: kindNames[s.Kind], N: s.N, WindowMS: s.Window / nsPerMS}
+	out := seriesJSON{Kind: domain.KindNames.Of(s.Kind), N: s.N, WindowMS: s.Window / nsPerMS}
 	if s.Kind == domain.KindPctChange {
-		out.Base = baseNames[s.Base]
+		out.Base = domain.BaseNames.Of(s.Base)
 	}
 	return out
 }
 
-func parseName(field string, names []string, s string) (int, error) {
-	i := slices.Index(names, s)
-	if i < 0 {
-		return 0, fmt.Errorf("%s: %q is not one of %s", field, s, strings.Join(names, ", "))
+func parseName[T ~uint8](field string, names domain.Names[T], s string) (T, error) {
+	v, ok := names.Parse(s)
+	if !ok {
+		return 0, fmt.Errorf("%s: %q is not one of %s", field, s, names)
 	}
-	return i, nil
+	return v, nil
 }
 
 func parseMS(field string, ms int64) (ns int64, err error) {

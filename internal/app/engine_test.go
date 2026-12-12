@@ -330,6 +330,12 @@ func TestRejectedRulesLeaveNoTrace(t *testing.T) {
 			t.Errorf("an update changed the symbol to %s", symbol)
 		}
 	}
+	// A newer program may have stored such a rule.
+	unknown := every("m", "AAPL", 100)
+	unknown.Mode = 200
+	if _, err := e.CreateRules(t.Context(), []*domain.Rule{every("new", "AAPL", 100), unknown}); err == nil {
+		t.Error("no error for a mode that nothing implements")
+	}
 	// The engine makes call 1. One shard refuses this command, the other three apply it.
 	refusedCalls.Store(0)
 	refused := every("w", "*", 100)

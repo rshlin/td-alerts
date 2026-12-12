@@ -62,6 +62,16 @@ func TestValidateRejectsUnevaluableRules(t *testing.T) {
 		{"condition on an ema of nothing", "all[0].series.n", func(r *Rule) {
 			r.All = []Condition{{Series: SeriesSpec{Kind: KindEMA}}}
 		}},
+		{"unknown mode", "mode", func(r *Rule) { r.Mode = modeCount }},
+		{"unknown rearm", "rearm", func(r *Rule) { r.Rearm = rearmCount }},
+		{"unknown kind", "series.kind", func(r *Rule) { r.Series.Kind = kindCount }},
+		{"unknown base", "series.base", func(r *Rule) {
+			r.Series = SeriesSpec{Kind: KindPctChange, Window: resolution, Base: baseCount}
+		}},
+		{"pair with an unknown op", "pair.op", func(r *Rule) { r.Pair = &PairSpec{OtherSymbol: "MSFT", Op: opCount} }},
+		{"condition on an unknown kind", "all[0].series.kind", func(r *Rule) {
+			r.All = []Condition{{Series: SeriesSpec{Kind: kindCount}}}
+		}},
 		{"cooldown", "cooldown", func(r *Rule) { r.Rearm, r.Cooldown = Cooldown, resolution-1 }},
 	}
 	for _, tt := range tests {
