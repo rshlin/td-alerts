@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,5 +64,24 @@ func TestListAlertsPassesErrors(t *testing.T) {
 	boom := errors.New("boom")
 	if _, err := New(&fakeService{err: boom}).ListAlerts(context.Background(), api.ListAlertsRequestObject{}); !errors.Is(err, boom) {
 		t.Errorf("err = %v, want boom", err)
+	}
+}
+
+// A news alert's values carry title and url as strings next to the numbers.
+func TestListAlertsMergesTextIntoValues(t *testing.T) {
+	at := time.Date(2026, 12, 3, 14, 57, 0, 0, time.UTC)
+	svc := &fakeService{out: []domain.Alert{{
+		ID: "a1", UserID: "u1", RuleID: "r1", Symbol: "AAPL", TriggeredAt: at, DetectedAt: at,
+		Values: map[condition.OperandKey]float64{"price": 280.5},
+		Text:   map[string]string{"news_id": "20261203FL11710", "title": "Title", "url": "https://example.com/r"},
+	}}}
+	resp, err := New(svc).ListAlerts(context.Background(), api.ListAlertsRequestObject{UserId: "u1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(resp)
+	want := `"values":{"news_id":"20261203FL11710","price":280.5,"title":"Title","url":"https://example.com/r"}`
+	if !strings.Contains(string(b), want) {
+		t.Errorf("body = %s, want it to contain %s", b, want)
 	}
 }

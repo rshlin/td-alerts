@@ -347,7 +347,8 @@ components:
               type: number
               format: double
               minimum: 0
-              description: Also count news published up to this many hours before the rule was created.
+              maximum: 720
+              description: Also count news published up to this many hours (at most 720, 30 days) before the rule was created.
     Operator:
       type: string
       description: |

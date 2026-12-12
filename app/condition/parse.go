@@ -180,6 +180,11 @@ func (p *Parser) parseOperandAt(path string, obj map[string]json.RawMessage, key
 	return p.parseOperand(path, raw)
 }
 
+// MaxNewsAgeHours caps a news leaf's max_age_hours. A symbol's press releases are read with one
+// request for all its rules from the earliest start, so one rule reaching far back would make every
+// poll of the symbol read (and pay for) years of pages.
+const MaxNewsAgeHours = 720
+
 func (p *Parser) parseNews(path string, raw json.RawMessage, ops *[]operand) (node, error) {
 	obj, err := object(path, raw)
 	if err != nil {
@@ -196,6 +201,10 @@ func (p *Parser) parseNews(path string, raw json.RawMessage, ops *[]operand) (no
 		}
 		if hours < 0 {
 			return nil, errorf(path+".max_age_hours", "%s is negative; use 0 or more hours", formatNumber(hours))
+		}
+		if hours > MaxNewsAgeHours {
+			return nil, errorf(path+".max_age_hours", "%s is more than %d; use at most %d hours (30 days)",
+				formatNumber(hours), MaxNewsAgeHours, MaxNewsAgeHours)
 		}
 		desc.MaxAgeHours = hours
 	}
