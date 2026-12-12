@@ -1,0 +1,7 @@
+# oapi-codegen configuration for the gin router, strict server and embedded spec; run `go generate ./...` from the module root.
+package: api
+output: server.gen.go
+generate:
+  gin-server: true
+  strict-server: true
+  embedded-spec: true

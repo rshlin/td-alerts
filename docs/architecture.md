@@ -7,7 +7,7 @@ controller,repository,worker}`; each layer is its own Go package, so the compile
 ## Layer map
 
 ```
-api/openapi.yaml --go generate--> app/api/api.gen.go (types, gin routes, strict server, embedded spec)
+api/openapi.yaml --go generate--> app/api/types.gen.go (DTOs) + app/api/server.gen.go (gin routes, strict server, embedded spec)
 cmd/td-alerts/main.go -> app/cli (cobra: serve) -> app/server (gin.New + explicit middleware)
 
 app/condition    core: condition AST, parsing, operand and operator registries, three-valued Eval
