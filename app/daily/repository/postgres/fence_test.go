@@ -13,6 +13,7 @@ import (
 
 	alerts "td-alerts/app/alerts/domain"
 	clusterdomain "td-alerts/app/cluster/domain"
+	clusterpg "td-alerts/app/cluster/repository/postgres"
 	cluster "td-alerts/app/cluster/service"
 	"td-alerts/app/condition"
 	"td-alerts/app/daily/domain"
@@ -123,6 +124,31 @@ func TestFencedCommitLeavesTheCursorUnchanged(t *testing.T) {
 	}
 	if n := count(t, read, `SELECT count(*) FROM alerts WHERE symbol = 'AAPL'`) + count(t, read, `SELECT count(*) FROM rule_state WHERE symbol = 'AAPL'`); n != 2 {
 		t.Errorf("%d AAPL alert/state rows, want 2", n)
+	}
+}
+
+// With the cluster's own fence, a commit of a symbol whose lease another instance holds, or whose
+// lease of ours has expired, leaves its cursor unchanged; the symbol leased to us is written.
+func TestLeaseFenceLeavesTheCursorUnchanged(t *testing.T) {
+	write, read, _ := pgtest.Open(t)
+	insertRule(t, write, "r1", `["AAPL","MSFT","NVDA"]`)
+	if _, err := write.Exec(`INSERT INTO symbol_leases (symbol, owner, expires_at) VALUES
+		('AAPL', 'me', (extract(epoch from clock_timestamp()) * 1e9)::bigint + 60e9),
+		('MSFT', 'other', (extract(epoch from clock_timestamp()) * 1e9)::bigint + 60e9),
+		('NVDA', 'me', (extract(epoch from clock_timestamp()) * 1e9)::bigint - 1)`); err != nil {
+		t.Fatal(err)
+	}
+	store := dailypg.NewStore(write, read, dailypg.WithFence(clusterpg.FenceFor("me")))
+	err := store.Commit(t.Context(), pass("r1", day0, "AAPL", "MSFT", "NVDA"))
+	var fenced clusterdomain.ErrFenced
+	if !errors.As(err, &fenced) || !slices.Equal(fenced.Symbols, []string{"MSFT", "NVDA"}) {
+		t.Fatalf("err = %v, want ErrFenced{MSFT, NVDA}", err)
+	}
+	if n := count(t, read, `SELECT count(*) FROM daily_cursors WHERE symbol <> 'AAPL'`) + count(t, read, `SELECT count(*) FROM alerts WHERE symbol <> 'AAPL'`); n != 0 {
+		t.Errorf("%d rows of fenced symbols written", n)
+	}
+	if got := cursor(t, read, "r1", "AAPL"); got != "2026-11-02" {
+		t.Errorf("AAPL cursor %s, want 2026-11-02", got)
 	}
 }
 
