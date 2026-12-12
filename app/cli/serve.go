@@ -18,6 +18,7 @@ import (
 	"td-alerts/app/platform/sqlite"
 	rulesservice "td-alerts/app/rules/service"
 	"td-alerts/app/server"
+	streamservice "td-alerts/app/stream/service"
 )
 
 func newServeCommand() *cobra.Command {
@@ -58,10 +59,18 @@ type wiring struct {
 	marketData *marketdata.Service
 	// dailyData is the daily candle and fundamentals cache over marketData, for daily rules and backtests.
 	dailyData *marketdata.Daily
-	// parser reads conditions against the one indicator catalog; wireRules builds it, the others share it.
+	// parser reads conditions against the one indicator catalog; wireStream builds it first, the others share it.
 	parser *condition.Parser
 	// rules is the rules service; wireRules builds it, the daily backtest reads rules through it.
 	rules *rulesservice.Service
+	// engine is the stream engine, restored from the database by wireStream before anything serves;
+	// rules create and delete through it, and the live feed reads Wanted and sets warm-up on it.
+	engine *streamservice.Engine
+	// stream applies ticks to the engine and commits every step: eval ticks and the live feed use it.
+	stream *streamservice.Stream
+	// ruleChanged are called after every rule create or delete; the daily and news workers append
+	// their wake-up here.
+	ruleChanged []func()
 	// workers run beside the HTTP server until the context is done; a worker that returns, with or
 	// without an error, stops the whole process.
 	workers []worker
@@ -92,7 +101,7 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	}})
 	w := &wiring{cfg: cfg, logger: logger, db: db, metrics: metrics.New(), readiness: readiness}
 	w.controllers.Health = server.Health{Readiness: readiness, Logger: logger}
-	for _, wire := range []func(*wiring) error{wireRules, wireAlerts, wireStream, wireMarketData, wireDaily, wireNews} {
+	for _, wire := range []func(*wiring) error{wireStream, wireRules, wireAlerts, wireMarketData, wireDaily, wireNews} {
 		if err := wire(w); err != nil {
 			return err
 		}

@@ -18,6 +18,7 @@ func TestHandlerExposesRecordedValues(t *testing.T) {
 	m.Reconnected()
 	m.DataAge(2 * time.Second)
 	m.PendingSymbols(7)
+	m.RuleSkipped()
 
 	rec := httptest.NewRecorder()
 	m.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
@@ -31,6 +32,7 @@ func TestHandlerExposesRecordedValues(t *testing.T) {
 		"tdalerts_feed_reconnects_total 1",
 		"tdalerts_feed_data_age_seconds 2",
 		"tdalerts_feed_pending_symbols 7",
+		"tdalerts_rules_skipped_total 1",
 		"go_goroutines",
 	} {
 		if !strings.Contains(string(body), line) {

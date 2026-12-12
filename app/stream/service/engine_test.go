@@ -348,14 +348,14 @@ func TestLivePairsWarmUntilCleared(t *testing.T) {
 		return domain.Candle{Symbol: live, Interval: "1min", Bar: indicator.Bar{Start: t0.Add(time.Duration(min) * time.Minute), Open: c, High: c, Low: c, Close: c}}
 	}
 	e := newEngine(t, service.DefaultConfig())
-	err := e.Restore(service.Snapshot{
+	skipped := e.Restore(service.Snapshot{
 		Rules:   []rules.Rule{def},
 		States:  []rules.RuleState{{RuleID: "r1", Symbol: live, Active: true}},
 		Symbols: []domain.SymbolState{{Symbol: live, LastTick: t0.Add(2 * time.Minute), LastPrice: 50}},
 		Bars:    []domain.Candle{bar(0, 50), bar(1, 50), bar(2, 50)},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if len(skipped) != 0 {
+		t.Fatal(skipped)
 	}
 	step := apply(t, e, tk(live, 600, 50))
 	if len(step.Alerts) != 0 || len(step.RuleStates) != 0 {
@@ -525,8 +525,8 @@ func TestRestoreContinuesLikeUninterrupted(t *testing.T) {
 		}
 
 		restored := newEngine(t, cfg)
-		if err := restored.Restore(snap); err != nil {
-			t.Fatal(err)
+		if skipped := restored.Restore(snap); len(skipped) != 0 {
+			t.Fatal(skipped)
 		}
 		got := run(restored, split, len(events), nil)
 		if !slices.Equal(got, want) {

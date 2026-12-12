@@ -2,25 +2,57 @@ package cli
 
 import (
 	"context"
+	"log/slog"
+	"os"
 
-	"td-alerts/app/platform/apperr"
+	"td-alerts/app/condition"
+	"td-alerts/app/indicator"
 	stream "td-alerts/app/stream/controller"
-	"td-alerts/app/stream/domain"
+	"td-alerts/app/stream/repository"
+	"td-alerts/app/stream/service"
 )
 
-// streamConfig holds the stream module settings, read from STREAM_* variables.
-type streamConfig struct{}
-
-func wireStream(w *wiring) error {
-	// HOOK(5a): replace pendingIngest with the durable Apply+Commit service from task 5a
-	// (it must satisfy stream.Ingest) when merging; nothing else here changes.
-	w.controllers.StreamController = stream.New(pendingIngest{}, nil)
-	return nil
+// streamConfig holds the stream module settings, read from STREAM_* variables (MAX_IDLE_SYMBOLS,
+// FLUSH_INTERVAL).
+type streamConfig struct {
+	service.Config
 }
 
-// pendingIngest stands in until 5a lands: POST /eval/ticks validates its input and then answers 503.
-type pendingIngest struct{}
-
-func (pendingIngest) Ingest(context.Context, []domain.Tick) (int, error) {
-	return 0, apperr.New(apperr.Unavailable, "tick ingestion is not wired yet")
+// wireStream runs first: it builds the shared condition parser and the stream engine, restores the
+// engine from the database before the HTTP server or any worker starts, serves POST /eval/ticks
+// through the durable stream, and runs the flush of live ticks as a worker.
+func wireStream(w *wiring) error {
+	catalog, err := indicator.LoadCatalog()
+	if err != nil {
+		return err
+	}
+	w.parser = condition.NewParser(catalog)
+	logger := w.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	cfg := w.cfg.Stream.Config
+	store := repository.NewStore(w.db.Write)
+	snap, err := store.Load(context.Background())
+	if err != nil {
+		return err
+	}
+	w.engine = service.New(cfg, w.parser, service.Deps{})
+	for _, sk := range w.engine.Restore(snap) {
+		// The rule stays stored and listed; it is not evaluated until it compiles again.
+		logger.Error("stored rule skipped: it no longer compiles", "rule_id", sk.RuleID, "user_id", sk.UserID, "err", sk.Err)
+		if w.metrics != nil {
+			w.metrics.RuleSkipped()
+		}
+	}
+	logger.Info("stream restored", "rules", len(snap.Rules), "rule_states", len(snap.States),
+		"symbols", len(snap.Symbols), "bars", len(snap.Bars))
+	w.stream = service.NewStream(cfg, w.engine, store, func(err error) {
+		// Memory is ahead of the disk: stop at once, scripts/run.sh restarts from the disk.
+		logger.Error("stopping", "err", err)
+		os.Exit(1)
+	})
+	w.workers = append(w.workers, worker{name: "stream flush", run: w.stream.Run})
+	w.controllers.StreamController = stream.New(w.stream, nil)
+	return nil
 }

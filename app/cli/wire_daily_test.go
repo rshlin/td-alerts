@@ -20,6 +20,7 @@ import (
 	"td-alerts/app/platform/secret"
 	"td-alerts/app/platform/sqlite"
 	"td-alerts/app/server"
+	streamservice "td-alerts/app/stream/service"
 	"td-alerts/internal/tdstub"
 )
 
@@ -72,10 +73,11 @@ func dailyAPI(t *testing.T, restURL string) string {
 		t.Fatal(err)
 	}
 	w := &wiring{db: db, marketData: md}
+	w.cfg.Stream.Config = streamservice.DefaultConfig()
 	if w.dailyData, err = marketdata.NewDaily(md, marketdata.DefaultDailyConfig()); err != nil {
 		t.Fatal(err)
 	}
-	for _, wire := range []func(*wiring) error{wireRules, wireDaily} {
+	for _, wire := range []func(*wiring) error{wireStream, wireRules, wireDaily} {
 		if err := wire(w); err != nil {
 			t.Fatal(err)
 		}

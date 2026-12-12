@@ -24,15 +24,19 @@ type Snapshot struct {
 // Restore loads a snapshot into a new engine, before the first Apply. Indicators
 // are rebuilt by replaying the closed bars, and the open candle continues. Each
 // symbol's previous step is its stored last tick with the indicator values after
-// the last closed bar. Live pairs start warming, as after any gap. A rule that
-// fails to compile is an error.
-func (e *Engine) Restore(snap Snapshot) error {
+// the last closed bar. Live pairs start warming, as after any gap.
+//
+// A stored rule that no longer compiles (the catalog or parser changed) is
+// skipped and returned, so the service still starts: the rule stays stored and
+// listed, it is just not evaluated. Its states are ignored.
+func (e *Engine) Restore(snap Snapshot) (skipped []SkippedRule) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, def := range snap.Rules {
 		r, err := e.compile(def)
 		if err != nil {
-			return err
+			skipped = append(skipped, SkippedRule{RuleID: def.ID, UserID: def.UserID, Err: err})
+			continue
 		}
 		if r != nil {
 			e.add(r)
@@ -57,7 +61,13 @@ func (e *Engine) Restore(snap Snapshot) error {
 			s.prev = e.frame(s)
 		}
 	}
-	return nil
+	return skipped
+}
+
+// SkippedRule is a stored rule that Restore could not compile.
+type SkippedRule struct {
+	RuleID, UserID string
+	Err            error
 }
 
 func (e *Engine) restoreBars(candles []domain.Candle) {
