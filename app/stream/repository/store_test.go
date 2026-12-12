@@ -82,4 +82,26 @@ func TestCommitForgetSurvivesRestart(t *testing.T) {
 	if n := count("symbol_state", "symbol = 'BTC/USD'"); n != 1 {
 		t.Errorf("other symbol lost: %d rows", n)
 	}
+
+	// Evict drops the symbol's tick and every bar before the step's own rows, so a
+	// symbol evicted and recreated in one step keeps only its new rows.
+	bar := func(min int, c float64) domain.Candle {
+		return domain.Candle{Symbol: "EVAL:X", Interval: "1min", Bar: indicator.Bar{Start: ts.Truncate(time.Minute).Add(time.Duration(min) * time.Minute), Close: c}}
+	}
+	commit(domain.Step{Symbols: []domain.SymbolState{{Symbol: "EVAL:X", LastTick: ts, LastPrice: 1}}, Bars: []domain.Candle{bar(0, 1), bar(1, 1)}})
+	commit(domain.Step{Evict: []string{"EVAL:X", "EUR/USD"}, Bars: []domain.Candle{bar(5, 2)},
+		Symbols: []domain.SymbolState{{Symbol: "EVAL:X", LastTick: ts, LastPrice: 2}}})
+	for _, c := range []struct {
+		table, where string
+		want         int
+	}{
+		{"bars", "symbol = 'EVAL:X'", 1},
+		{"bars", "symbol = 'EVAL:X' AND close = 2", 1},
+		{"symbol_state", "symbol = 'EVAL:X' AND last_price = 2", 1},
+		{"bars", "symbol = 'EUR/USD'", 0},
+	} {
+		if n := count(c.table, c.where); n != c.want {
+			t.Errorf("%s where %s: %d rows, want %d", c.table, c.where, n, c.want)
+		}
+	}
 }

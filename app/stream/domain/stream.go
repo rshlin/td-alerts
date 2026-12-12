@@ -27,15 +27,22 @@ type SymbolState struct {
 	LastPrice float64
 }
 
-// Candle is a closed bar of one symbol and interval.
+// Candle is a bar of one symbol and interval: a closed one, or the open candle
+// being built. Stores upsert candles by start, so the newest stored candle of a
+// series is always its open one.
 type Candle struct {
 	Symbol   string
 	Interval string
 	Bar      indicator.Bar
 }
 
-// Step is everything one batch of ticks changed. It is written in one transaction.
+// Step is everything one batch of ticks changed. It is written in one transaction,
+// in this order: Evict, then Alerts, RuleStates, Symbols and Bars, then Forget.
 type Step struct {
+	// Evict lists symbols dropped from memory (idle EVAL: symbols): their last
+	// tick and all their bars are deleted first, so a symbol evicted and
+	// recreated in the same step keeps only the new rows.
+	Evict      []string
 	Alerts     []alerts.Alert
 	RuleStates []rules.RuleState
 	Symbols    []SymbolState

@@ -28,6 +28,14 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 		return fmt.Errorf("commit step: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	for _, sym := range step.Evict {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM symbol_state WHERE symbol = ?`, sym); err != nil {
+			return fmt.Errorf("commit step: evict %s: %w", sym, err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM bars WHERE symbol = ?`, sym); err != nil {
+			return fmt.Errorf("commit step: evict %s: %w", sym, err)
+		}
+	}
 	if err := alerts.Insert(ctx, tx, step.Alerts...); err != nil {
 		return fmt.Errorf("commit step: %w", err)
 	}
