@@ -1,5 +1,5 @@
-// Package service puts the alert engine behind its HTTP API. cmd/td-alerts serves it and
-// cmd/bench tests the same one.
+// Package service puts the alert engine behind its HTTP API and the demo page.
+// cmd/td-alerts serves it and cmd/bench tests the same one.
 package service
 
 import (
@@ -17,6 +17,7 @@ import (
 	"td-alerts/internal/adapters/httpapi"
 	"td-alerts/internal/adapters/render"
 	"td-alerts/internal/adapters/rulestore"
+	"td-alerts/internal/adapters/web"
 	"td-alerts/internal/app"
 	"td-alerts/internal/ports"
 )
@@ -50,17 +51,20 @@ func New(s app.Settings) (*Service, error) {
 		Journal: journal, Store: store, NewDecoder: newDecoder(s), Renderer: render.New(),
 	})
 	complete, finish := context.WithCancel(context.Background())
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", web.Page)
+	mux.Handle("/", httpapi.New(httpapi.Deps{
+		Rules: engine, Store: store, Journal: journal,
+		Stats:         func() any { return engine.Stats() },
+		RecordLatency: engine.RecordLatency,
+		TSResolution:  int64(s.TSResolution),
+		Complete:      complete,
+	}))
 	return &Service{
 		Engine:   engine,
 		store:    store,
 		listener: listener,
-		server: httpapi.NewServer(s.HTTPAddr, httpapi.New(httpapi.Deps{
-			Rules: engine, Store: store, Journal: journal,
-			Stats:         func() any { return engine.Stats() },
-			RecordLatency: engine.RecordLatency,
-			TSResolution:  int64(s.TSResolution),
-			Complete:      complete,
-		})),
+		server:   httpapi.NewServer(s.HTTPAddr, mux),
 		complete: finish,
 	}, nil
 }
