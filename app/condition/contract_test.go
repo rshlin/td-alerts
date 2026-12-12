@@ -155,7 +155,7 @@ var contractTable = []struct {
 	{"series_type unknown", `{"left":{"indicator":{"name":"rsi","interval":"1day","series_type":"median"}},"op":"gt","right":{"value":1}}`, semantic},
 	{"series_type number", `{"left":{"indicator":{"name":"rsi","interval":"1day","series_type":1}},"op":"gt","right":{"value":1}}`, semantic},
 	{"unknown output", `{"left":{"indicator":{"name":"bbands","interval":"1day","output":"upper"}},"op":"gt","right":{"value":1}}`, semantic},
-	{"no default output", `{"left":{"indicator":{"name":"stoch","interval":"1day"}},"op":"gt","right":{"value":1}}`, semantic},
+	{"stream multi-line without output", `{"left":{"indicator":{"name":"stoch","interval":"1h"}},"op":"gt","right":{"value":1}}`, semantic},
 	{"bool param word", `{"left":{"indicator":{"name":"dpo","interval":"1day","centered":"yes"}},"op":"gt","right":{"value":1}}`, semantic},
 	{"stream with 1day", `{"all":[{"left":{"indicator":{"name":"rsi","interval":"5min"}},"op":"lt","right":{"value":30}},{"left":{"indicator":{"name":"sma","interval":"1day"}},"op":"lt","right":{"price":{}}}]}`, semantic},
 	{"stream with field", `{"all":[{"left":{"field":"statistics.valuations_metrics.trailing_pe"},"op":"lt","right":{"value":30}},{"left":{"indicator":{"name":"rsi","interval":"1min"}},"op":"lt","right":{"value":30}}]}`, semantic},

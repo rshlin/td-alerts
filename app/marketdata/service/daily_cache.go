@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,6 +20,9 @@ type table struct {
 	meta  tableMeta
 	dates []time.Time // UTC midnight of each row's date
 	cols  map[string][]float64
+	// first is the first output key of the newest row, in the answer's document order ("" when
+	// there are no rows): the line an indicator without `output` reads.
+	first string
 }
 
 type tableMeta struct {
@@ -45,6 +50,13 @@ func parseTable(body []byte) (table, error) {
 	}
 	n := len(doc.Values)
 	t := table{meta: doc.Meta, dates: make([]time.Time, n), cols: map[string][]float64{}}
+	if n > 0 {
+		first, err := firstOutput(body)
+		if err != nil {
+			return table{}, fmt.Errorf("daily answer: %w", err)
+		}
+		t.first = first
+	}
 	for k, row := range doc.Values {
 		i := n - 1 - k
 		raw, _ := row["datetime"].(string)
@@ -180,4 +192,34 @@ func sweep[E any](m map[string]E, next *int, now time.Time, expires func(E) time
 		}
 	}
 	*next = 2 * len(m)
+}
+
+// firstOutput returns the first key of the first row of "values" other than datetime, in document
+// order; a Go map would lose it.
+func firstOutput(body []byte) (string, error) {
+	var doc struct {
+		Values []json.RawMessage `json:"values"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil || len(doc.Values) == 0 {
+		return "", err
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc.Values[0]))
+	if _, err := dec.Token(); err != nil { // {
+		return "", err
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		key, _ := tok.(string)
+		if key != "datetime" {
+			return key, nil
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return "", err
+		}
+	}
+	return "", nil
 }

@@ -44,8 +44,11 @@ func (i *macd) Update(bar Bar) {
 }
 
 func (i *macd) Value(output string) (float64, bool) {
+	if output == "" {
+		output = DefaultOutput("macd")
+	}
 	switch output {
-	case "macd", "":
+	case "macd":
 		return i.macd, i.hasLine
 	case "macd_signal":
 		return i.sig, i.hasLine

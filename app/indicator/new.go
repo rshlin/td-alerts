@@ -19,13 +19,14 @@ var priceOf = map[string]price{
 var catalog = sync.OnceValues(LoadCatalog)
 
 // DefaultOutput returns the output Value reads when given an empty name: macd for
-// macd, middle_band for bbands, the only output otherwise.
+// macd, upper_band for bbands (the first line, as the organisers specified), the
+// name itself otherwise. It is the single definition of the defaults.
 func DefaultOutput(name string) string {
 	switch name {
 	case "macd":
 		return "macd"
 	case "bbands":
-		return "middle_band"
+		return "upper_band"
 	}
 	return name
 }

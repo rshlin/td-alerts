@@ -19,8 +19,11 @@ func (i *bbands) Value(output string) (float64, bool) {
 	n := float64(len(i.win.buf))
 	mid := i.win.sum / n
 	dev := math.Sqrt(max(0, i.win.sumSq/n-mid*mid))
+	if output == "" {
+		output = DefaultOutput("bbands")
+	}
 	switch output {
-	case "middle_band", "":
+	case "middle_band":
 		return mid, true
 	case "upper_band":
 		return mid + i.sd*dev, true
