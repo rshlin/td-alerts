@@ -39,9 +39,14 @@ type Deps struct {
 	// a shutdown does not report wanted symbols. The previous tick of each reported
 	// symbol is stale from then on.
 	OnUnsubscribed func(symbols []string)
-	Now            func() time.Time // [time.Now]
-	Log            *slog.Logger     // [slog.Default()]
-	Metrics        Metrics          // [none]
+	// OnSubscribed gets the symbols the server confirmed a subscription of, from
+	// the reader goroutine, before any of their ticks on that subscription: on
+	// every connection, and when a symbol gets a slot back. There may be a gap
+	// since their previous tick.
+	OnSubscribed func(symbols []string)
+	Now          func() time.Time // [time.Now]
+	Log          *slog.Logger     // [slog.Default()]
+	Metrics      Metrics          // [none]
 }
 
 // Client keeps one connection to the price stream and a desired set of symbols.
@@ -50,6 +55,7 @@ type Client struct {
 	apiKey  secret.Secret
 	onTick  func(ctx context.Context, t domain.Tick)
 	onUnsub func([]string)
+	onSub   func([]string)
 	now     func() time.Time
 	log     *slog.Logger
 	met     Metrics
@@ -80,7 +86,7 @@ func New(cfg Config, apiKey secret.Secret, onTick func(ctx context.Context, t do
 		deps.Log = slog.Default()
 	}
 	return &Client{
-		cfg: cfg, apiKey: apiKey, onTick: onTick, onUnsub: deps.OnUnsubscribed, now: deps.Now, log: deps.Log.With("component", "stream-ws"), met: deps.Metrics,
+		cfg: cfg, apiKey: apiKey, onTick: onTick, onUnsub: deps.OnUnsubscribed, onSub: deps.OnSubscribed, now: deps.Now, log: deps.Log.With("component", "stream-ws"), met: deps.Metrics,
 		wanted: map[string]int{},
 	}
 }
@@ -453,6 +459,12 @@ func (c *Client) handle(ctx context.Context, m message) {
 		}
 		c.onTick(ctx, domain.Tick{Symbol: m.Symbol, Price: m.Price, TS: time.Unix(m.Timestamp, 0).UTC(), ReceivedAt: c.now()})
 	case "subscribe-status":
+		var added []string
+		defer func() {
+			if len(added) > 0 && c.onSub != nil {
+				c.onSub(added)
+			}
+		}()
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		st := c.conn
@@ -462,6 +474,9 @@ func (c *Client) handle(ctx context.Context, m message) {
 		for _, s := range m.Success {
 			delete(st.subSent, s.Symbol)
 			delete(st.limited, s.Symbol)
+			if !st.subscribed[s.Symbol] {
+				added = append(added, s.Symbol)
+			}
 			st.subscribed[s.Symbol] = true
 		}
 		for _, s := range m.Fails {

@@ -4,9 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"time"
 
 	"td-alerts/app/condition"
 	"td-alerts/app/indicator"
+	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/server"
 	stream "td-alerts/app/stream/controller"
 	"td-alerts/app/stream/repository"
@@ -15,7 +17,7 @@ import (
 )
 
 // streamConfig holds the stream module settings, read from STREAM_* variables (MAX_IDLE_SYMBOLS,
-// FLUSH_INTERVAL).
+// FLUSH_INTERVAL, WARMUP_RETRY, WARMUP_SETTLE, WARMUP_CONCURRENCY).
 type streamConfig struct {
 	service.Config
 }
@@ -85,4 +87,24 @@ func wireFeed(w *wiring, logger *slog.Logger) {
 		w.readiness.Register(server.Check{Name: "feed", Func: feed.Ready})
 	}
 	w.workers = append(w.workers, worker{name: "stream feed", run: feed.Run})
+}
+
+// wireWarmUp runs after wireMarketData: the warm-up worker fetches /time_series for the live pairs that
+// warm up (new, restored, or after a gap) at warm-up priority and merges the bars into the engine.
+func wireWarmUp(w *wiring) error {
+	logger := w.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	warm := service.NewWarmUp(w.cfg.Stream.Config, w.stream, warmUpHistory{w.marketData}, service.WarmUpDeps{Log: logger})
+	w.workers = append(w.workers, worker{name: "stream warm-up", run: warm.Run})
+	return nil
+}
+
+// warmUpHistory is the warm-up's History over the market data service.
+type warmUpHistory struct{ md *marketdata.Service }
+
+func (h warmUpHistory) Bars(ctx context.Context, symbol, interval string, size int) ([]indicator.Bar, time.Time, error) {
+	r, err := h.md.Intraday(ctx, symbol, interval, size)
+	return r.Bars, r.Sent, err
 }

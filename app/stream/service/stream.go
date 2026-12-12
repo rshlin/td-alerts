@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"td-alerts/app/indicator"
 	rules "td-alerts/app/rules/domain"
 	"td-alerts/app/stream/domain"
 )
@@ -113,6 +114,26 @@ func (s *Stream) Change(ctx context.Context, change rules.Change, persist func(c
 	return s.commitNow(ctx, s.engine.Forget(nil))
 }
 
+// Merge ends a warm-up with the API's bars (see Engine.Merge) and commits the
+// rewritten series before it returns.
+func (s *Stream) Merge(ctx context.Context, p WarmPair, bars []indicator.Bar, sent time.Time) (MergeResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return 0, s.err
+	}
+	res, step := s.engine.Merge(p, bars, sent)
+	if res != MergeDone {
+		return res, nil
+	}
+	return res, s.commitNow(ctx, step)
+}
+
+// Resume tells the engine the feed subscribed the symbols again, so a gap
+// since their last tick warms up the pairs it crossed (see Engine.Resume). Call
+// it in order with the ticks.
+func (s *Stream) Resume(symbols []string) { s.engine.Resume(symbols) }
+
 // Flush commits the pending live Steps, if any.
 func (s *Stream) Flush(ctx context.Context) error {
 	s.mu.Lock()
@@ -192,7 +213,7 @@ func (s *Stream) fail(err error) {
 // deferrable reports whether step holds only last ticks and candles of live
 // symbols, which may wait for the next flush.
 func deferrable(step domain.Step) bool {
-	if len(step.Alerts) > 0 || len(step.RuleStates) > 0 || len(step.Evict) > 0 || len(step.Forget) > 0 {
+	if len(step.Alerts) > 0 || len(step.RuleStates) > 0 || len(step.Evict) > 0 || len(step.Rewrite) > 0 || len(step.Forget) > 0 {
 		return false
 	}
 	for _, st := range step.Symbols {
@@ -204,7 +225,7 @@ func deferrable(step domain.Step) bool {
 }
 
 func empty(step domain.Step) bool {
-	return len(step.Evict) == 0 && len(step.Alerts) == 0 && len(step.RuleStates) == 0 &&
+	return len(step.Evict) == 0 && len(step.Rewrite) == 0 && len(step.Alerts) == 0 && len(step.RuleStates) == 0 &&
 		len(step.Symbols) == 0 && len(step.Bars) == 0 && len(step.Forget) == 0
 }
 

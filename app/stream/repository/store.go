@@ -38,6 +38,11 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 			return fmt.Errorf("commit step: evict %s: %w", sym, err)
 		}
 	}
+	for _, k := range step.Rewrite {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM bars WHERE symbol = ? AND interval = ?`, k.Symbol, k.Interval); err != nil {
+			return fmt.Errorf("commit step: rewrite %s %s: %w", k.Symbol, k.Interval, err)
+		}
+	}
 	if err := alerts.Insert(ctx, tx, step.Alerts...); err != nil {
 		return fmt.Errorf("commit step: %w", err)
 	}

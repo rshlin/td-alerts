@@ -56,10 +56,11 @@ func liveStub(t *testing.T, stocks int) (string, *tdstub.WSServer) {
 	return "ws" + strings.TrimPrefix(ts.URL, "http") + tdstub.WSPath, srv
 }
 
-// liveWiring wires the stream and the rules over the database at path with the
-// feed pointed at url, and runs the workers (flush and feed) until stop or the
-// end of the test; stop shuts them down gracefully and closes the database.
-func liveWiring(t *testing.T, url, path string) (w *wiring, stop func()) {
+// liveWiring wires the stream and the rules (then more, in order) over the
+// database at path with the feed pointed at url, and runs the workers (flush and
+// feed) until stop or the end of the test; stop shuts them down gracefully and
+// closes the database.
+func liveWiring(t *testing.T, url, path string, more ...func(*wiring) error) (w *wiring, stop func()) {
 	t.Helper()
 	db, err := sqlite.Open(context.Background(), path)
 	if err != nil {
@@ -71,7 +72,7 @@ func liveWiring(t *testing.T, url, path string) (w *wiring, stop func()) {
 		BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
 		ReconcileEvery: 20 * time.Millisecond, LimitRetry: 200 * time.Millisecond, MaxSymbols: 500}
 	w.cfg.MarketData.Client.APIKey = "k"
-	for _, wire := range []func(*wiring) error{wireStream, wireRules} {
+	for _, wire := range append([]func(*wiring) error{wireStream, wireRules}, more...) {
 		if err := wire(w); err != nil {
 			t.Fatal(err)
 		}

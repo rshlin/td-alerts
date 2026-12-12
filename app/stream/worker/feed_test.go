@@ -18,12 +18,15 @@ type fakeStream struct {
 	mu     sync.Mutex
 	ticks  []domain.Tick
 	forgot [][]string
+	// events is "tick SYMBOL" and "resume SYMBOL" in the order they came.
+	events []string
 	onTick func(domain.Tick) error
 }
 
 func (s *fakeStream) OnTick(ctx context.Context, t domain.Tick) error {
 	s.mu.Lock()
 	s.ticks = append(s.ticks, t)
+	s.events = append(s.events, "tick "+t.Symbol)
 	answer := s.onTick
 	s.mu.Unlock()
 	if answer != nil {
@@ -37,6 +40,20 @@ func (s *fakeStream) Forget(_ context.Context, symbols []string) error {
 	s.forgot = append(s.forgot, slices.Clone(symbols))
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *fakeStream) Resume(symbols []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sym := range symbols {
+		s.events = append(s.events, "resume "+sym)
+	}
+}
+
+func (s *fakeStream) log() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.events)
 }
 
 func (s *fakeStream) got() ([]domain.Tick, [][]string) {
@@ -209,6 +226,29 @@ func TestFeedKeepsWantedTicksAcrossDropAndShutdown(t *testing.T) {
 	if _, forgot := st.got(); len(forgot) != 0 {
 		t.Errorf("forgot %v across a drop and a shutdown, want nothing", forgot)
 	}
+	// Each connection's confirmed subscription is a possible gap for the warm-up.
+	resumed := map[string]int{}
+	for _, e := range st.log() {
+		resumed[e]++
+	}
+	if resumed["resume BTC/USD"] != 2 || resumed["resume EUR/USD"] != 2 {
+		t.Errorf("events %v, want each symbol resumed on both connections", st.log())
+	}
+}
+
+// TestFeedResumesASymbolBeforeItsTicks: the stream learns of the (new)
+// subscription before the first tick on it, so it can check the gap first.
+func TestFeedResumesASymbolBeforeItsTicks(t *testing.T) {
+	srv := newFake(t, 500, allKnown)
+	st := &fakeStream{}
+	f := NewFeed(fastConfig(srv.url()), secret.Secret("key"), st, func() map[string]int { return set("BTC/USD") }, FeedDeps{})
+	runFeed(t, f)
+	waitFor(t, "subscribe", time.Second, func() bool { return slices.Contains(f.client.Subscribed(), "BTC/USD") })
+	srv.push(0, "BTC/USD", 1, 1)
+	waitFor(t, "tick", time.Second, func() bool { ticks, _ := st.got(); return len(ticks) == 1 })
+	if got := st.log(); !slices.Equal(got, []string{"resume BTC/USD", "tick BTC/USD"}) {
+		t.Errorf("events %v", got)
+	}
 }
 
 // TestFeedReadyOnlyWhileConnected: the readiness check follows the connection.
@@ -260,3 +300,5 @@ func (s *blockingStream) OnTick(ctx context.Context, _ domain.Tick) error {
 }
 
 func (s *blockingStream) Forget(context.Context, []string) error { return nil }
+
+func (s *blockingStream) Resume([]string) {}

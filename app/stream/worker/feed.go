@@ -17,6 +17,9 @@ type Stream interface {
 	OnTick(ctx context.Context, tick domain.Tick) error
 	// Forget erases the previous tick of the symbols in memory and on disk.
 	Forget(ctx context.Context, symbols []string) error
+	// Resume marks the symbols subscribed again: a gap since their previous
+	// tick warms up the pairs it crossed.
+	Resume(symbols []string)
 }
 
 // FeedMetrics is what the feed records besides the client's Metrics.
@@ -35,8 +38,10 @@ type FeedDeps struct {
 }
 
 // Feed runs the WebSocket client for the stream engine: the engine's wanted
-// symbols drive the subscriptions, every received tick goes to the stream, and
-// an ended subscription erases the symbol's previous tick.
+// symbols drive the subscriptions, every received tick goes to the stream, an
+// ended subscription erases the symbol's previous tick, and a confirmed one
+// (again after a drop, a restart or a lost slot) is a possible gap the stream
+// warms up.
 type Feed struct {
 	client *Client
 	stream Stream
@@ -54,7 +59,7 @@ func NewFeed(cfg Config, apiKey secret.Secret, stream Stream, wanted func() map[
 		deps.Log = slog.Default()
 	}
 	f := &Feed{stream: stream, wanted: wanted, log: deps.Log.With("component", "stream-feed"), met: deps.Metrics}
-	cdeps := Deps{Now: deps.Now, Log: deps.Log, OnUnsubscribed: f.forget}
+	cdeps := Deps{Now: deps.Now, Log: deps.Log, OnUnsubscribed: f.forget, OnSubscribed: stream.Resume}
 	if deps.Metrics != nil {
 		cdeps.Metrics = deps.Metrics
 	}
