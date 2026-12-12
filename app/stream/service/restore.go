@@ -1,7 +1,6 @@
 package service
 
 import (
-	"time"
 
 	"td-alerts/app/indicator"
 	rules "td-alerts/app/rules/domain"
@@ -90,7 +89,12 @@ func (e *Engine) restoreBars(candles []domain.Candle) {
 		if !ok {
 			continue
 		}
-		s := e.symbol(k.symbol, false, time.Time{})
+		// A symbol the symbols loop evicted (more idle symbols stored than
+		// MaxIdleSymbols now allows) stays evicted: its bars are dropped.
+		s, ok := e.syms[k.symbol]
+		if !ok {
+			continue
+		}
 		ser := s.sym.Track(iv)
 		// Every Step stores the open candle last, so the newest bar is open.
 		bars := grouped[k]
