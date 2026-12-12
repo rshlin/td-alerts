@@ -13,7 +13,8 @@ import (
 	"td-alerts/internal/ports"
 )
 
-// Errors are fixed values to keep a flood of bad messages cheap.
+// Errors are fixed values, so that returning one does not allocate. Only a number that
+// strconv finds out of range allocates, inside strconv.
 var (
 	errSyntax = errors.New("scan: invalid JSON or not an object")
 	errEvent  = errors.New("scan: event is not a string")
@@ -72,44 +73,42 @@ func next(msg []byte, i int, closing byte) (end int, more bool, err error) {
 }
 
 func (d *scanDecoder) object(dst *domain.Batch, msg []byte, i int) (end int, err error) {
-	if end := d.compact(dst, msg, i); end >= 0 {
+	if end := d.plain(dst, msg, i); end >= 0 {
 		return end, nil
 	}
 	return d.general(dst, msg, i)
 }
 
-// The first eight bytes of each key as a little-endian word, and the bytes that must
-// follow them before the value. Those shorter than eight are compared under a mask.
+// The first eight bytes of each key, quotes included, as a little-endian word, and the
+// bytes that must follow them. Keys shorter than eight are compared under a mask.
 const (
-	wordEvent     = '"' | 'e'<<8 | 'v'<<16 | 'e'<<24 | 'n'<<32 | 't'<<40 | '"'<<48 | ':'<<56
+	wordEvent     = '"' | 'e'<<8 | 'v'<<16 | 'e'<<24 | 'n'<<32 | 't'<<40 | '"'<<48
 	wordSymbol    = '"' | 's'<<8 | 'y'<<16 | 'm'<<24 | 'b'<<32 | 'o'<<40 | 'l'<<48 | '"'<<56
 	wordCurrency  = '"' | 'c'<<8 | 'u'<<16 | 'r'<<24 | 'r'<<32 | 'e'<<40 | 'n'<<48 | 'c'<<56
 	wordExchange  = '"' | 'e'<<8 | 'x'<<16 | 'c'<<24 | 'h'<<32 | 'a'<<40 | 'n'<<48 | 'g'<<56
-	wordType      = '"' | 't'<<8 | 'y'<<16 | 'p'<<24 | 'e'<<32 | '"'<<40 | ':'<<48 | '"'<<56
+	wordType      = '"' | 't'<<8 | 'y'<<16 | 'p'<<24 | 'e'<<32 | '"'<<40
 	wordTimestamp = '"' | 't'<<8 | 'i'<<16 | 'm'<<24 | 'e'<<32 | 's'<<40 | 't'<<48 | 'a'<<56
-	wordPrice     = '"' | 'p'<<8 | 'r'<<16 | 'i'<<24 | 'c'<<32 | 'e'<<40 | '"'<<48 | ':'<<56
+	wordPrice     = '"' | 'p'<<8 | 'r'<<16 | 'i'<<24 | 'c'<<32 | 'e'<<40 | '"'<<48
 	wordVolume    = '"' | 'd'<<8 | 'a'<<16 | 'y'<<24 | '_'<<32 | 'v'<<40 | 'o'<<48 | 'l'<<56
-	wordBid       = '"' | 'b'<<8 | 'i'<<16 | 'd'<<24 | '"'<<32 | ':'<<40
-	wordAsk       = '"' | 'a'<<8 | 's'<<16 | 'k'<<24 | '"'<<32 | ':'<<40
-	wordN         = '"' | 'n'<<8 | '"'<<16 | ':'<<24
+	wordBid       = '"' | 'b'<<8 | 'i'<<16 | 'd'<<24 | '"'<<32
+	wordAsk       = '"' | 'a'<<8 | 's'<<16 | 'k'<<24 | '"'<<32
+	wordN         = '"' | 'n'<<8 | '"'<<16
 
-	restEvent     = '"' | 'p'<<8 | 'r'<<16 | 'i'<<24 | 'c'<<32 | 'e'<<40 | '"'<<48 // the value
-	restSymbol    = ':' | '"'<<8                                                   // after currency_quote too
-	restCurrency  = 'y' | '"'<<8 | ':'<<16 | '"'<<24
-	restBase      = 'y' | '_'<<8 | 'b'<<16 | 'a'<<24 | 's'<<32 | 'e'<<40 | '"'<<48 | ':'<<56
+	restCurrency  = 'y' | '"'<<8
+	restBase      = 'y' | '_'<<8 | 'b'<<16 | 'a'<<24 | 's'<<32 | 'e'<<40 | '"'<<48
 	restQuote     = 'y' | '_'<<8 | 'q'<<16 | 'u'<<24 | 'o'<<32 | 't'<<40 | 'e'<<48 | '"'<<56
-	restExchange  = 'e' | '"'<<8 | ':'<<16 | '"'<<24
-	restTimestamp = 'm' | 'p'<<8 | '"'<<16 | ':'<<24
-	restVolume    = 'u' | 'm'<<8 | 'e'<<16 | '"'<<24 | ':'<<32
+	restExchange  = 'e' | '"'<<8
+	restTimestamp = 'm' | 'p'<<8 | '"'<<16
+	restVolume    = 'u' | 'm'<<8 | 'e'<<16 | '"'<<24
 
-	mask1, mask2, mask4 = 1<<8 - 1, 1<<16 - 1, 1<<32 - 1
+	mask2, mask3, mask4 = 1<<16 - 1, 1<<24 - 1, 1<<32 - 1
 	mask5, mask6, mask7 = 1<<40 - 1, 1<<48 - 1, 1<<56 - 1
 )
 
-// compact decodes a price object that is written as the feed writes it: documented
-// keys in any order, no spaces, escapes, nulls or quoted numbers. It returns -1 for
-// everything else, errors included, and then has not changed dst.
-func (d *scanDecoder) compact(dst *domain.Batch, msg []byte, i int) (end int) {
+// plain decodes a price object that has only documented keys, in any order, and no
+// escapes, nulls or quoted numbers. It returns -1 for everything else, errors
+// included, and then has not changed dst.
+func (d *scanDecoder) plain(dst *domain.Batch, msg []byte, i int) (end int) {
 	const gotTime, gotPrice = 1, 2
 	if !hasAt(msg, i, "{") {
 		return -1
@@ -117,80 +116,82 @@ func (d *scanDecoder) compact(dst *domain.Batch, msg []byte, i int) (end int) {
 	var t domain.Tick
 	var symbol, exchange []byte
 	got := 0
+	i++
 	for {
-		i++ // the brace or the comma
+		i = skipSpace(msg, i)
 		word := load8(msg, i)
 		switch word { // no key contains a zero byte, so a match lies inside msg
-		case wordEvent:
-			if load8(msg, i+8)&mask7 != restEvent {
-				return -1
-			}
-			i += 15
 		case wordSymbol:
-			if load8(msg, i+8)&mask2 != restSymbol {
-				return -1
-			}
-			start := i + 10
+			start := valueAt(msg, i+8)
 			if i = plainStringEnd(msg, start); i < 0 {
 				return -1
 			}
-			symbol = msg[start : i-1]
+			symbol = msg[start+1 : i-1]
 		case wordExchange:
-			if load8(msg, i+8)&mask4 != restExchange {
+			if load8(msg, i+8)&mask2 != restExchange {
 				return -1
 			}
-			start := i + 12
+			start := valueAt(msg, i+10)
 			if i = plainStringEnd(msg, start); i < 0 {
 				return -1
 			}
-			exchange = msg[start : i-1]
+			exchange = msg[start+1 : i-1]
 		case wordCurrency:
 			switch rest := load8(msg, i+8); {
-			case rest&mask4 == restCurrency:
-				i += 12
-			case rest == restBase && load8(msg, i+16)&mask1 == '"':
-				i += 17
-			case rest == restQuote && load8(msg, i+16)&mask2 == restSymbol:
-				i += 18
+			case rest&mask2 == restCurrency:
+				i += 10
+			case rest&mask7 == restBase:
+				i += 15
+			case rest == restQuote:
+				i += 16
 			default:
 				return -1
 			}
-			i = plainStringEnd(msg, i)
-		case wordType:
-			i = plainStringEnd(msg, i+8)
+			i = plainStringEnd(msg, valueAt(msg, i))
 		case wordTimestamp:
-			if load8(msg, i+8)&mask4 != restTimestamp {
+			if load8(msg, i+8)&mask3 != restTimestamp {
 				return -1
 			}
-			t.TS, i = parseNanos(msg, i+12)
+			t.TS, i = parseNanos(msg, valueAt(msg, i+11))
 			got |= gotTime
-		case wordPrice:
-			t.Price, i = parseFloat(msg, i+8)
-			got |= gotPrice
 		case wordVolume:
-			if load8(msg, i+8)&mask5 != restVolume {
+			if load8(msg, i+8)&mask4 != restVolume {
 				return -1
 			}
-			t.DayVolume, i = parseFloat(msg, i+13)
+			t.DayVolume, i = parseFloat(msg, valueAt(msg, i+12))
 			t.Flags |= domain.FlagVolume
 		default:
 			switch {
-			case word&mask6 == wordBid:
-				t.Bid, i = parseFloat(msg, i+6)
+			case word&mask7 == wordEvent:
+				if i = valueAt(msg, i+7); load8(msg, i)&mask7 != wordPrice {
+					return -1
+				}
+				i += 7
+			case word&mask7 == wordPrice:
+				t.Price, i = parseFloat(msg, valueAt(msg, i+7))
+				got |= gotPrice
+			case word&mask6 == wordType:
+				i = plainStringEnd(msg, valueAt(msg, i+6))
+			case word&mask5 == wordBid:
+				t.Bid, i = parseFloat(msg, valueAt(msg, i+5))
 				t.Flags |= domain.FlagBid
-			case word&mask6 == wordAsk:
-				t.Ask, i = parseFloat(msg, i+6)
+			case word&mask5 == wordAsk:
+				t.Ask, i = parseFloat(msg, valueAt(msg, i+5))
 				t.Flags |= domain.FlagAsk
-			case word&mask4 == wordN:
-				t.N, i = parseUint(msg, i+4)
+			case word&mask3 == wordN:
+				t.N, i = parseUint(msg, valueAt(msg, i+3))
 			default:
 				return -1
 			}
 		}
-		if i < 0 || i >= len(msg) {
+		if i < 0 {
+			return -1
+		}
+		if i = skipSpace(msg, i); i == len(msg) {
 			return -1
 		}
 		if msg[i] == ',' {
+			i++
 			continue
 		}
 		if msg[i] != '}' || got != gotTime|gotPrice || len(symbol) == 0 {
@@ -210,13 +211,25 @@ func (d *scanDecoder) compact(dst *domain.Batch, msg []byte, i int) (end int) {
 	return i + 1
 }
 
-// plainStringEnd returns the position after the string whose opening quote is just
-// before msg[i], or -1 if it has bytes that need decoding or checking.
-func plainStringEnd(msg []byte, i int) int {
-	if i = plainEnd(msg, i); i < len(msg) && msg[i] == '"' {
-		return i + 1
+// valueAt returns the position of the value after the colon expected at msg[i]. Without
+// a colon it returns len(msg), where no value can be parsed.
+func valueAt(msg []byte, i int) int {
+	if i == len(msg) || msg[i] != ':' {
+		return len(msg)
 	}
-	return -1
+	return skipSpace(msg, i+1)
+}
+
+// plainStringEnd returns the position after the string at msg[i], or -1 if there is no
+// string or it has bytes that need decoding or checking.
+func plainStringEnd(msg []byte, i int) int {
+	if i == len(msg) || msg[i] != '"' {
+		return -1
+	}
+	if i = plainEnd(msg, i+1); i == len(msg) || msg[i] != '"' {
+		return -1
+	}
+	return i + 1
 }
 
 func add(dst *domain.Batch, t *domain.Tick, symbol []byte) bool {
