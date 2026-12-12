@@ -15,6 +15,9 @@ import (
 const (
 	streamBuffer = 256 << 10
 	heartbeat    = 15 * time.Second
+	// samplePause follows every write of a lossy stream. With the 20 firings that
+	// Next returns at most, such a stream sends up to 200 per second.
+	samplePause = 100 * time.Millisecond
 )
 
 func (a *api) stream(w http.ResponseWriter, r *http.Request) {
@@ -35,9 +38,20 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return // the server would discard the frames, and Commit would lose them
 	}
-	cursor := a.Journal.Open(owner, last, hasLast)
-	defer cursor.Close()
-	_ = newStream(w, cursor, a.RecordLatency).run(r.Context(), a.Complete)
+	s := newStream(w, a.WriteDeadline)
+	if r.URL.Query().Get("lossy") == "1" {
+		if s.cursor, err = a.Journal.OpenLossy(owner); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err)
+			return
+		}
+		s.pause, s.record = samplePause, func([]int64, int64) {}
+	} else {
+		s.cursor, s.record = a.Journal.Open(owner, last, hasLast), a.RecordLatency
+	}
+	defer s.cursor.Close()
+	a.clients.Add(1)
+	defer a.clients.Add(-1)
+	_ = s.run(r.Context(), a.Complete)
 }
 
 // lastEventID prefers the header: EventSource sends it on a reconnect to a URL
@@ -74,24 +88,26 @@ func (a *api) admitOwner(name string) bool {
 
 // stream copies one cursor to one connection.
 type stream struct {
-	w      http.ResponseWriter
-	flush  func() error
-	cursor ports.Cursor
-	record func(recv []int64, now int64)
-	buf    []byte
+	w        http.ResponseWriter
+	control  *http.ResponseController
+	deadline time.Duration
+	cursor   ports.Cursor
+	record   func(recv []int64, now int64)
+	pause    time.Duration // after every delivery
+	buf      []byte
 }
 
-func newStream(w http.ResponseWriter, c ports.Cursor, record func([]int64, int64)) *stream {
+// newStream leaves cursor, record and pause to the caller.
+func newStream(w http.ResponseWriter, deadline time.Duration) *stream {
 	return &stream{
-		w: w, flush: http.NewResponseController(w).Flush,
-		cursor: c, record: record, buf: make([]byte, 0, streamBuffer),
+		w: w, control: http.NewResponseController(w), deadline: deadline, buf: make([]byte, 0, streamBuffer),
 	}
 }
 
 // run returns when ctx is done, when a write fails, or at the end of a complete
 // journal.
 func (s *stream) run(ctx, complete context.Context) error {
-	if err := s.flush(); err != nil {
+	if err := s.send(nil); err != nil {
 		return err
 	}
 	for {
@@ -106,6 +122,12 @@ func (s *stream) run(ctx, complete context.Context) error {
 		// Next ignores ctx while it has data, so a busy stream must check it here.
 		for err == nil && ctx.Err() == nil {
 			err = s.deliver(idle)
+			if s.pause > 0 && err == nil {
+				select {
+				case <-time.After(s.pause):
+				case <-ctx.Done(): // not idle, which may stay expired while there is data
+				}
+			}
 		}
 		unhook()
 		cancel()
@@ -114,20 +136,30 @@ func (s *stream) run(ctx, complete context.Context) error {
 		}
 		if errors.Is(err, context.Canceled) {
 			if last {
-				return nil
+				return s.extend() // the server still has to write the end of the response
 			}
 			continue
 		}
 		if !errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
-		if _, err := s.w.Write([]byte(": hb\n\n")); err != nil {
-			return err
-		}
-		if err := s.flush(); err != nil {
+		if err := s.send([]byte(": hb\n\n")); err != nil {
 			return err
 		}
 	}
+}
+
+func (s *stream) extend() error { return s.control.SetWriteDeadline(time.Now().Add(s.deadline)) }
+
+// send returns when the socket has taken p and everything before it.
+func (s *stream) send(p []byte) error {
+	if err := s.extend(); err != nil {
+		return err
+	}
+	if _, err := s.w.Write(p); err != nil {
+		return err
+	}
+	return s.control.Flush()
 }
 
 // deliver sends what one call of Next returns.
@@ -136,10 +168,7 @@ func (s *stream) deliver(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.w.Write(frames); err != nil {
-		return err
-	}
-	if err := s.flush(); err != nil {
+	if err := s.send(frames); err != nil {
 		return err
 	}
 	now := time.Now().UnixNano()

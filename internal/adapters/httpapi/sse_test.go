@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,8 +35,10 @@ type feed struct {
 	fireNo map[uint32]uint64
 }
 
-func newFeed() *feed {
-	return &feed{log: firelog.New(firelog.Config{ChunkBytes: 1 << 16}), fireNo: map[uint32]uint64{}}
+func newFeed() *feed { return newFeedWith(firelog.Config{ChunkBytes: 1 << 16}) }
+
+func newFeedWith(cfg firelog.Config) *feed {
+	return &feed{log: firelog.New(cfg), fireNo: map[uint32]uint64{}}
 }
 
 // append adds one firing per recv, all in one batch.
@@ -67,6 +70,13 @@ func serve(t *testing.T, d Deps) string {
 	t.Cleanup(srv.Close)
 	return srv.URL
 }
+
+// recorder never makes a writer wait, so it needs no deadlines.
+type recorder struct{ *httptest.ResponseRecorder }
+
+func newRecorder() recorder { return recorder{httptest.NewRecorder()} }
+
+func (recorder) SetWriteDeadline(time.Time) error { return nil }
 
 // connect opens a stream; header "" sends no Last-Event-ID.
 func connect(ctx context.Context, url, header string) (*http.Response, error) {
@@ -182,7 +192,7 @@ func TestWithoutLastEventIDResumesAfterWhatWasFlushed(t *testing.T) {
 		// session returns what one connection receives until everything is idle.
 		session := func(method string) string {
 			ctx, cancel := context.WithCancel(t.Context())
-			w := httptest.NewRecorder()
+			w := newRecorder()
 			go h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, method, "/alerts/stream?owner=u1", http.NoBody))
 			synctest.Wait()
 			cancel()
@@ -209,7 +219,7 @@ func TestHeartbeatsRacingWithFirings(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		f := newFeed()
-		w := httptest.NewRecorder()
+		w := newRecorder()
 		go New(streamDeps(f)).ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream", http.NoBody))
 		time.Sleep(15 * time.Second)
 		synctest.Wait()
@@ -247,7 +257,7 @@ func TestBusyStreamEndsWithItsRequest(t *testing.T) {
 		}
 	}
 	f.append("u1", 1)
-	New(d).ServeHTTP(httptest.NewRecorder(),
+	New(d).ServeHTTP(newRecorder(),
 		httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream?last_event_id=0", http.NoBody))
 	if flushes != 3 {
 		t.Fatalf("%d writes, want none after the request ended at 3", flushes)
@@ -276,7 +286,7 @@ func TestStreamEndsWhenItHasDeliveredACompleteJournal(t *testing.T) {
 		}
 		h := New(d)
 		// The second stream is idle when the journal ends, the third one starts later.
-		busy, idle, late := httptest.NewRecorder(), httptest.NewRecorder(), httptest.NewRecorder()
+		busy, idle, late := newRecorder(), newRecorder(), newRecorder()
 		get := func(query string) *http.Request {
 			return httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/alerts/stream"+query, http.NoBody)
 		}
@@ -328,10 +338,185 @@ func TestAppendJustBeforeTheEndIsDelivered(t *testing.T) {
 	d := streamDeps(f)
 	d.Complete = complete
 	d.Journal = racingLog{f.log, func() { f.append("u1", 1); finish() }}
-	w := httptest.NewRecorder()
+	w := newRecorder()
 	New(d).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/alerts/stream?owner=u1", http.NoBody))
 	if w.Body.String() != frameOf(1, "u1") {
 		t.Errorf("got %q", w.Body)
+	}
+}
+
+func TestStuckClientReleasesAfterDeadline(t *testing.T) {
+	const deadline = 100 * time.Millisecond
+	f := newFeedWith(firelog.Config{LogBytes: 1 << 20, WriteDeadline: deadline})
+	d := streamDeps(f)
+	d.WriteDeadline = deadline
+	h, ended := New(d), make(chan struct{}, 2)
+	srv := httptest.NewUnstartedServer(nil)
+	srv.Config = NewServer("", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r)
+		ended <- struct{}{}
+	}))
+	srv.Start()
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	url := srv.URL + "/alerts/stream?owner=u1"
+	stuck, err := connect(ctx, url, "") // its body is not read until the server has given up
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stuck.Body.Close() }()
+
+	released := make(chan struct{})
+	go func() {
+		defer close(released)
+		for range 200 { // 36 MB, more than the log and the socket buffers hold
+			f.append("u1", slices.Repeat([]int64{1}, 1000)...)
+		}
+	}()
+	for what, done := range map[string]<-chan struct{}{"Append": released, "the handler": ended} {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatalf("%s still waits for the client", what)
+		}
+	}
+	if f.log.Stats().BlockedNs == 0 {
+		t.Error("the client never held the log")
+	}
+
+	last, body := uint64(0), bufio.NewReader(stuck.Body)
+	for {
+		got, err := readFrame(body)
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last++; got != frameOf(last, "u1") {
+			t.Fatalf("got %q, want seq %d", got, last)
+		}
+	}
+	back, err := connect(ctx, url, strconv.FormatUint(last, 10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = back.Body.Close() }()
+	got, err := readFrame(bufio.NewReader(back.Body))
+	if want := fmt.Sprintf("id: %d\nevent: resync\ndata: {\"head\":%[1]d}\n\n", f.seq); err != nil || got != want {
+		t.Fatalf("after seq %d: %q, %v, want %q", last, got, err, want)
+	}
+}
+
+// pipes is a listener for connections within a synctest bubble.
+type pipes chan net.Conn
+
+func (p pipes) Accept() (net.Conn, error) {
+	if c, ok := <-p; ok {
+		return c, nil
+	}
+	return nil, net.ErrClosed
+}
+func (p pipes) Close() error { close(p); return nil }
+func (pipes) Addr() net.Addr { return &net.TCPAddr{} }
+
+// The deadline of the last write must not break the end of the response.
+func TestStreamIdleForLongerThanTheDeadlineEndsProperly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		complete, finish := context.WithCancel(t.Context())
+		d := streamDeps(newFeed())
+		d.Complete, d.WriteDeadline = complete, 5*time.Second
+		listener := make(pipes)
+		srv := NewServer("", New(d))
+		go func() { _ = srv.Serve(listener) }()
+		defer func() { _ = srv.Close() }()
+		transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			listener <- server
+			return client, nil
+		}}
+		defer transport.CloseIdleConnections()
+		resp, err := (&http.Client{Transport: transport}).Get("http://engine/alerts/stream?owner=u1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		time.Sleep(6 * time.Second)
+		finish()
+		if got, err := io.ReadAll(resp.Body); err != nil || len(got) > 0 {
+			t.Errorf("got %q, %v", got, err)
+		}
+	})
+}
+
+func TestLossyStreamIsASampleWithoutSideEffects(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFeed()
+		d := streamDeps(f)
+		d.RecordLatency = func([]int64, int64) { t.Error("a latency was recorded") }
+		f.append("rare", 1) // seq 1 is for the owner's real connection
+		h := New(d)
+		ctx, cancel := context.WithCancel(t.Context())
+		all, rare := newRecorder(), newRecorder()
+		for query, w := range map[string]recorder{"?lossy=1&last_event_id=0": all, "?lossy=1&owner=rare": rare} {
+			go h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream"+query, http.NoBody))
+		}
+		synctest.Wait()
+		const seconds = 40 // longer than two heartbeats, which a busy stream must not need
+		var want strings.Builder
+		for range seconds {
+			f.append("rare", 1)
+			want.WriteString(frameOf(f.seq, "rare"))
+			for range 100 {
+				f.append("busy", slices.Repeat([]int64{1}, 50)...)
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		cancel()
+		synctest.Wait()
+		if got := strings.ReplaceAll(rare.Body.String(), ": hb\n\n", ""); got != want.String() {
+			t.Errorf("the owner who was never behind got %d bytes, want %d", len(got), want.Len())
+		}
+		if n := strings.Count(all.Body.String(), "\ndata: "); n < seconds*100 || n > seconds*200+20 {
+			t.Errorf("%d alerts in %d s", n, seconds)
+		}
+
+		d.RecordLatency = func([]int64, int64) {}
+		first := newRecorder()
+		ctx, cancel = context.WithCancel(t.Context())
+		go New(d).ServeHTTP(first, httptest.NewRequestWithContext(ctx, http.MethodGet, "/alerts/stream?owner=rare", http.NoBody))
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if first.Body.String() != frameOf(1, "rare")+want.String() {
+			t.Error("the lossy stream has moved the owner's cursor")
+		}
+	})
+}
+
+func TestUnusedConnectionDoesNotDelayShutdown(t *testing.T) {
+	srv := NewServer("", New(streamDeps(newFeed())))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(listener) }()
+	unused, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unused.Close() }()
+	// Connections are accepted in order, so the server knows the first one after this.
+	resp, err := http.Get("http://" + listener.Addr().String() + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second) // net/http itself waits 5 s
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -365,8 +550,9 @@ func TestStreamRejections(t *testing.T) {
 
 type discard struct{ http.ResponseWriter }
 
-func (discard) Write(p []byte) (int, error) { return len(p), nil }
-func (discard) Flush()                      {}
+func (discard) Write(p []byte) (int, error)      { return len(p), nil }
+func (discard) Flush()                           {}
+func (discard) SetWriteDeadline(time.Time) error { return nil }
 
 func TestDeliverDoesNotAllocate(t *testing.T) {
 	if race.Enabled {
@@ -380,12 +566,14 @@ func TestDeliverDoesNotAllocate(t *testing.T) {
 		})
 	}
 	var recorded int
-	s := newStream(discard{}, log.Open("", 0, false), func(recv []int64, _ int64) {
+	s := newStream(discard{}, time.Second)
+	s.cursor = log.Open("", 0, false)
+	s.record = func(recv []int64, _ int64) {
 		recorded += len(recv)
 		if slices.Contains(recv, 0) {
 			t.Error("an insertion firing was recorded")
 		}
-	})
+	}
 	if n := testing.AllocsPerRun(200, func() {
 		for i := range b.Metas {
 			b.Metas[i].FireNo++
