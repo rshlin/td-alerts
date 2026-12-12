@@ -1,18 +1,191 @@
 # td-alerts
 
-Go alert engine for the Twelve Data hackathon task.
+A Go alert engine on Twelve Data. Users create rules (`all` / `any` / comparisons of price, indicators,
+fundamentals and news); the engine watches the live WebSocket stream and the daily candles and records
+exactly one alert per firing, also across `kill -9`.
 
-Run `make check` to generate, format-check, lint and test.
-
-(Full README is written in task 7b.)
+Public URL: `<PUBLIC_URL>` (HTTPS, no authentication on the endpoints, as the task asks).
+The machine-readable contract is `api/openapi.yaml`, served at `/openapi.json`.
 
 ## Run
 
+Needs Go (see `go.mod`) and Python 3 for the scripts.
+
 ```sh
-scripts/run.sh --stub     # development and evals: also starts cmd/tdstub, serves on 127.0.0.1:10000
-ws-secret run twelvedata/api-key -- scripts/run.sh   # real Twelve Data; the env is kept across restarts
+scripts/run.sh --stub                     # td-alerts on 127.0.0.1:10000 against a local Twelve Data stub (cmd/tdstub) on a free port
+export TWELVEDATA_API_KEY=...             # the real API
+scripts/run.sh
 ```
 
-`scripts/run.sh` builds `bin/td-alerts` and restarts `serve` 1 s after any exit; `var/td-alerts.pid` holds the
-server's PID (the `kill -9` target), not `run.sh`'s. Defaults: `HTTP_ADDR=127.0.0.1:10000`, `DB_PATH=var/td-alerts.db`, `LOG_LEVEL=info`;
-all are overridable by env. Public URL (run once by the operator): `tailscale funnel --bg 10000`.
+`scripts/run.sh` builds `bin/td-alerts`, starts `td-alerts serve` and restarts it one second after any
+exit. `var/td-alerts.pid` holds the server's PID (not the script's). Every setting is an environment
+variable, so the exported key is inherited by each restart. The stub replays recorded samples from
+`testdata/twelvedata/`; they are not committed, and tests that need them skip with a message.
+
+- `make check`: regenerates the code from the OpenAPI spec and fails on any diff, checks `gofmt`, runs
+  `golangci-lint` (default linters plus `depguard`, see `.golangci.yml`) and `go test -race ./...`.
+  `make tools` builds the pinned linter into `bin/` once.
+- Organisers' evals: `python3 run_evals.py --url http://127.0.0.1:10000` (from `task-repo/evals`; add
+  `--only daily|stream|...`).
+- Restart check by hand: `python3 run_evals.py --url ... --only stream --save-state state.json`, then
+  `kill -9 $(cat var/td-alerts.pid)`, then `python3 run_evals.py --url ... --after-restart state.json`.
+- Automated restart check: `scripts/kill9-check.py` feeds the same random `EVAL:` tick stream twice
+  through `POST /eval/ticks`, once with `kill -9` after random acknowledged batches and once without, and
+  requires identical alerts (no loss, no repeat). It prints PASS or FAIL.
+
+### Settings
+
+Environment only, parsed into one typed config (`app/cli/config.go`); a bad start prints every problem
+at once. Every setting has a default that works locally; only the API key is required. The key is a
+`secret.Secret`: it prints as `***` in logs and JSON.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TWELVEDATA_API_KEY` | none, required | Twelve Data key |
+| `LOG_LEVEL` | `info` | slog level |
+| `DB_PATH` | `var/td-alerts.db` | the SQLite file |
+| `HTTP_ADDR` | `127.0.0.1:10000` | listen address |
+| `HTTP_MAX_BODY_BYTES` | `1048576` | request body cap (413 above) |
+| `HTTP_SHUTDOWN_TIMEOUT` | `10s` | graceful shutdown bound |
+| `TWELVEDATA_REST_URL` | `https://api.twelvedata.com` | REST base URL |
+| `TWELVEDATA_HTTP_TIMEOUT` | `20s` | one REST call |
+| `TWELVEDATA_CREDITS_PER_MINUTE` | `610` | credit budget of one calendar minute |
+| `TWELVEDATA_BACKGROUND_RESERVE` | `0.1` | share of the budget that daily and news calls leave to backtest and warm-up |
+| `TWELVEDATA_MAX_ATTEMPTS` | `4` | tries of one call that fails on the network or with a 5xx |
+| `TWELVEDATA_BACKOFF_BASE` / `_MAX` | `500ms` / `8s` | pause between tries: doubles from base up to max |
+| `TWELVEDATA_NO_DATA_TTL` | `24h` | how long "the API has no data for this" is remembered |
+| `TWELVEDATA_DAILY_SHORT_CACHE` | `2m` | cache life of a daily answer while the expected latest bar is missing or just closed |
+| `TWELVEDATA_DAILY_SHORT_RETRIES` | `3` | short-cache refetches per expected bar, then the recheck below |
+| `TWELVEDATA_DAILY_RECHECK` | `1h` | how often a bar that did not come (an exchange holiday) is looked for |
+| `TWELVEDATA_DAILY_SETTLE` | `5m` | how long after its close a bar may still change |
+| `TWELVEDATA_FUNDAMENTALS_TTL` | `20h` | how long a fundamentals answer is used |
+| `TWELVEDATA_WS_URL` | `wss://ws.twelvedata.com/v1/quotes/price` | WebSocket URL |
+| `TWELVEDATA_WS_HEARTBEAT` | `10s` | heartbeat interval |
+| `TWELVEDATA_WS_SILENCE` | `30s` | no message for this long: reconnect |
+| `TWELVEDATA_WS_BACKOFF_MIN` / `_MAX` | `1s` / `15s` | reconnect backoff |
+| `TWELVEDATA_WS_RECONCILE` | `1s` | how often the subscribed set is reconciled with the wanted one |
+| `TWELVEDATA_WS_LIMIT_RETRY` | `5s` | retry of a subscribe the feed did not confirm or refused for the symbol limit |
+| `TWELVEDATA_WS_MAX_SYMBOLS` | `500` | most symbols subscribed at once |
+| `STREAM_MAX_IDLE_SYMBOLS` | `1000` | symbols without rules (in practice `EVAL:`) whose candles are kept; the least recently used goes first |
+| `STREAM_FLUSH_INTERVAL` | `1s` | how often last ticks and open candles with no transition are written |
+| `DAILY_CONCURRENCY` | `4` | symbols the daily worker checks at once |
+| `DAILY_RETRY_AFTER` | `2m` | recheck after a failed daily check or an unknown expiry |
+| `NEWS_POLL_INTERVAL` | `5m` | how often each symbol's press releases are polled |
+| `NEWS_RETRY_AFTER` | `1m` | repoll after a failed news step |
+| `NEWS_CONCURRENCY` | `2` | symbols polled at once |
+| `NEWS_PAGE_SIZE` / `NEWS_MAX_PAGES` | `50` / `20` | paging of one symbol's press release list; a longer list fails the step |
+
+## Levels completed
+
+Levels 1 to 8. Level 9 (UI) is out of scope.
+
+| Level | What it relies on |
+|---|---|
+| 1 Daily data | `app/daily`: `GET .../backtest?days=` evaluates a rule on every closed daily candle of its window; the live daily worker checks new closed candles. Data comes through `app/marketdata`. |
+| 2 Stream | `app/stream/worker`: one WebSocket client subscribes to the symbols that have stream rules and feeds the same durable engine as `POST /eval/ticks`. |
+| 3 Restart | State is committed to SQLite before anything is acknowledged and restored before the server starts (see duplicates, below). `scripts/kill9-check.py` proves it. |
+| 4 Indicators on the stream | The engine builds candles from ticks, updates `sma`, `ema`, `rsi`, `macd`, `bbands`, `roc` incrementally (`app/indicator`), and warms them up from `/time_series`. <!-- 6b --> A live (symbol, interval) pair warms up when a rule first needs it, after a restart and after any gap that crosses an interval boundary, with one `/time_series` call per pair; until it is done its indicators are unknown and rules on them neither fire nor re-arm. Other indicators are not computed on the stream: such a rule gets a 400. |
+| 5 Stream at scale | A tick reads only the rules of its symbol; candle retention, idle symbols and subscriptions are bounded (see settings). <!-- numbers from 7a --> |
+| 6 Fundamentals | `field` operands in daily rules: endpoint plus path, array indexes allowed; a missing path (or an ETF's `earnings`) is absent, so every comparison with it is false. |
+| 7 Load | Credit limiter with priorities, request coalescing, caches (see credits). `429` makes everyone wait for the next minute. <!-- numbers from 7a --> |
+| 8 News and earnings | Earnings go through `field`. News is an operand, `{"news": {"max_age_hours": N}}`; one alert per fresh press release. |
+
+## How rules are found for a tick
+
+- A rule is stored with its symbols and compiled once, when it is created or restored. The engine keeps
+  a rule index per symbol (`symState.rules` in `app/stream/service/engine.go`). A tick looks up its own
+  symbol and evaluates only those rules; no other rule is touched. An `EVAL:` symbol takes exactly the
+  same path as a live one.
+- Candles are built from ticks per tracked interval (`1min`, `5min`, `1h`, aligned to UTC). A candle
+  closes when the first tick of the next interval arrives; only then do indicators read it (`Update`
+  once per closed bar). An interval with no tick opens no candle. A live tick older than the symbol's
+  current minute is a correction: it sets the close of that closed candle, indicators are recomputed from
+  the kept bars, and no rule is evaluated on it.
+- A condition evaluates to true, false or undecided over three-valued operands (present, absent,
+  unknown). A comparison with an absent operand is false; with an unknown one (warm-up) it is undecided,
+  and `all` / `any` propagate that. `crosses_above` and `crosses_below` compare the previous step with
+  this one and are true on that step only.
+- Daily rules are not on the tick path. `app/daily/worker` groups them by symbol, checks a symbol when
+  its cached daily data is due to change (until the next close) and at once after a rule is created.
+  News rules have their own worker (`app/news/worker`) that polls each symbol's press releases.
+- A rule mixing intraday and `1day` / `field` / `news` operands is a 400 that names both operands
+  (ADR 0008).
+
+## How duplicate alerts are prevented
+
+- **State per (rule, symbol).** `active` says whether the condition is true since the rule last fired.
+  A rule fires on false to true only, and again only after it was false.
+- **One transaction per step.** A stream step writes its alerts, rule states (`active` and `held`), last
+  ticks and candles in one SQLite transaction (`app/stream/repository/store.go`). A daily check writes
+  alerts, states and the date cursor in one; a news step writes alerts and the decided news ids in one.
+  A crash leaves either all of a step or none of it, so no alert is written without the state that
+  suppresses it.
+- **Commit before acknowledgement.** `POST /eval/ticks` answers `200` only after its step is committed.
+  A live step with a transition is committed before the next tick is processed. If a commit fails, memory
+  is ahead of the disk, so the process exits and `scripts/run.sh` restarts it from the disk.
+- **Restore before serve.** On start the engine is rebuilt from SQLite (rules, states, last ticks,
+  candles; indicators are replayed from the stored bars) before the HTTP server and the feed start.
+- **Held across warm-up.** While a pair warms up, a rule keeps its last complete step (`held`, stored with
+  the state) and compares against it, so a crossing is not invented or repeated across the gap.
+- **Daily and news.** The cursor (last candle date checked) and the set of decided news ids are stored with
+  the alert, so a restart or a repeated poll cannot fire the same candle or press release twice. The
+  press releases already listed when a rule is first checked are a baseline: they fire only if they are
+  newer than the rule's `max_age_hours` before its creation.
+- **Evidence.** `scripts/kill9-check.py` (see Run) compares a run with random `kill -9` against an
+  undisturbed one.
+
+## How credits are spent
+
+All Twelve Data REST calls go through one service (`app/marketdata/service`); the limiter counts one credit per call (`Config.Costs` is empty); the credit headers correct it downward.
+
+- **Budget.** `TWELVEDATA_CREDITS_PER_MINUTE` (610 by default) per calendar minute. The limiter also reads
+  `api-credits-used` / `api-credits-left` from every answer; the header can only lower what the limiter
+  thinks is left in the minute, never raise it.
+- **Priorities**: backtest, then warm-up, then daily, then news. Daily and news calls leave the last
+  `TWELVEDATA_BACKGROUND_RESERVE` share of the minute (10 percent by default) to backtest and warm-up, and
+  a waiting higher priority is never overtaken by a lower one.
+- **Coalescing.** Identical calls in flight share one request; a later caller with a higher priority
+  raises the shared call.
+- **Caches.** A daily series is cached until the next close of its exchange (a short cache while the
+  expected bar is missing or just closed). Fundamentals are cached for 20 hours. "No data" is remembered
+  for 24 hours. Press releases are polled per symbol, not per rule.
+- **Fewer calls per rule.** `sma`, `ema`, `rsi`, `macd`, `bbands` and `roc` on daily candles are computed
+  locally from one `/time_series` answer; other indicators are fetched from their endpoint. On the stream
+  every indicator is local, and warm-up needs one `/time_series` call per live pair, at the second priority. <!-- 6b -->
+- **429.** The limiter stops serving everyone until the next minute, then the call goes again. After three
+  429s in a row the call fails; the workers retry it later.
+- A failed daily load is an error, never a false value, so a rule neither fires nor re-arms on it.
+
+## Decisions and open questions
+
+Each decision is an ADR in `docs/adr`:
+
+- [0001](docs/adr/0001-modules-with-clean-domain-layout.md) modules with a pure domain package per module.
+- [0002](docs/adr/0002-spec-first-web-layer.md) OpenAPI is the source; the web layer is generated.
+- [0003](docs/adr/0003-sqlite-wal-single-process.md) SQLite in WAL mode, one process, a scaling path on paper.
+- [0004](docs/adr/0004-env-only-config.md) configuration from the environment only.
+- [0005](docs/adr/0005-stub-first-testing.md) tests run against a local stub; the real API only in the final run.
+- [0006](docs/adr/0006-fallbacks-for-open-questions.md) fallbacks for the questions we put to the organisers.
+- [0007](docs/adr/0007-organisers-answer-default-indicator-line.md) their answer: a multi-line indicator defaults to its first line (`macd`, `upper_band`).
+- [0008](docs/adr/0008-organisers-answer-mixed-rules.md) their answer: a mixed stream and daily rule is ours to decide; we return 400.
+- [0009](docs/adr/0009-organisers-answers-stream-semantics.md) their answers on empty intervals, warm-up, crossing length and latency.
+
+Things a reviewer should know:
+
+- `user_id` in the path only separates users' data; it is not authentication. The endpoints are public
+  by the task's contract.
+- News: only English press releases count (a language tag starting with `en`); a symbol without English
+  releases never fires. `max_age_hours` is at most 720 (400 above). The alert carries `news_id`, `title`
+  and `url`.
+- A backtest of a rule with `field` uses today's fundamentals for the whole window, as the task says.
+  News operands are false in a backtest. Intraday indicators cannot be backtested (400).
+- Live `triggered_at` is the arrival time of the tick; the feed's minute is in `values.feed_time`.
+  `EVAL:` ticks use the tick timestamp.
+- An unknown `output` of a multi-line indicator is a 400; without it the first line is used.
+- Stream rules accept `1min`, `5min`, `1h`; daily rules `1day`. Other intervals are a 400 with a reason.
+
+## Architecture
+
+[docs/architecture.md](docs/architecture.md) has the layer map, the import rules and how to add an
+operator, indicator, operand, endpoint, setting or migration. Layer rules are enforced by `depguard` in
+`make check`, so a wrong import fails the gate.
