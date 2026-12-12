@@ -1,7 +1,7 @@
 GOLANGCI_VERSION := v2.16.0
 GOLANGCI := $(CURDIR)/bin/golangci-lint
 
-.PHONY: tools fmt lint test check web-check load image k8s-local pg-local
+.PHONY: tools fmt lint test check web-check load image k8s-local pg-local pg-cluster-local
 
 # The linter must be built with the module's Go version or newer, otherwise it refuses to run.
 tools:
@@ -52,3 +52,8 @@ k8s-local:
 # Not part of check.
 pg-local:
 	scripts/pg-local.sh
+
+# Two serve processes on one Postgres: evals, rule propagation, /eval/ticks, kill -9 A, restart check on B,
+# duplicate alert check (scripts/pg-cluster-local.sh). Not part of check.
+pg-cluster-local:
+	scripts/pg-cluster-local.sh
