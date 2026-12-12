@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"td-alerts/app/condition"
+	"td-alerts/app/indicator"
 	"td-alerts/app/platform/apperr"
 	rules "td-alerts/app/rules/domain"
 	rulesvc "td-alerts/app/rules/service"
@@ -304,20 +305,86 @@ func TestLiveSymbolsTrackOnlyNeededIntervals(t *testing.T) {
 	}
 }
 
-func TestIdleSymbolsAreEvictedAndForgotten(t *testing.T) {
+func TestIdleSymbolsAreEvicted(t *testing.T) {
 	e := newEngine(t, service.Config{MaxIdleSymbols: 1})
 	create(t, e, streamRule("r1", cmp(price, "gt", val(100)), "EVAL:P"))
 	step := apply(t, e, tk("EVAL:X", 0, 1), tk("EVAL:Y", 0, 1), tk("EVAL:P", 0, 1))
-	if !slices.Equal(step.Forget, []string{"EVAL:X"}) {
-		t.Fatalf("forget %v", step.Forget)
+	if !slices.Equal(step.Evict, []string{"EVAL:X"}) || len(step.Forget) != 0 {
+		t.Fatalf("evict %v forget %v", step.Evict, step.Forget)
 	}
+	if got := symbolNames(step); !slices.Equal(got, []string{"EVAL:Y", "EVAL:P"}) {
+		t.Fatalf("symbols %v", got)
+	}
+}
+
+func TestEvictedAndRecreatedInOneBatchKeepsOnlyNewBars(t *testing.T) {
+	e := newEngine(t, service.Config{MaxIdleSymbols: 1})
+	// X closes its 15:00 candle, is evicted by Y, and comes back at 15:02.
+	step := apply(t, e, tk("EVAL:X", 0, 1), tk("EVAL:X", 60, 2), tk("EVAL:Y", 0, 1), tk("EVAL:X", 120, 3))
+	if !slices.Equal(step.Evict, []string{"EVAL:X", "EVAL:Y"}) {
+		t.Fatalf("evict %v", step.Evict)
+	}
+	if got := symbolNames(step); !slices.Equal(got, []string{"EVAL:X"}) || step.Symbols[0].LastPrice != 3 {
+		t.Fatalf("symbols %+v", step.Symbols)
+	}
+	// Only the new incarnation's open candles: one per interval, all at price 3.
+	if len(step.Bars) != 3 {
+		t.Fatalf("bars %+v", step.Bars)
+	}
+	for _, c := range step.Bars {
+		if c.Symbol != "EVAL:X" || c.Bar.Open != 3 {
+			t.Fatalf("bars %+v: the evicted incarnation leaked", step.Bars)
+		}
+	}
+}
+
+func TestLivePairsWarmUntilCleared(t *testing.T) {
+	const live = "BTC/USD"
+	smaKey := sma("1min", 2)
+	def := streamRule("r1", cmp(smaKey, "gt", val(100)), live)
+	// Stored: active, and bars whose sma (50) is stale: a tick with them would
+	// rearm the rule, and the warmed-up value (200) would then fire it twice.
+	bar := func(min int, c float64) domain.Candle {
+		return domain.Candle{Symbol: live, Interval: "1min", Bar: indicator.Bar{Start: t0.Add(time.Duration(min) * time.Minute), Open: c, High: c, Low: c, Close: c}}
+	}
+	e := newEngine(t, service.DefaultConfig())
+	err := e.Restore(service.Snapshot{
+		Rules:   []rules.Rule{def},
+		States:  []rules.RuleState{{RuleID: "r1", Symbol: live, Active: true}},
+		Symbols: []domain.SymbolState{{Symbol: live, LastTick: t0.Add(2 * time.Minute), LastPrice: 50}},
+		Bars:    []domain.Candle{bar(0, 50), bar(1, 50), bar(2, 50)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := apply(t, e, tk(live, 600, 50))
+	if len(step.Alerts) != 0 || len(step.RuleStates) != 0 {
+		t.Fatalf("stale tick changed the rule: %+v", step)
+	}
+	e.SetWarming(live, "1min", false)
+	if step := apply(t, e, tk(live, 610, 200)); len(step.Alerts) != 0 {
+		t.Fatalf("fired twice: %+v", step.Alerts)
+	}
+
+	// A rule created on a new live pair is unknown too until warm-up clears it.
+	e2 := newEngine(t, service.DefaultConfig())
+	create(t, e2, streamRule("r2", cmp(sma("5min", 2), "lt", val(1e9)), "ETH/USD"))
+	// Two closed 5min candles: the sma has a value, but the pair is not warm.
+	if step := apply(t, e2, tk("ETH/USD", 0, 1), tk("ETH/USD", 300, 1), tk("ETH/USD", 600, 1)); len(step.Alerts) != 0 {
+		t.Fatalf("fired before warm-up: %+v", step.Alerts)
+	}
+	e2.SetWarming("ETH/USD", "5min", false)
+	if got := fired(apply(t, e2, tk("ETH/USD", 610, 1))); !slices.Equal(got, []string{"r2@ETH/USD"}) {
+		t.Fatalf("fired %v after warm-up", got)
+	}
+}
+
+func symbolNames(step domain.Step) []string {
 	var names []string
 	for _, s := range step.Symbols {
 		names = append(names, s.Symbol)
 	}
-	if !slices.Equal(names, []string{"EVAL:Y", "EVAL:P"}) {
-		t.Fatalf("symbols %v", names)
-	}
+	return names
 }
 
 func equalFrames(a, b condition.Frame) bool {
@@ -334,8 +401,12 @@ func equalFrames(a, b condition.Frame) bool {
 
 // TestRestoreContinuesLikeUninterrupted stops an engine mid-stream, restores a
 // new one from what the Steps would have stored, and requires the same alerts
-// afterwards as an engine that never stopped.
+// afterwards as an engine that never stopped. The stream forgets rule symbols
+// (one right before the stop) and evicts idle EVAL: symbols, and a rule created
+// after the stop on an idle symbol must see the same history.
 func TestRestoreContinuesLikeUninterrupted(t *testing.T) {
+	cfg := service.Config{MaxIdleSymbols: 2}
+	all := []string{"EVAL:A", "EVAL:B", "EVAL:I1", "EVAL:I2", "EVAL:I3"}
 	for seed := range uint64(5) {
 		rnd := rand.New(rand.NewPCG(seed, 11))
 		g := gen{rnd}
@@ -343,36 +414,70 @@ func TestRestoreContinuesLikeUninterrupted(t *testing.T) {
 		for i := range 8 {
 			defs = append(defs, streamRule(fmt.Sprintf("r%d", i), g.condition(2), "EVAL:A", "EVAL:B"))
 		}
-		var ticks []domain.Tick
+		late := streamRule("late", g.condition(2), "EVAL:I1", "EVAL:A")
+
+		type event struct {
+			tick   domain.Tick
+			forget string
+		}
+		var events []event
 		ts, px := t0, 100.0
 		for range 1500 {
+			if rnd.IntN(40) == 0 {
+				events = append(events, event{forget: all[rnd.IntN(2)]})
+				continue
+			}
 			ts = ts.Add(time.Duration(rnd.IntN(40)) * time.Second)
 			px = math.Round((px+rnd.NormFloat64()*0.3)*100) / 100
-			s := []string{"EVAL:A", "EVAL:B"}[rnd.IntN(2)]
-			ticks = append(ticks, domain.Tick{Symbol: s, Price: px, TS: ts, ReceivedAt: ts})
+			events = append(events, event{tick: domain.Tick{Symbol: all[rnd.IntN(len(all))], Price: px, TS: ts, ReceivedAt: ts}})
 		}
 		split := 700 + rnd.IntN(100)
+		events[split-1] = event{forget: "EVAL:A"}
+		lateAt := split + 200
 
-		whole := newEngine(t, service.DefaultConfig())
-		first := newEngine(t, service.DefaultConfig())
+		run := func(e *service.Engine, from, to int, onStep func(domain.Step)) []string {
+			var lines []string
+			for i := from; i < to; i++ {
+				if i == lateAt {
+					create(t, e, late)
+				}
+				var step domain.Step
+				if ev := events[i]; ev.forget != "" {
+					step = e.Forget([]string{ev.forget})
+				} else {
+					step = apply(t, e, ev.tick)
+				}
+				lines = append(lines, engineLines(step)...)
+				if onStep != nil {
+					onStep(step)
+				}
+			}
+			return lines
+		}
+
+		whole := newEngine(t, cfg)
+		first := newEngine(t, cfg)
 		for _, r := range defs {
 			create(t, whole, r)
 			create(t, first, r)
 		}
-		var want []string
-		for i, tick := range ticks {
-			if lines := engineLines(apply(t, whole, tick)); i >= split {
-				want = append(want, lines...)
-			}
-		}
+		run(whole, 0, split, nil)
+		want := run(whole, split, len(events), nil)
 
-		snap := service.Snapshot{Rules: defs}
+		// The fold does what the store does: Evict, upserts, then Forget.
 		states := map[[2]string]rules.RuleState{}
 		symbols := map[string]domain.SymbolState{}
 		bars := map[string]domain.Candle{}
 		var barOrder []string
-		for _, tick := range ticks[:split] {
-			step := apply(t, first, tick)
+		run(first, 0, split, func(step domain.Step) {
+			for _, n := range step.Evict {
+				delete(symbols, n)
+				for k, c := range bars {
+					if c.Symbol == n {
+						delete(bars, k)
+					}
+				}
+			}
 			for _, st := range step.RuleStates {
 				states[[2]string{st.RuleID, st.Symbol}] = st
 			}
@@ -381,35 +486,57 @@ func TestRestoreContinuesLikeUninterrupted(t *testing.T) {
 			}
 			for _, c := range step.Bars {
 				k := c.Symbol + " " + c.Interval + " " + c.Bar.Start.String()
-				if _, ok := bars[k]; !ok {
-					barOrder = append(barOrder, k)
-				}
+				barOrder = append(barOrder, k)
 				bars[k] = c
 			}
-		}
+			for _, n := range step.Forget {
+				delete(symbols, n)
+			}
+		})
+		snap := service.Snapshot{Rules: defs}
 		for _, st := range states {
 			snap.States = append(snap.States, st)
 		}
 		for _, s := range symbols {
 			snap.Symbols = append(snap.Symbols, s)
 		}
+		// Oldest first per series: order by start, as a store query would.
+		seen := map[string]bool{}
 		for _, k := range barOrder {
-			snap.Bars = append(snap.Bars, bars[k])
+			if c, ok := bars[k]; ok && !seen[k] {
+				seen[k] = true
+				snap.Bars = append(snap.Bars, c)
+			}
+		}
+		slices.SortStableFunc(snap.Bars, func(a, b domain.Candle) int { return a.Bar.Start.Compare(b.Bar.Start) })
+		// Evicted symbols leave nothing behind: at most MaxIdleSymbols idle ones
+		// are stored, and no bar outlives its symbol's eviction.
+		idle := map[string]bool{}
+		for _, c := range bars {
+			if strings.HasPrefix(c.Symbol, "EVAL:I") {
+				idle[c.Symbol] = true
+			}
+		}
+		if len(idle) > cfg.MaxIdleSymbols {
+			t.Fatalf("seed %d: bars of %d idle symbols stored: %v", seed, len(idle), idle)
+		}
+		if _, ok := symbols["EVAL:A"]; ok {
+			t.Fatalf("seed %d: EVAL:A was forgotten right before the stop", seed)
 		}
 
-		restored := newEngine(t, service.DefaultConfig())
+		restored := newEngine(t, cfg)
 		if err := restored.Restore(snap); err != nil {
 			t.Fatal(err)
 		}
-		var got []string
-		for _, tick := range ticks[split:] {
-			got = append(got, engineLines(apply(t, restored, tick))...)
-		}
+		got := run(restored, split, len(events), nil)
 		if !slices.Equal(got, want) {
 			t.Fatalf("seed %d: after restore, %s", seed, firstDiff(got, want))
 		}
 		if len(want) == 0 {
 			t.Fatalf("seed %d: no alerts after the split", seed)
+		}
+		if !slices.ContainsFunc(want, func(l string) bool { return strings.HasPrefix(l, "late@") }) {
+			t.Logf("seed %d: the late rule never fired", seed)
 		}
 	}
 }

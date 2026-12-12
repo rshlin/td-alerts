@@ -16,15 +16,16 @@ type Snapshot struct {
 	States []rules.RuleState
 	// Symbols are the stored last ticks, the previous steps of the rules.
 	Symbols []domain.SymbolState
-	// Bars are the stored candles, oldest first within each (symbol, interval).
-	// The last one is the open candle when it holds the symbol's last tick.
+	// Bars are the stored candles, oldest first within each (symbol, interval);
+	// the newest one of each series is its open candle.
 	Bars []domain.Candle
 }
 
 // Restore loads a snapshot into a new engine, before the first Apply. Indicators
-// are rebuilt by replaying the closed bars and the open candle continues; each symbol's previous step is its stored
-// last tick with the indicator values after the last bar. A rule that fails to
-// compile is an error.
+// are rebuilt by replaying the closed bars, and the open candle continues. Each
+// symbol's previous step is its stored last tick with the indicator values after
+// the last closed bar. Live pairs start warming, as after any gap. A rule that
+// fails to compile is an error.
 func (e *Engine) Restore(snap Snapshot) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -77,16 +78,10 @@ func (e *Engine) restoreBars(candles []domain.Candle) {
 		}
 		s := e.symbol(k.symbol, false, time.Time{})
 		ser := s.sym.Track(iv)
+		// Every Step stores the open candle last, so the newest bar is open.
 		bars := grouped[k]
-		last := bars[len(bars)-1]
-		open := s.hasLast && !last.Start.Before(iv.Start(s.last))
-		if open {
-			bars = bars[:len(bars)-1]
-		}
-		ser.Restore(bars)
-		if open {
-			ser.RestoreOpen(last)
-		}
+		ser.Restore(bars[:len(bars)-1])
+		ser.RestoreOpen(bars[len(bars)-1])
 		// Attach replays the restored bars into fresh indicators.
 		for _, u := range s.keys {
 			if u.op.iv.Name == iv.Name {

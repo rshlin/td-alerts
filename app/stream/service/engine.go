@@ -67,8 +67,8 @@ type Engine struct {
 	syms    map[string]*symState
 	rules   map[string]*rule
 	warming map[pairKey]bool
-	// forget holds symbols evicted outside Apply; the next Step carries them.
-	forget []string
+	// evict holds symbols evicted since the last Step; the next Step carries them.
+	evict []string
 }
 
 type pairKey struct{ symbol, interval string }
@@ -153,7 +153,8 @@ func randomID() string {
 // The returned Step holds the alerts, the rule states whose active flag or held
 // step changed, the last tick of every symbol touched, the candles closed in the
 // batch followed by the open candle of every series touched (store them upserted
-// by start), and the symbols to forget (evicted ones). The caller commits it.
+// by start), and the evicted symbols whose stored tick and bars go. The caller
+// commits it.
 func (e *Engine) Apply(_ context.Context, ticks []domain.Tick) (domain.Step, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -162,7 +163,11 @@ func (e *Engine) Apply(_ context.Context, ticks []domain.Tick) (domain.Step, err
 	}
 	b := newStepBuilder()
 	for _, t := range ticks {
-		e.apply(t, b)
+		if err := e.apply(t, b); err != nil {
+			// checkOrder accepted the batch, so this is a broken invariant; the
+			// caller treats memory as ahead of the disk.
+			return domain.Step{}, err
+		}
 	}
 	return b.build(e), nil
 }
@@ -184,14 +189,15 @@ func (e *Engine) checkOrder(ticks []domain.Tick) error {
 	return nil
 }
 
-func (e *Engine) apply(t domain.Tick, b *stepBuilder) {
+func (e *Engine) apply(t domain.Tick, b *stepBuilder) error {
 	s := e.symbol(t.Symbol, false, time.Time{})
 	closed, err := s.sym.Apply(t)
 	if err != nil {
-		// checkOrder has accepted the tick; the symbol's own floor is never newer.
-		return
+		return fmt.Errorf("apply tick of %s at %s: %w", t.Symbol, timefmt.Milli(t.TS), err)
 	}
-	b.bars = append(b.bars, closed...)
+	for _, c := range closed {
+		b.bars = append(b.bars, pendingBar{owner: s, candle: c})
+	}
 	s.last, s.hasLast, s.price = t.TS, true, t.Price
 	b.touch(s.name)
 
@@ -200,6 +206,7 @@ func (e *Engine) apply(t domain.Tick, b *stepBuilder) {
 		e.evaluate(r, s, cur, t, b)
 	}
 	s.prev = cur
+	return nil
 }
 
 // frame returns the current values of every operand the symbol's rules read.
@@ -440,7 +447,11 @@ func (e *Engine) use(s *symState, op operand) {
 		return
 	}
 	s.keys[op.key] = &keyUse{op: op, n: 1}
-	s.ivs[op.iv.Name]++
+	if s.ivs[op.iv.Name]++; s.ivs[op.iv.Name] == 1 && !s.eval {
+		// A live pair has no history yet (new rule) or a gap since the stored
+		// bars (restart): it is unknown until warm-up (6b) clears the flag.
+		e.warming[pairKey{s.name, op.iv.Name}] = true
+	}
 	e.attach(s.sym.Track(op.iv), op)
 }
 
@@ -469,6 +480,7 @@ func (e *Engine) unuse(s *symState, op operand) {
 		delete(s.ivs, op.iv.Name)
 		if !s.eval {
 			s.sym.Untrack(op.iv)
+			delete(e.warming, pairKey{s.name, op.iv.Name})
 		}
 	}
 }
@@ -503,14 +515,15 @@ func (e *Engine) symbol(name string, pin bool, last time.Time) *symState {
 func (e *Engine) evicted(names []string) {
 	for _, n := range names {
 		delete(e.syms, n)
-		e.forget = append(e.forget, n)
+		e.evict = append(e.evict, n)
 	}
 }
 
 // Forget erases the previous tick of the symbols, for example live symbols on
 // unsubscribe, so that their next tick has no previous step and no crossing is
-// computed across the gap. Held steps of rules stay. The returned Step lists the
-// symbols in Forget; the caller commits it.
+// computed across the gap. Candles and held steps of rules stay. The returned
+// Step lists the symbols in Forget (and carries pending evictions); the caller
+// commits it.
 func (e *Engine) Forget(symbols []string) domain.Step {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -519,31 +532,31 @@ func (e *Engine) Forget(symbols []string) domain.Step {
 			s.prev = nil
 		}
 	}
-	step := domain.Step{Forget: e.drainForget()}
-	for _, n := range symbols {
-		if !slices.Contains(step.Forget, n) {
-			step.Forget = append(step.Forget, n)
-		}
-	}
-	return step
+	return domain.Step{Evict: e.drainEvict(), Forget: unique(symbols)}
 }
 
-// drainForget returns the evicted symbols that are still gone and clears the list.
-func (e *Engine) drainForget() []string {
+// drainEvict returns the symbols evicted since the last Step and clears the list.
+func (e *Engine) drainEvict() []string {
+	out := unique(e.evict)
+	e.evict = nil
+	return out
+}
+
+func unique(names []string) []string {
 	var out []string
-	for _, n := range e.forget {
-		if _, alive := e.syms[n]; !alive && !slices.Contains(out, n) {
+	for _, n := range names {
+		if !slices.Contains(out, n) {
 			out = append(out, n)
 		}
 	}
-	e.forget = nil
 	return out
 }
 
 // SetWarming marks a (symbol, interval) pair as warming up, or as warm again.
 // While a pair warms up its indicators are unknown: rules on them neither fire
-// nor rearm and hold their last complete step. Warm-up (task 6b) calls it for
-// live pairs only; EVAL: symbols never warm up.
+// nor rearm and hold their last complete step. A live pair starts warming when a
+// rule first needs it (Change or Restore), so warm-up (6b) only clears the flag;
+// EVAL: symbols never warm up.
 func (e *Engine) SetWarming(symbol, interval string, warming bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -587,7 +600,14 @@ type stepBuilder struct {
 	stateIdx map[[2]string]int
 	touched  []string
 	seen     map[string]bool
-	bars     []domain.Candle
+	bars     []pendingBar
+}
+
+// pendingBar is a closed candle with the symbol state that built it, so a
+// symbol evicted and recreated in one batch does not mix its two histories.
+type pendingBar struct {
+	owner  *symState
+	candle domain.Candle
 }
 
 func newStepBuilder() *stepBuilder {
@@ -613,15 +633,15 @@ func (b *stepBuilder) touch(name string) {
 }
 
 func (b *stepBuilder) build(e *Engine) domain.Step {
-	step := domain.Step{Alerts: b.alerts, RuleStates: b.states, Forget: e.drainForget()}
+	step := domain.Step{Evict: e.drainEvict(), Alerts: b.alerts, RuleStates: b.states}
 	for _, n := range b.touched {
 		if s, ok := e.syms[n]; ok {
 			step.Symbols = append(step.Symbols, domain.SymbolState{Symbol: n, LastTick: s.last, LastPrice: s.price})
 		}
 	}
-	for _, c := range b.bars {
-		if _, ok := e.syms[c.Symbol]; ok {
-			step.Bars = append(step.Bars, c)
+	for _, p := range b.bars {
+		if e.syms[p.candle.Symbol] == p.owner {
+			step.Bars = append(step.Bars, p.candle)
 		}
 	}
 	// The open candles go last, so a store that upserts by start keeps them; a
