@@ -58,6 +58,7 @@ type Engine struct {
 
 	_            [cacheLine]byte
 	malformed    atomic.Uint64
+	other        atomic.Uint64
 	lastBadInput atomic.Int64
 	_            [cacheLine]byte
 	blockedNS    atomic.Int64

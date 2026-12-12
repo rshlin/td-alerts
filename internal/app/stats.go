@@ -14,9 +14,10 @@ const cacheLine = 128
 type Stats struct {
 	Ticks            uint64    `json:"ticks"` // without foreign ones, with those that DROP_* dropped
 	ForeignTicks     uint64    `json:"foreign_ticks"`
-	Stale            uint64    `json:"stale"`      // ticks older than the symbol's latest time
-	Duplicates       uint64    `json:"duplicates"` // ticks that repeat the symbol's previous one
-	Malformed        uint64    `json:"malformed"`  // messages skipped because they did not decode
+	Stale            uint64    `json:"stale"`          // ticks older than the symbol's latest time
+	Duplicates       uint64    `json:"duplicates"`     // ticks that repeat the symbol's previous one
+	Malformed        uint64    `json:"malformed"`      // messages skipped because they did not decode
+	OtherMessages    uint64    `json:"other_messages"` // valid ones without a tick, such as heartbeats
 	Firings          uint64    `json:"firings"`
 	Symbols          int       `json:"symbols"`
 	Slots            int       `json:"slots"`
@@ -66,6 +67,7 @@ func (c *shardCounters) publish(s domain.ShardStats) {
 func (e *Engine) Stats() Stats {
 	s := Stats{
 		Malformed:       e.malformed.Load(),
+		OtherMessages:   e.other.Load(),
 		IngestBlockedNS: e.blockedNS.Load(),
 		FeedConnected:   int(e.feed.connected.Load()),
 		FeedFailures:    e.feed.failures.Load(),

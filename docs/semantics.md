@@ -28,6 +28,10 @@ independently. In the examples `L` is the rule's level, and the mode is
    Ticks that are sent while the feed is disconnected are not replayed: the next tick is
    compared with the last one that arrived.
 
+   With `FEED_CONNECTIONS` above 1 the server must send each symbol on only one of them.
+   Otherwise every tick counts once per connection, in an interleaved order: volumes and
+   averages are wrong and rules fire falsely. `DROP_DUPLICATES` does not repair that.
+
    The counters `stale` and `duplicates` count these ticks whether they are dropped or
    not. Without `DROP_STALE` a tick can be in both.
    *Example: prices 99, 101 with timestamps 10 s, 8 s: the second tick fires up; with

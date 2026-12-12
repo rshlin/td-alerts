@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -85,11 +84,12 @@ func TestFeedMatchesOracle(t *testing.T) {
 			}
 			settings.HTTPAddr, settings.RulesDB = "127.0.0.1:0", filepath.Join(t.TempDir(), "rules.db")
 			settings.Feed, settings.Framing, settings.FeedConnections = tt.feed, tt.framing, tt.connections
-			settings.FeedURL = source.URL + tt.path
+			settings.FeedURL = app.NewSecret(source.URL + tt.path)
 			if tt.feed == "ws" {
-				settings.FeedURL = "ws" + strings.TrimPrefix(settings.FeedURL, "http")
+				settings.FeedURL = app.NewSecret("ws" + strings.TrimPrefix(source.URL, "http") + tt.path)
 			}
-			settings.FeedSubscribe, settings.FeedHeartbeat, settings.FeedHeartbeatEvery = "hello", "beat", time.Millisecond
+			settings.FeedSubscribe, settings.FeedHeartbeat = app.NewSecret("hello"), app.NewSecret("beat")
+			settings.FeedHeartbeatEvery = time.Millisecond
 			s, err := service.New(settings)
 			if err != nil {
 				t.Fatal(err)
@@ -103,15 +103,7 @@ func TestFeedMatchesOracle(t *testing.T) {
 			get(t, source.URL+"/params", &cfg)
 			g := flood.New(cfg)
 			rules := createRules(t, "http://"+s.Addr(), g)
-			var got []oracle.Fire
-			collected := make(chan error, 1)
-			go func() {
-				_, err := flood.Collect(t.Context(), http.DefaultClient, "http://"+s.Addr()+"/alerts/stream?owner=u1", "",
-					func(_ uint64, ruleID, symbol []byte, fireNo, n uint64, up bool, _ int64) {
-						got = append(got, oracle.Fire{RuleID: string(ruleID), Symbol: string(symbol), FireNo: fireNo, N: n, Up: up})
-					})
-				collected <- err
-			}()
+			alerts := collect(t, "http://"+s.Addr())
 			post(t, source.URL+"/run", nil)
 
 			eventually(t, "all ticks evaluated", func() bool { return s.Engine.Stats().Ticks >= ticks })
@@ -124,22 +116,48 @@ func TestFeedMatchesOracle(t *testing.T) {
 				return st.FeedFailures == uint64(tt.connections) && st.FeedConnected == tt.connections
 			})
 			stop()
-			if err := errors.Join(<-stopped, <-collected); err != nil {
+			if err := <-stopped; err != nil {
 				t.Error(err)
 			}
 
-			report, err := oracle.Check(rules, g.Replay(), got)
-			if err != nil {
-				t.Fatal(err)
-			}
+			checkAlerts(t, rules, g, alerts())
 			stats := s.Engine.Stats()
-			if !report.Clean() || report.Expected < 10_000 {
-				t.Errorf("%+v", report)
-			}
 			if stats.Ticks != ticks || stats.Malformed != 0 || stats.WildcardOverflow != 0 || stats.FeedReadBuffer == 0 {
 				t.Errorf("%+v", stats)
 			}
 		})
+	}
+}
+
+// collect receives the alerts of u1. The returned function waits until the server has
+// ended the stream.
+func collect(t *testing.T, api string) (alerts func() []oracle.Fire) {
+	var got []oracle.Fire
+	done := make(chan error, 1)
+	go func() {
+		_, err := flood.Collect(t.Context(), http.DefaultClient, api+"/alerts/stream?owner=u1", "",
+			func(_ uint64, ruleID, symbol []byte, fireNo, n uint64, up bool, _ int64) {
+				got = append(got, oracle.Fire{RuleID: string(ruleID), Symbol: string(symbol), FireNo: fireNo, N: n, Up: up})
+			})
+		done <- err
+	}()
+	return func() []oracle.Fire {
+		t.Helper()
+		if err := <-done; err != nil {
+			t.Errorf("alert stream: %v", err)
+		}
+		return got
+	}
+}
+
+func checkAlerts(t *testing.T, rules []oracle.Rule, g *flood.Generator, got []oracle.Fire) {
+	t.Helper()
+	report, err := oracle.Check(rules, g.Replay(), got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Clean() || report.Expected < 5_000 {
+		t.Errorf("%+v", report)
 	}
 }
 

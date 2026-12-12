@@ -24,10 +24,11 @@ type connection struct {
 	decoder ports.Decoder
 	decoded *domain.Batch
 	gave    bool // at least one tick
+	notices *notices
 }
 
-func (e *Engine) newConnection() *connection {
-	return &connection{router: newRouter(e), decoder: e.newDecoder(), decoded: domain.NewBatch(e.settings.BatchTicks)}
+func (e *Engine) newConnection(n *notices) *connection {
+	return &connection{router: newRouter(e), decoder: e.newDecoder(), decoded: domain.NewBatch(e.settings.BatchTicks), notices: n}
 }
 
 // Ingest reads one connection until its end, which gives nil. It waits for Run to
@@ -35,7 +36,7 @@ func (e *Engine) newConnection() *connection {
 // handing over what it has read; if rw is an io.Closer, it is closed then, because
 // nothing else ends a blocked Read.
 func (e *Engine) Ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) error {
-	_, err := e.ingest(ctx, rw, f)
+	_, err := e.ingest(ctx, rw, f, new(notices))
 	if errors.Is(err, io.EOF) {
 		return nil
 	}
@@ -44,7 +45,7 @@ func (e *Engine) Ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) 
 
 // ingest also reports whether the connection gave any ticks. Its error is never nil: it
 // wraps io.EOF at the end of the connection.
-func (e *Engine) ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) (gaveTicks bool, err error) {
+func (e *Engine) ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing, n *notices) (gaveTicks bool, err error) {
 	if err := e.waitReady(ctx); err != nil {
 		return false, err
 	}
@@ -59,7 +60,7 @@ func (e *Engine) ingest(ctx context.Context, rw io.ReadWriter, f ports.Framing) 
 	if c, ok := rw.(io.Closer); ok {
 		defer context.AfterFunc(ctx, func() { _ = c.Close() })()
 	}
-	c := e.newConnection()
+	c := e.newConnection(n)
 	err = c.read(ctx, rw, f.NewFramer(rw))
 	if ctx.Err() != nil && !errors.Is(err, io.EOF) {
 		err = context.Cause(ctx)
@@ -114,7 +115,7 @@ func (c *connection) finish(framer ports.Framer, rest []byte) error {
 // consume sends the ticks of all complete messages in buf to the shards and returns
 // how many bytes it has used.
 func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used int, err error) {
-	malformed := uint64(0)
+	malformed, other := uint64(0), uint64(0)
 	for used < len(buf) {
 		msg, advance, frameErr := framer.Next(buf[used:])
 		if frameErr != nil {
@@ -128,8 +129,14 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 		if msg == nil {
 			continue
 		}
+		ticks := len(c.decoded.Ticks)
 		if c.decoder.Decode(c.decoded, msg) != nil {
 			malformed++
+			continue
+		}
+		if len(c.decoded.Ticks) == ticks {
+			other++
+			c.notices.log(msg, recv, &c.engine.settings)
 			continue
 		}
 		if len(c.decoded.Ticks) >= c.engine.settings.BatchTicks {
@@ -138,6 +145,9 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 	}
 	c.scatterDecoded(recv)
 	c.flush()
+	if other > 0 {
+		c.engine.other.Add(other)
+	}
 	if malformed > 0 {
 		total := c.engine.malformed.Add(malformed)
 		c.engine.logBadInput("malformed messages skipped", "total", total)

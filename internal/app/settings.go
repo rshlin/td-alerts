@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -13,7 +13,12 @@ import (
 )
 
 // Settings comes from the environment; each field names its variable and default.
-// FeedURL, FeedHeader and FeedSubscribe may hold an API key: never print them.
+//
+// FEED_CONNECTIONS above 1 is only for a server that sends each symbol on one of them, as
+// cmd/flood does. All connections send the same FEED_SUBSCRIBE, so from any other server
+// every tick arrives once per connection, interleaved: volumes and averages are wrong,
+// and prices seem to cross back and forth, which gives false alerts. DROP_DUPLICATES does
+// not repair that.
 type Settings struct {
 	HTTPAddr           string        // HTTP_ADDR=127.0.0.1:8080
 	Shards             int           // SHARDS=4
@@ -22,12 +27,12 @@ type Settings struct {
 	ReadBuffer         int           // READ_BUFFER=524288: initial bytes per connection
 	LogLevel           slog.Level    // LOG_LEVEL=info
 	Feed               string        // FEED=none|ws|http
-	FeedURL            string        // FEED_URL, required unless FEED=none
+	FeedURL            Secret        // FEED_URL, ws:// or wss:// for FEED=ws, http:// or https:// for FEED=http
 	Framing            string        // FRAMING=websocket for FEED=ws, ndjson|sse for FEED=http
-	FeedHeader         http.Header   // FEED_HEADER, one request header as "Name: value"
-	FeedConnections    int           // FEED_CONNECTIONS=1: with more, the server must keep each symbol on one
-	FeedSubscribe      string        // FEED_SUBSCRIBE: text sent by FEED=ws after it has connected
-	FeedHeartbeat      string        // FEED_HEARTBEAT: text sent by FEED=ws at intervals
+	FeedHeader         Secret        // FEED_HEADER, one request header as "Name: value"
+	FeedConnections    int           // FEED_CONNECTIONS=1: see above before using more
+	FeedSubscribe      Secret        // FEED_SUBSCRIBE: text sent by FEED=ws after it has connected
+	FeedHeartbeat      Secret        // FEED_HEARTBEAT: text sent by FEED=ws at intervals
 	FeedHeartbeatEvery time.Duration // FEED_HEARTBEAT_EVERY=10s
 	Decoder            string        // DECODER=scan|stdjson
 	SymbolKey          string        // SYMBOL_KEY=symbol|symbol_exchange
@@ -58,11 +63,11 @@ func LoadSettings() (Settings, error) {
 		FiringCap:          env.positive("FIRING_CAP", 256),
 		ReadBuffer:         env.positive("READ_BUFFER", 512<<10),
 		Feed:               env.oneOf("FEED", "none", "ws", "http"),
-		FeedURL:            env.text("FEED_URL", ""),
-		FeedHeader:         env.header("FEED_HEADER"),
+		FeedURL:            NewSecret(env.text("FEED_URL", "")),
+		FeedHeader:         NewSecret(env.text("FEED_HEADER", "")),
 		FeedConnections:    env.positive("FEED_CONNECTIONS", 1),
-		FeedSubscribe:      env.text("FEED_SUBSCRIBE", ""),
-		FeedHeartbeat:      env.text("FEED_HEARTBEAT", ""),
+		FeedSubscribe:      NewSecret(env.text("FEED_SUBSCRIBE", "")),
+		FeedHeartbeat:      NewSecret(env.text("FEED_HEARTBEAT", "")),
 		FeedHeartbeatEvery: env.duration("FEED_HEARTBEAT_EVERY", 10*time.Second),
 		Decoder:            env.oneOf("DECODER", "scan", "stdjson"),
 		SymbolKey:          env.oneOf("SYMBOL_KEY", "symbol", "symbol_exchange"),
@@ -85,11 +90,13 @@ func LoadSettings() (Settings, error) {
 	switch s.Feed {
 	case "ws":
 		s.Framing = env.oneOf("FRAMING", "websocket")
+		env.checkURL("FEED_URL", s.FeedURL.Reveal(), "ws", "wss")
 	case "http":
 		s.Framing = env.oneOf("FRAMING", "ndjson", "sse")
+		env.checkURL("FEED_URL", s.FeedURL.Reveal(), "http", "https")
 	}
-	if s.Feed != "none" && s.FeedURL == "" {
-		env.fail("FEED_URL", "must be set when FEED is "+s.Feed)
+	if _, _, ok := splitHeader(s.FeedHeader.Reveal()); !ok && s.FeedHeader != (Secret{}) {
+		env.fail("FEED_HEADER", `must look like "Name: value", without spaces in the name and on one line`)
 	}
 	return s, errors.Join(env.errs...)
 }
@@ -132,18 +139,39 @@ func (e *environment) duration(name string, fallback time.Duration) time.Duratio
 	return d
 }
 
-func (e *environment) header(name string) http.Header {
-	text := e.text(name, "")
-	if text == "" {
-		return nil
+// checkURL must not quote the URL.
+func (e *environment) checkURL(name, text string, schemes ...string) {
+	u, err := url.Parse(text)
+	switch {
+	case text == "":
+		e.fail(name, "must be set when there is a FEED")
+	case err != nil:
+		e.fail(name, "is not a valid URL")
+	case !slices.Contains(schemes, u.Scheme):
+		e.fail(name, "must begin with "+strings.Join(schemes, ":// or ")+":// for this FEED")
+	case u.Hostname() == "":
+		e.fail(name, "has no host")
+	case u.User != nil && schemes[0] == "ws":
+		e.fail(name, "must not have a user and password, which FEED=ws does not send: use FEED_HEADER")
 	}
-	key, value, ok := strings.Cut(text, ":")
-	if key = strings.TrimSpace(key); !ok || key == "" {
-		e.fail(name, `must look like "Name: value"`)
+	if err == nil && u.Port() != "" {
+		if _, err := strconv.ParseUint(u.Port(), 10, 16); err != nil {
+			e.fail(name, "has a port above 65535")
+		}
 	}
-	h := http.Header{}
-	h.Set(key, strings.TrimSpace(value))
-	return h
+}
+
+// splitHeader reports whether text is a header that net/http would send.
+func splitHeader(text string) (name, value string, ok bool) {
+	name, value, ok = strings.Cut(text, ":")
+	name, value = strings.TrimSpace(name), strings.TrimSpace(value)
+	notInName := func(c rune) bool {
+		letterOrDigit := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+		return !letterOrDigit && !strings.ContainsRune("!#$%&'*+-.^_`|~", c)
+	}
+	control := func(c rune) bool { return c < ' ' && c != '\t' || c == 0x7f }
+	ok = ok && name != "" && !strings.ContainsFunc(name, notInName) && !strings.ContainsFunc(value, control)
+	return name, value, ok
 }
 
 // oneOf takes the first value as the default.

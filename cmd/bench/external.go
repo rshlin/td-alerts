@@ -35,16 +35,19 @@ func connectTo(url, format string, s *app.Settings) (*external, error) {
 		return nil, fmt.Errorf("parameters of the flood: %w", err)
 	}
 	s.FeedConnections = x.config.Parts
+	s.FeedHeader, s.FeedSubscribe, s.FeedHeartbeat = app.Secret{}, app.Secret{}, app.Secret{} // those of the live feed
+	var feedURL string
 	switch format {
 	case "ws":
-		s.Feed, s.FeedURL, s.Framing = "ws", "ws"+strings.TrimPrefix(x.url, "http")+"/ws", "websocket"
+		s.Feed, feedURL, s.Framing = "ws", "ws"+strings.TrimPrefix(x.url, "http")+"/ws", "websocket"
 	case "ndjson":
-		s.Feed, s.FeedURL, s.Framing = "http", x.url+"/stream", format
+		s.Feed, feedURL, s.Framing = "http", x.url+"/stream", format
 	case "sse":
-		s.Feed, s.FeedURL, s.Framing = "http", x.url+"/sse", format
+		s.Feed, feedURL, s.Framing = "http", x.url+"/sse", format
 	default:
 		return nil, errors.New("-feed: must be ws, ndjson or sse")
 	}
+	s.FeedURL = app.NewSecret(feedURL)
 	return x, nil
 }
 
