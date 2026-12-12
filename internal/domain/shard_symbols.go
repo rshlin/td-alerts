@@ -45,12 +45,12 @@ func (ser *series) clock() int64 {
 	return ser.sym.clock
 }
 
-// latestN returns the numbers for an ack.
-func (ser *series) latestN() (n, other uint64) {
+// acknowledge enters the latest N of the symbols in ack.
+func (ser *series) acknowledge(ack *RuleAck) {
+	ack.N = ser.sym.last.N
 	if ser.pair != nil {
-		other = ser.pair.other.sym.last.N
+		ack.OtherN, ack.HasOther = ser.pair.other.sym.last.N, true
 	}
-	return ser.sym.last.N, other
 }
 
 // isPrice reports whether the values are the prices of the ticks.

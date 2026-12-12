@@ -154,8 +154,8 @@ func TestCursorsSeeEveryFiringOnce(t *testing.T) {
 			}
 		}
 		wg.Wait()
-		if f.log.Head() != uint64(len(plan)) || f.log.Violations() != 0 {
-			t.Fatalf("round %d: head %d, violations %d", round, f.log.Head(), f.log.Violations())
+		if f.log.Head() != uint64(len(plan)) || f.log.Stats().FireNoErrors != 0 {
+			t.Fatalf("round %d: head %d, violations %d", round, f.log.Head(), f.log.Stats().FireNoErrors)
 		}
 		if t.Failed() {
 			return
@@ -260,8 +260,8 @@ func TestFireNoRepeatsAndGapsAreCountedAndDelivered(t *testing.T) {
 		emit(0, fireNo)
 	}
 	emit(1, 1)
-	if log.Violations() != 2 || log.Head() != 7 {
-		t.Fatalf("violations %d, head %d, want 2 and 7", log.Violations(), log.Head())
+	if log.Stats().FireNoErrors != 2 || log.Head() != 7 {
+		t.Fatalf("violations %d, head %d, want 2 and 7", log.Stats().FireNoErrors, log.Head())
 	}
 	if _, recv, _, err := c.Next(t.Context(), make([]byte, 0, 4096)); err != nil || len(recv) != 7 {
 		t.Fatalf("%d firings delivered, want 7, err=%v", len(recv), err)

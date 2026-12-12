@@ -423,9 +423,16 @@ func (pipes) Addr() net.Addr { return &net.TCPAddr{} }
 
 // The deadline of the last write must not break the end of the response.
 func TestStreamIdleForLongerThanTheDeadlineEndsProperly(t *testing.T) {
+	t.Run("complete journal", func(t *testing.T) { testIdleStreamEnds(t, false) })
+	t.Run("journal closed early", func(t *testing.T) { testIdleStreamEnds(t, true) })
+}
+
+func testIdleStreamEnds(t *testing.T, closeJournal bool) {
 	synctest.Test(t, func(t *testing.T) {
 		complete, finish := context.WithCancel(t.Context())
-		d := streamDeps(newFeed())
+		defer finish()
+		f := newFeed()
+		d := streamDeps(f)
 		d.Complete, d.WriteDeadline = complete, 5*time.Second
 		listener := make(pipes)
 		srv := NewServer("", New(d))
@@ -443,7 +450,11 @@ func TestStreamIdleForLongerThanTheDeadlineEndsProperly(t *testing.T) {
 		}
 		defer func() { _ = resp.Body.Close() }()
 		time.Sleep(6 * time.Second)
-		finish()
+		if closeJournal {
+			_ = f.log.Close()
+		} else {
+			finish()
+		}
 		if got, err := io.ReadAll(resp.Body); err != nil || len(got) > 0 {
 			t.Errorf("got %q, %v", got, err)
 		}

@@ -172,8 +172,8 @@ func (g *Generator) DueAfter(message int) time.Duration {
 	return time.Duration(float64(message) / float64(g.cfg.Rate) * float64(time.Second))
 }
 
-// MaxLag returns how late the latest message was written, 0 without a Rate. It belongs
-// to the caller of Fill.
+// MaxLag returns how late a message was written at most so far, 0 without a Rate. It
+// belongs to the caller of Fill.
 func (g *Generator) MaxLag() time.Duration { return g.maxLag }
 
 // waitDue blocks until a message is due and returns how many are due since the start.

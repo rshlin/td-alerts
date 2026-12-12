@@ -499,7 +499,7 @@ func TestFloodMatchesOracle(t *testing.T) {
 		t.Errorf("%+v", report)
 	}
 	stats := e.Stats()
-	if stats.Ticks != ticks || stats.Stale == 0 || stats.Duplicates == 0 || stats.Malformed != 0 || log.Violations() != 0 || stats.WildcardOverflow != 0 {
+	if stats.Ticks != ticks || stats.Stale == 0 || stats.Duplicates == 0 || stats.Malformed != 0 || log.Stats().FireNoErrors != 0 || stats.WildcardOverflow != 0 {
 		t.Errorf("%+v", stats)
 	}
 	t.Logf("%d firings, stats %+v", report.Got, stats)

@@ -83,7 +83,7 @@ type ackJSON struct {
 	ID       string            `json:"id"`
 	Baseline *float64          `json:"baseline"`
 	N        uint64            `json:"n"`
-	OtherN   uint64            `json:"other_n,omitempty"`
+	OtherN   *uint64           `json:"other_n,omitempty"` // only of a pair rule
 	Symbols  *int              `json:"symbols,omitempty"` // only of a wildcard rule
 	SymbolN  map[string]uint64 `json:"symbol_n,omitzero"` // only on request
 }
@@ -93,7 +93,10 @@ type ackJSON struct {
 func wantsSymbolN(r *http.Request) bool { return r.URL.Query().Get("symbol_n") == "1" }
 
 func encodeAck(ack *domain.RuleAck, withSymbolN bool) ackJSON {
-	out := ackJSON{ID: ack.RuleID, N: ack.N, OtherN: ack.OtherN}
+	out := ackJSON{ID: ack.RuleID, N: ack.N}
+	if ack.HasOther {
+		out.OtherN = &ack.OtherN
+	}
 	if ack.SymbolN != nil {
 		symbols := len(ack.SymbolN)
 		out.Symbols = &symbols

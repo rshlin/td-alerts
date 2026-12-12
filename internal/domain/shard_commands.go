@@ -80,7 +80,7 @@ func (s *Shard) add(rules []*Rule) []RuleAck {
 		} else {
 			ser := s.place(live, 0, s.named(r.Symbol))
 			s.buildPrefix(s.slots.at(live.slots[0]))
-			ack.N, ack.OtherN = ser.latestN()
+			ser.acknowledge(&ack)
 			ack.Baseline, ack.HasBaseline = ser.index.Value()
 		}
 		acks = append(acks, ack)
@@ -104,7 +104,7 @@ func (s *Shard) remove(ids []string) []RuleAck {
 			ack.SymbolN = s.symbolN(symbolN, len(live.slots))
 			s.wildcardSlots -= len(live.slots)
 		} else {
-			ack.N, ack.OtherN = s.slots.at(live.slots[0]).series.latestN()
+			s.slots.at(live.slots[0]).series.acknowledge(&ack)
 		}
 		acks = append(acks, ack)
 

@@ -400,7 +400,7 @@ func (e *naive) ack(r *domain.Rule) domain.RuleAck {
 	if r.Symbol != "*" {
 		a.N = e.symbol(r.Symbol).last.N
 		if r.Pair != nil {
-			a.OtherN = e.symbol(r.Pair.OtherSymbol).last.N
+			a.OtherN, a.HasOther = e.symbol(r.Pair.OtherSymbol).last.N, true
 		}
 		return a
 	}
