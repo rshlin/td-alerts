@@ -339,7 +339,17 @@ func TestStreamRejections(t *testing.T) {
 	f := newFeed()
 	d := streamDeps(f)
 	d.MaxOwners = 2
+	store := openStore(t)
+	if err := store.Put(t.Context(), []*domain.Rule{{ID: "r", Owner: "u4"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.Store = store
 	url := serve(t, d) + "/alerts/stream"
+	head, err := http.Head(url + "?owner=u5") // must not count as an owner
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = head.Body.Close()
 	for _, c := range []struct {
 		query, header string
 		status        int
@@ -349,6 +359,7 @@ func TestStreamRejections(t *testing.T) {
 		{"?owner=u1&last_event_id=x", "0", http.StatusOK}, // the header wins
 		{"?owner=u2", "", http.StatusOK},
 		{"?owner=u3", "", http.StatusServiceUnavailable},
+		{"?owner=u4", "", http.StatusOK}, // has a rule
 		{"?owner=u1", "", http.StatusOK},
 		{"", "", http.StatusOK},
 	} {
