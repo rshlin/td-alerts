@@ -9,8 +9,9 @@ import (
 // the environment with the STREAM_ prefix (caarlos0/env tags) and every field
 // has a default.
 type Config struct {
-	// MaxIdleSymbols bounds the symbols without rules whose candles are kept,
-	// in practice EVAL: symbols; the one touched longest ago is evicted first.
+	// MaxIdleSymbols bounds the symbols without rules whose candles are kept:
+	// EVAL: symbols, and live symbols whose last rule was deleted; the one
+	// touched longest ago is evicted first.
 	MaxIdleSymbols int `env:"MAX_IDLE_SYMBOLS" envDefault:"1000"`
 	// FlushInterval is how often the last ticks and open candles of live symbols
 	// without a rule transition are written. Transitions and eval ticks are

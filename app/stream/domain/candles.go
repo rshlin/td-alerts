@@ -80,10 +80,12 @@ func NewSeries(symbol string, iv Interval) *Series {
 	return &Series{symbol: symbol, iv: iv, inds: map[string]attached{}}
 }
 
-// Restore replaces the closed bars with stored ones, oldest first. Call it on a
-// new series, before Attach; the attached indicators are not touched and a
-// candle already open is kept. Only MaxRetention is applied here, because the
-// retention of the indicators to come is not known yet: call Trim after Attach.
+// Restore replaces the closed bars with stored ones, oldest first. Indicators
+// attached already (the engine attaches the rules' indicators before it restores
+// the bars) are not touched and have not seen these bars: Attach them again,
+// which replays the bars, then call Trim. A candle already open is kept. Only
+// MaxRetention is applied here, because the retention of the indicators is set
+// by the Attach calls that follow.
 func (s *Series) Restore(bars []indicator.Bar) {
 	s.bars = slices.Clone(bars)
 	if extra := len(s.bars) - MaxRetention; extra > 0 {
