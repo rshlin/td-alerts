@@ -98,3 +98,46 @@ func TestStoreList(t *testing.T) {
 		t.Errorf("alert = %+v, want %+v", got, want)
 	}
 }
+
+// Text values share the stored values object with the numbers and come back split again; a text key
+// that is also an operand key is refused.
+func TestTextValuesRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Write.Exec(`INSERT INTO rules VALUES ('r1', 'u1', 'n', '["AAPL"]', '{}', 'daily', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 12, 15, 4, 10, 0, time.UTC)
+	a := domain.Alert{
+		ID: "a", UserID: "u1", RuleID: "r1", Symbol: "AAPL", TriggeredAt: at, DetectedAt: at,
+		Values: map[condition.OperandKey]float64{"price": 1.5},
+		Text:   map[string]string{"news_id": "20261203FL11710", "title": "Title"},
+	}
+	tx, err := db.Write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	clash := a
+	clash.ID, clash.Text = "b", map[string]string{"price": "x"}
+	if err := Insert(ctx, tx, clash); err == nil {
+		t.Error("a text key equal to an operand key was stored")
+	}
+	if err := Insert(ctx, tx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewStore(db.Read).List(ctx, "u1", time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !reflect.DeepEqual(got[0].Values, a.Values) || !reflect.DeepEqual(got[0].Text, a.Text) {
+		t.Errorf("listed %+v, want values %v and text %v", got, a.Values, a.Text)
+	}
+}
