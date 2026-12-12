@@ -27,6 +27,9 @@ type Settings struct {
 	TSResolution time.Duration // TS_RESOLUTION=1s: step of the feed's timestamps
 	MaxSymbols   int           // MAX_SYMBOLS=1000000: symbols per shard that wildcard rules see
 	RulesDB      string        // RULES_DB=var/rules.db
+
+	HistoryTicks  int // HISTORY_TICKS=4096: latest ticks retained per symbol for new rules
+	HistoryBudget int // HISTORY_BUDGET=64000000: the same for all symbols of all shards, 24 bytes each
 }
 
 // LoadSettings treats an empty variable as unset. The error names every invalid one.
@@ -46,6 +49,9 @@ func LoadSettings() (Settings, error) {
 		TSResolution: env.duration("TS_RESOLUTION", time.Second),
 		MaxSymbols:   env.positive("MAX_SYMBOLS", 1_000_000),
 		RulesDB:      env.text("RULES_DB", "var/rules.db"),
+
+		HistoryTicks:  env.positive("HISTORY_TICKS", 4096),
+		HistoryBudget: env.positive("HISTORY_BUDGET", 64_000_000),
 	}
 	if err := s.LogLevel.UnmarshalText([]byte(env.text("LOG_LEVEL", "info"))); err != nil {
 		env.fail("LOG_LEVEL", "must be debug, info, warn or error")

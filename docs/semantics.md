@@ -89,7 +89,8 @@ independently. In the examples `L` is the rule's level, and the mode is
     ticks of `sma(n)`, or the window and a tick before it (for `volume_sum` one with a
     volume). Otherwise it may differ while its window still reaches back before the
     retained ticks; `ema` never forgets its first price, so it keeps a difference that
-    fades with every tick.
+    fades with every tick. A symbol retains fewer ticks than configured if the memory
+    for the ticks of all symbols was used up while it was filling its own.
     An observer that does not know what was retained can predict only `last` and
     series that have run since the symbol's first tick.
     *Example: `sma(3)` added after three ticks of which only one was retained has

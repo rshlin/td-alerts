@@ -10,7 +10,11 @@ type ShardConfig struct {
 	// HistoryTicks is the number of latest ticks retained per symbol for the series
 	// of later rules. The latest one always is.
 	HistoryTicks int
-	Renderer     Renderer
+	// HistoryBudget is the number of ticks for which all symbols together get memory
+	// besides their latest one, 0 = no limit. Once it is used up, a symbol retains no
+	// more ticks than it already has room for.
+	HistoryBudget int
+	Renderer      Renderer
 }
 
 type ShardStats struct {
@@ -33,7 +37,8 @@ type Shard struct {
 	symbols map[uint64]*symbol // by SymHash; collisions are chained
 	slab    []symbol           // the unused capacity holds the next symbols
 	// ranked holds the symbols wildcard rules see, the first MaxSymbols that ticked.
-	ranked []*symbol
+	ranked        []*symbol
+	historyBudget int // what is left of ShardConfig.HistoryBudget
 
 	rules     map[string]*liveRule
 	wildcards []*liveRule
@@ -54,12 +59,17 @@ type Shard struct {
 // NewShard returns a shard that fills first and hands full batches to sink.
 func NewShard(cfg ShardConfig, sink FiringSink, first *FiringBatch) *Shard {
 	first.Shard = cfg.ID
+	budget := cfg.HistoryBudget
+	if budget == 0 {
+		budget = math.MaxInt
+	}
 	return &Shard{
-		cfg:     cfg,
-		sink:    sink,
-		out:     first,
-		symbols: map[uint64]*symbol{},
-		rules:   map[string]*liveRule{},
+		cfg:           cfg,
+		sink:          sink,
+		out:           first,
+		symbols:       map[uint64]*symbol{},
+		historyBudget: budget,
+		rules:         map[string]*liveRule{},
 	}
 }
 
@@ -153,7 +163,7 @@ func (s *Shard) Apply(b *Batch) {
 		if !sym.seen {
 			s.see(sym, t.TS)
 		} else if s.cfg.HistoryTicks > 1 {
-			sym.past.record(&sym.last, sym.clock, uint64(s.cfg.HistoryTicks-1))
+			sym.past.record(&sym.last, sym.clock, uint64(s.cfg.HistoryTicks-1), &s.historyBudget)
 		}
 		sym.last = *t
 		sym.clock = max(sym.clock, t.TS)

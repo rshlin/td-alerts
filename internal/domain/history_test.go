@@ -132,3 +132,30 @@ func TestLateRuleSeesSameValuesAsEarlyRule(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryBudgetStopsGrowthWithoutEviction(t *testing.T) {
+	rec := &recorder{t: t, cap: 8, slots: map[uint32]string{}}
+	shard := domain.NewShard(domain.ShardConfig{
+		ID: 3, FiringCap: 8, HistoryTicks: 4096, HistoryBudget: 24, Renderer: plainText{},
+	}, rec, &domain.FiringBatch{})
+	prices := make([]float64, 100)
+	for i := range prices {
+		prices[i] = float64(i + 1)
+	}
+	// Room for 16 ticks goes to the first symbol, for 8 to the second, none to the third.
+	symbols := []string{"FIRST", "SECOND", "THIRD"}
+	for _, symbol := range symbols {
+		shard.Apply(ticks(symbol, prices...))
+	}
+	for i, retained := range []int{17, 9, 1} {
+		for _, n := range []int{retained, retained + 1} {
+			ack := shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{{
+				ID: fmt.Sprint(symbols[i], n), Symbol: symbols[i], Series: domain.SeriesSpec{Kind: domain.KindSMA, N: int32(n)},
+			}}}).Rules[0]
+			mean := 100 - float64(n-1)/2
+			if ack.HasBaseline != (n == retained) || ack.HasBaseline && ack.Baseline != mean {
+				t.Errorf("%s: sma(%d) starts at %v, %v", symbols[i], n, ack.Baseline, ack.HasBaseline)
+			}
+		}
+	}
+}

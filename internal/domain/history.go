@@ -18,8 +18,9 @@ type history struct {
 	reference float64
 }
 
-// record adds t and drops the oldest tick if there are limit already.
-func (h *history) record(t *Tick, clock int64, limit uint64) {
+// record adds t and drops the oldest tick if there are limit already or the ring is
+// full and may not grow. budget is the number of ticks by which rings may still grow.
+func (h *history) record(t *Tick, clock int64, limit uint64, budget *int) {
 	volume := math.NaN()
 	if t.Flags&FlagVolume != 0 {
 		if !lateVolume(t.DayVolume, h.reference) {
@@ -27,8 +28,17 @@ func (h *history) record(t *Tick, clock int64, limit uint64) {
 		}
 		volume = h.reference
 	}
-	if h.tail-h.head == limit {
+	switch h.tail - h.head {
+	case limit:
 		h.head++
+	case uint64(len(h.buf)):
+		if growth := h.growth(); growth <= *budget {
+			*budget -= growth
+		} else if h.empty() {
+			return // there is no ring at all
+		} else {
+			h.head++
+		}
 	}
 	h.push(pastTick{clock, t.Price, volume})
 }
