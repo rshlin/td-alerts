@@ -64,7 +64,7 @@ type wiring struct {
 	// rules is the rules service; wireRules builds it, the daily backtest reads rules through it.
 	rules *rulesservice.Service
 	// engine is the stream engine, restored from the database by wireStream before anything serves;
-	// rules create and delete through it, and the live feed reads Wanted and sets warm-up on it.
+	// rules create and delete through it, and the live feed reads Wanted from it.
 	engine *streamservice.Engine
 	// stream applies ticks to the engine and commits every step: eval ticks and the live feed use it.
 	stream *streamservice.Stream
@@ -108,7 +108,7 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	}})
 	w := &wiring{cfg: cfg, logger: logger, db: db, metrics: metrics.New(), readiness: readiness}
 	w.controllers.Health = server.Health{Readiness: readiness, Logger: logger}
-	for _, wire := range []func(*wiring) error{wireStream, wireRules, wireAlerts, wireMarketData, wireDaily, wireNews} {
+	for _, wire := range []func(*wiring) error{wireStream, wireRules, wireAlerts, wireMarketData, wireWarmUp, wireDaily, wireNews} {
 		if err := wire(w); err != nil {
 			return err
 		}

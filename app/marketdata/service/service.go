@@ -282,6 +282,7 @@ func (s *Service) attempt(ctx context.Context, key string, f *flight, req domain
 		if err != nil {
 			return domain.Response{}, err
 		}
+		sent := s.now()
 		resp, err := s.fetch.Fetch(ctx, req)
 		if ctx.Err() != nil {
 			// The request may have reached the server, so its credits stay spent.
@@ -292,6 +293,7 @@ func (s *Service) attempt(ctx context.Context, key string, f *flight, req domain
 		if err == nil {
 			s.limiter.Done(ticket, Feedback{Credits: resp.Credits})
 			s.spent(cost)
+			resp.Sent = sent
 			return resp, nil
 		}
 		if !errors.As(err, &de) {

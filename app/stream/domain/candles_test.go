@@ -542,3 +542,59 @@ func TestCorrectChangesOnlyEndedClosedKeptCandles(t *testing.T) {
 		t.Fatalf("untracked 1min corrected %+v", got)
 	}
 }
+
+// TestMergeFoldsAPIBarsByStart: bars before the cut are closed and merged by
+// start (never twice); an older API bar replaces the local one cut by the gap; a
+// bar built from ticks since the gap keeps its close and takes the API's open,
+// high and low; the open candle only borrows the API's open, high and low.
+func TestMergeFoldsAPIBarsByStart(t *testing.T) {
+	m := func(min int) time.Time { return t0.Add(time.Duration(min) * time.Minute) }
+	b := func(min int, o, h, l, c float64) indicator.Bar {
+		return indicator.Bar{Start: m(min), Open: o, High: h, Low: l, Close: c}
+	}
+	s := NewSeries("X", Min1)
+	s.Restore([]indicator.Bar{b(0, 1, 1, 1, 1), b(1, 2, 2, 2, 2), b(2, 3, 3, 3, 3)}) // 2 was cut by the gap
+	s.RestoreOpen(b(5, 6, 6, 6, 6))                                                  // the gap ends in minute 5
+	s.apply(7, m(6))                                                                 // closes 5, opens 6
+	s.apply(8, m(7))                                                                 // closes 6, opens 7
+	api := []indicator.Bar{
+		b(1, 20, 20, 20, 20), b(2, 30, 35, 25, 31), b(3, 4, 4, 4, 4), b(4, 5, 5, 5, 5),
+		b(5, 50, 60, 1, 55), // built locally since the gap: keeps the local close 6
+		b(6, 70, 71, 69, 70),
+		b(7, 9, 99, 0.5, 9), // the open candle's interval: not closed
+		b(8, 1, 1, 1, 1),    // newer still (wall clock ahead of the feed)
+	}
+	s.Merge(Min1, api, m(7), m(5))
+	want := []indicator.Bar{
+		b(0, 1, 1, 1, 1), b(1, 20, 20, 20, 20), b(2, 30, 35, 25, 31), b(3, 4, 4, 4, 4), b(4, 5, 5, 5, 5),
+		b(5, 50, 60, 1, 6), b(6, 70, 71, 7, 7),
+	}
+	if got := s.Bars(); !slices.Equal(got, want) {
+		t.Fatalf("bars\n%v\nwant\n%v", got, want)
+	}
+	if open, _ := s.Open(); open != b(7, 9, 99, 0.5, 8) {
+		t.Fatalf("open %+v", open)
+	}
+}
+
+// TestMergeMovesToTheAPIGrid: 1h bars of an exchange that opens at :30 shift the
+// grid; local bars off it go and the open candle starts at the cut.
+func TestMergeMovesToTheAPIGrid(t *testing.T) {
+	h := func(hh, mm int) time.Time { return time.Date(2026, 12, 12, hh, mm, 0, 0, time.UTC) }
+	s := NewSeries("AAPL", Hour1)
+	s.apply(10, h(14, 10))
+	s.apply(11, h(15, 40)) // closes 14:00 on the UTC grid
+	iv := Hour1
+	iv.Offset = 30 * time.Minute
+	api := []indicator.Bar{{Start: h(13, 30), Close: 1}, {Start: h(14, 30), Close: 2}, {Start: h(15, 30), Open: 3, High: 12, Low: 3, Close: 4}}
+	s.Merge(iv, api, iv.Start(h(15, 40)), iv.Start(h(14, 10)))
+	if got := s.Bars(); len(got) != 2 || !got[0].Start.Equal(h(13, 30)) || !got[1].Start.Equal(h(14, 30)) {
+		t.Fatalf("bars %+v", got)
+	}
+	if open, _ := s.Open(); !open.Start.Equal(h(15, 30)) || open.Open != 3 || open.High != 12 || open.Close != 11 {
+		t.Fatalf("open %+v", open)
+	}
+	if c, ok := s.apply(12, h(16, 31)); !ok || !c.Bar.Start.Equal(h(15, 30)) || s.Interval().Offset != 30*time.Minute {
+		t.Fatalf("close on the new grid: %+v %v", c, ok)
+	}
+}
