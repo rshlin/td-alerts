@@ -36,3 +36,8 @@ body {
 .app-nav {
   overflow-anchor: none;
 }
+
+/* Not `hidden`: the scroll and the layout of the page under an alert stay. */
+.td-layer[data-covered] {
+  visibility: hidden;
+}

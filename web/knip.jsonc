@@ -1,5 +1,3 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
-  // Until the screens use all of it.
-  "entry": ["src/domain/*.ts", "src/desk/*.ts"],
 }

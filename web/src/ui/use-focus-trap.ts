@@ -14,7 +14,8 @@ function keepTabInside(e: KeyboardEvent, scope: HTMLElement) {
   const last = stops.at(-1);
   const at = document.activeElement;
   let next: HTMLElement | undefined;
-  if (!scope.contains(at)) next = first;
+  if (!first) next = scope;
+  else if (!scope.contains(at)) next = first;
   else if (e.shiftKey && (at === first || at === scope)) next = last;
   else if (!e.shiftKey && at === last) next = first;
   if (!next) return;

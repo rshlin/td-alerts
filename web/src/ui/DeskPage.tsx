@@ -1,4 +1,4 @@
-import { useRef, type CSSProperties, type ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 
 import type { DeskSnapshot, DeskStore } from '../desk/store';
 import { firedAt } from '../domain/alerts';
@@ -8,7 +8,7 @@ import type { RuleInput } from '../domain/types';
 import { AlertsPanel } from './AlertsPanel';
 import { Icon } from './icons';
 import { lastAnswer } from './LiveBadge';
-import { Button, LinkButton, Note, ruleIn } from './parts';
+import { Bones, Button, LinkButton, Note, ruleIn } from './parts';
 import { RulesPanel } from './RulesPanel';
 import type { Search } from './search';
 
@@ -48,9 +48,7 @@ const Loading = () => (
   <div className="cells td-panels" aria-busy="true" aria-label="Loading alerts and rules">
     {['alerts', 'rules'].map((panel) => (
       <div key={panel} className="cell">
-        {[60, 90, 75, 85, 70].map((width) => (
-          <div key={width} className="td-bone" style={{ '--w': `${width}%` } as CSSProperties} />
-        ))}
+        <Bones widths={[60, 90, 75, 85, 70]} />
       </div>
     ))}
   </div>
@@ -93,7 +91,7 @@ function EmptyDesk({
           A rule names symbols and a condition. When the condition becomes true for a symbol, you
           get one alert here.
         </p>
-        <Button look="btn-primary" onClick={() => onNewRule()}>
+        <Button data-new-rule look="btn-primary" onClick={() => onNewRule()}>
           New rule
         </Button>
         <p className="td-dim">Or start from an example:</p>
@@ -163,7 +161,7 @@ export function DeskPage(props: DeskPageProps) {
     <>
       <Heading>
         {!empty && (
-          <Button ref={newRule} look="btn-primary" onClick={() => onNewRule()}>
+          <Button ref={newRule} data-new-rule look="btn-primary" onClick={() => onNewRule()}>
             New rule
           </Button>
         )}

@@ -9,7 +9,7 @@ import { DeskState, type DeskSnapshot } from './state';
 import type { Storage2 } from './storage';
 import { workerTicker, type Ticker } from './ticker';
 
-export type { Backtested, Created, DeskSnapshot, Pending, Removed };
+export type { Created, DeskSnapshot, Pending };
 
 export interface DeskStore {
   subscribe(fn: () => void): () => void;

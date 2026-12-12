@@ -1,4 +1,4 @@
-import type { ComponentProps, KeyboardEvent, ReactNode } from 'react';
+import type { ComponentProps, CSSProperties, KeyboardEvent, ReactNode } from 'react';
 
 import type { DeskSnapshot } from '../desk/store';
 import { firedAt, isNews } from '../domain/alerts';
@@ -28,11 +28,17 @@ export const LinkButton = ({ className = '', ...rest }: ComponentProps<'button'>
   <button type="button" className={`link ${className}`.trim()} {...rest} />
 );
 
-export const Note = ({ tone, children }: { tone: 'warning' | 'success'; children: ReactNode }) => (
+export const Note = ({ tone, children }: { tone?: 'warning' | 'success'; children: ReactNode }) => (
   <div className="note" data-tone={tone}>
     {children}
   </div>
 );
+
+/** Grey lines where text is being loaded. */
+export const Bones = ({ widths }: { widths: number[] }) =>
+  widths.map((width) => (
+    <div key={width} className="td-bone" style={{ '--w': `${width}%` } as CSSProperties} />
+  ));
 
 const STEPS: Record<string, number> = {
   ArrowRight: 1,
@@ -142,7 +148,7 @@ export function ConditionTree({ condition }: { condition: Condition }) {
   );
 }
 
-const ValueLine = ({ label, text }: ValueRow) => (
+export const ValueLine = ({ label, text }: ValueRow) => (
   <small className="td-kv">
     <span>{label}</span>
     <span className="num">{text}</span>

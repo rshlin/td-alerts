@@ -6,7 +6,7 @@ export const zone = (now: Date) =>
     .formatToParts(now)
     .find((part) => part.type === 'timeZoneName')?.value ?? '';
 
-export const clock = (iso: string) =>
+const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString('en-GB', {
     hour: '2-digit',
     minute: '2-digit',

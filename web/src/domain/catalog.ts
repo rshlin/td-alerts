@@ -105,7 +105,7 @@ const LISTED: [string, string, string][] = [
   ['QQQ', 'Invesco QQQ Trust', 'ETF'],
 ];
 
-export const SYMBOLS = LISTED.map(instrument);
+const SYMBOLS = LISTED.map(instrument);
 
 export const EXAMPLES: { title: string; rule: RuleInput }[] = [
   {
