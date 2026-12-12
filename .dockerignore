@@ -1,0 +1,15 @@
+# Only the Go sources go into the build; the stub's samples come in through a named build context.
+.git
+.github
+.worktrees
+var
+bin
+testdata
+task-repo
+deploy
+design
+docs
+scripts
+*.md
+*.pprof
+*.test

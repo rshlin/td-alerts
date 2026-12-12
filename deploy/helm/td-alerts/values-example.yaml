@@ -1,0 +1,21 @@
+# Example production values: helm install td-alerts deploy/helm/td-alerts -f values-example.yaml
+image:
+  repository: registry.example.com/td-alerts
+  tag: "0.1.0"
+
+twelvedata:
+  existingSecret: td-alerts-twelvedata
+
+env:
+  LOG_LEVEL: info
+
+persistence:
+  size: 5Gi
+
+ingress:
+  enabled: true
+  className: nginx
+  host: td-alerts.example.com   # placeholder: your host
+  tls:
+    - secretName: td-alerts-tls
+      hosts: [td-alerts.example.com]

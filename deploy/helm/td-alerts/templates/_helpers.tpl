@@ -1,0 +1,40 @@
+{{- define "td-alerts.fullname" -}}
+{{- default .Release.Name .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "td-alerts.labels" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end -}}
+
+{{- define "td-alerts.selectorLabels" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: engine
+{{- end -}}
+
+{{- define "td-alerts.stubSelectorLabels" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: stub
+{{- end -}}
+
+{{/* The Secret with TWELVEDATA_API_KEY: the dummy one with the stub, else the user's existing one. */}}
+{{- define "td-alerts.keySecret" -}}
+{{- if .Values.stub.enabled -}}
+{{ include "td-alerts.fullname" . }}-stub-key
+{{- else -}}
+{{ required "twelvedata.existingSecret is required (a Secret with the key TWELVEDATA_API_KEY) unless stub.enabled" .Values.twelvedata.existingSecret }}
+{{- end -}}
+{{- end -}}
+
+{{- define "td-alerts.securityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+runAsNonRoot: true
+capabilities:
+  drop: [ALL]
+{{- end -}}

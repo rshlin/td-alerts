@@ -1,0 +1,64 @@
+{{- if .Values.stub.enabled -}}
+{{- $fullname := include "td-alerts.fullname" . -}}
+# Local testing only: the Twelve Data stub and a dummy key (the stub accepts any key).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $fullname }}-stub-key
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  TWELVEDATA_API_KEY: stub
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-stub
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "td-alerts.stubSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "td-alerts.stubSelectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: tdstub
+          image: "{{ .Values.stub.image.repository }}:{{ .Values.stub.image.tag }}"
+          imagePullPolicy: {{ .Values.stub.image.pullPolicy }}
+          securityContext:
+            {{- include "td-alerts.securityContext" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8099
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 2
+          resources:
+            {{- toYaml .Values.stub.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-stub
+  labels:
+    {{- include "td-alerts.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "td-alerts.stubSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8099
+      targetPort: http
+{{- end }}

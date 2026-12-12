@@ -1,7 +1,7 @@
 GOLANGCI_VERSION := v2.16.0
 GOLANGCI := $(CURDIR)/bin/golangci-lint
 
-.PHONY: tools fmt lint test check load
+.PHONY: tools fmt lint test check load image k8s-local
 
 # The linter must be built with the module's Go version or newer, otherwise it refuses to run.
 tools:
@@ -33,3 +33,13 @@ check:
 load:
 	go build -o bin/tdload ./cmd/tdload
 	bin/tdload $(LOAD_ARGS)
+
+# The container images (Dockerfile): the engine, and the stub with the local samples baked in (never pushed).
+image:
+	docker build -t td-alerts:dev .
+	docker build --target tdstub --build-context samples="$$(cd testdata/twelvedata && pwd -P)" -t td-alerts-stub:dev .
+
+# Install the chart on a local kind cluster with the stub, run the evals, force-delete the pod and run
+# the restart check (scripts/k8s-local.sh; about 5 minutes). Not part of check.
+k8s-local:
+	scripts/k8s-local.sh

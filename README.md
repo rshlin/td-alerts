@@ -166,6 +166,47 @@ All Twelve Data REST calls go through one service (`app/marketdata/service`); th
   429s in a row the call fails; the workers retry it later.
 - A failed daily load is an error, never a false value, so a rule neither fires nor re-arms on it.
 
+## Deploy to Kubernetes
+
+The `Dockerfile` builds a static binary into a distroless non-root image (`ENTRYPOINT ["/td-alerts",
+"serve"]`, port 10000). The Helm chart is `deploy/helm/td-alerts`: a StatefulSet with one replica and a
+PersistentVolumeClaim for the SQLite file (`DB_PATH=/data/td-alerts.db`), a ClusterIP Service on port
+80, probes on `/healthz` (startup, liveness) and `/readyz` (readiness), an optional Ingress and
+ServiceMonitor, and `/metrics` annotated for Prometheus. Every setting from the table above goes in
+`values.env`; the API key comes only from an existing Secret.
+
+Replicas are fixed at 1: one process owns one SQLite file (see "Running several instances" below).
+
+```sh
+docker build -t registry.example.com/td-alerts:0.1.0 . && docker push registry.example.com/td-alerts:0.1.0
+# the key from a file with one line TWELVEDATA_API_KEY=..., never a literal on the command line
+kubectl create secret generic td-alerts-twelvedata --from-env-file=twelvedata.env
+helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-example.yaml
+```
+
+`values-example.yaml` sets the image, the Secret and an Ingress (the host is a placeholder).
+
+DigitalOcean Kubernetes with DigitalOcean Container Registry (`values-digitalocean.yaml`: the
+`do-block-storage` class and a `LoadBalancer` Service, so no ingress controller is needed; HTTPS on the
+load balancer via the commented `do-loadbalancer-*` annotations and `service.tlsPort`):
+
+```sh
+doctl registry login
+doctl kubernetes cluster registry add <cluster>     # lets the cluster pull from the registry
+docker buildx build --platform linux/amd64 -t registry.digitalocean.com/<registry>/td-alerts:0.1.0 --push .
+kubectl create secret generic td-alerts-twelvedata --from-env-file=twelvedata.env
+helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml
+kubectl get svc td-alerts                           # EXTERNAL-IP of the load balancer
+```
+
+Local test on kind: `make k8s-local` (`scripts/k8s-local.sh`) builds both images, creates or reuses
+the kind cluster `td-alerts` (kubeconfig in `var/kind/kubeconfig`, never `~/.kube/config`), loads the
+images, installs the chart with the in-cluster stub (`stub.enabled=true`), runs all eval sections
+through a port-forward, force-deletes the pod (the `kill -9` analogue), and runs the restart check.
+`scripts/k8s-local.sh --down` removes the release and its volume. The stub image
+(`docker build --target tdstub --build-context samples=...`) contains the git-ignored samples, so it is
+for local testing only and is never pushed.
+
 ## Decisions and open questions
 
 Each decision is an ADR in `docs/adr`:

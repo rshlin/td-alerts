@@ -1,0 +1,22 @@
+td-alerts is running as the StatefulSet {{ include "td-alerts.fullname" . }} (one replica, SQLite on the PVC).
+{{- if .Values.stub.enabled }}
+It talks to the in-cluster Twelve Data stub ({{ include "td-alerts.fullname" . }}-stub), not the real API.
+{{- end }}
+
+Reach it locally (pick any free local port):
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "td-alerts.fullname" . }} 18080:{{ .Values.service.port }}
+  curl http://127.0.0.1:18080/readyz
+
+Run the organisers' evals (from task-repo/evals):
+
+  python3 run_evals.py --url http://127.0.0.1:18080 --save-state state.json
+  kubectl -n {{ .Release.Namespace }} delete pod {{ include "td-alerts.fullname" . }}-0 --grace-period=0 --force
+  kubectl -n {{ .Release.Namespace }} wait --for=condition=Ready pod/{{ include "td-alerts.fullname" . }}-0 --timeout=300s
+  python3 run_evals.py --url http://127.0.0.1:18080 --after-restart state.json
+
+(restart the port-forward after the pod is replaced)
+{{- if .Values.ingress.enabled }}
+
+Ingress: http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}
+{{- end }}
