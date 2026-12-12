@@ -38,7 +38,10 @@ type Settings struct {
 	SymbolKey          string        // SYMBOL_KEY=symbol|symbol_exchange
 	TSResolution       time.Duration // TS_RESOLUTION=1s: step of the feed's timestamps
 	MaxSymbols         int           // MAX_SYMBOLS=1000000: symbols per shard that wildcard rules see
-	RulesDB            string        // RULES_DB=var/rules.db
+	// MAX_WILDCARD_SLOTS=20000000: pairs of a wildcard rule and a symbol in total, about
+	// 200 bytes each, split evenly between the shards. Further pairs are not evaluated.
+	MaxWildcardSlots int
+	RulesDB          string // RULES_DB=var/rules.db
 
 	// Limits for new rules: a series keeps up to n ticks or those of its window.
 	MaxSeriesN int           // MAX_SERIES_N=100000
@@ -82,6 +85,7 @@ func LoadSettings() (Settings, error) {
 		SymbolKey:          env.oneOf("SYMBOL_KEY", "symbol", "symbol_exchange"),
 		TSResolution:       env.duration("TS_RESOLUTION", time.Second),
 		MaxSymbols:         env.positive("MAX_SYMBOLS", 1_000_000),
+		MaxWildcardSlots:   env.positive("MAX_WILDCARD_SLOTS", 20_000_000),
 		RulesDB:            env.text("RULES_DB", "var/rules.db"),
 
 		MaxSeriesN: env.positive("MAX_SERIES_N", 100_000),

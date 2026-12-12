@@ -83,7 +83,7 @@ func newSystem(t *testing.T) *system {
 	s := &system{store: openStore(t), journal: heldJournal{firelog.New(firelog.Config{}), make(chan struct{})}}
 	s.open = sync.OnceFunc(func() { close(s.journal.release) })
 	s.engine = app.NewEngine(app.Settings{
-		Shards: 2, BatchTicks: 256, FiringCap: 1, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024,
+		Shards: 2, BatchTicks: 256, FiringCap: 1, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxWildcardSlots: 1e6, MaxPending: 1024,
 	}, app.Deps{
 		Journal: s.journal, Store: s.store, Renderer: render.New(),
 		NewDecoder: func() ports.Decoder { return scan.New(decoder.Options{}) },

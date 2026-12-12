@@ -6,7 +6,10 @@ type ShardConfig struct {
 	ID         int
 	Shards     int // a wildcard command goes to all of them; a shard does not check routing
 	MaxSymbols int // number of symbols for which wildcard rules get slots
-	FiringCap  int // firings per emitted batch
+	// MaxWildcardSlots limits the slots of all wildcard rules together, 0 = no limit:
+	// rule 12 in docs/semantics.md.
+	MaxWildcardSlots int
+	FiringCap        int // firings per emitted batch
 	// HistoryTicks is the number of latest ticks retained per symbol for the series
 	// of later rules. The latest one always is.
 	HistoryTicks int
@@ -27,6 +30,7 @@ type ShardStats struct {
 	Duplicates       uint64 // ticks with the content of the symbol's previous one
 	Firings          uint64
 	WildcardOverflow uint64 // ticks that live wildcard rules skipped because of MaxSymbols
+	WildcardRefused  uint64 // slots that wildcard rules did not get because of MaxWildcardSlots
 	Symbols          int    // seen so far
 	Slots            int    // of live rules
 	HistoryCapped    int    // symbols that retain fewer ticks because of HistoryBudget
@@ -49,6 +53,8 @@ type Shard struct {
 	rules     map[string]*liveRule
 	wildcards []*liveRule
 	slots     slotTable
+	// wildcardSlots is the number of slots of live wildcard rules.
+	wildcardSlots int
 
 	// touched and released are work lists of one command or one new symbol.
 	touched  []*series
@@ -70,6 +76,9 @@ func NewShard(cfg ShardConfig, sink FiringSink, first *FiringBatch) *Shard {
 	budget := cfg.HistoryBudget
 	if budget == 0 {
 		budget = math.MaxInt
+	}
+	if cfg.MaxWildcardSlots == 0 {
+		cfg.MaxWildcardSlots = math.MaxInt
 	}
 	return &Shard{
 		cfg:           cfg,

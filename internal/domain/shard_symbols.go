@@ -84,7 +84,9 @@ func (s *Shard) see(sym *symbol, ts int64) {
 	sym.clock = ts
 }
 
-// rank lets the wildcard rules see sym if it is among the first MaxSymbols.
+// rank lets the wildcard rules see sym if it is among the first MaxSymbols and there are
+// slots left. A rule that was refused a slot gets none for later symbols either, see
+// liveRule.slots.
 func (s *Shard) rank(sym *symbol) {
 	s.stats.Symbols++
 	if len(s.ranked) >= s.cfg.MaxSymbols {
@@ -93,6 +95,10 @@ func (s *Shard) rank(sym *symbol) {
 	}
 	s.ranked = append(s.ranked, sym)
 	for _, live := range s.wildcards {
+		if len(live.slots) < len(s.ranked)-1 || s.wildcardSlots >= s.cfg.MaxWildcardSlots {
+			s.stats.WildcardRefused++
+			continue
+		}
 		s.place(live, len(live.slots), sym)
 	}
 	s.insertPlaced()

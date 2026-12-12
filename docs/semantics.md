@@ -132,7 +132,18 @@ independently. In the examples `L` is the rule's level, and the mode is
     value as the baseline. Each shard creates wildcard slots only for the first
     symbols it sees, up to a configured number. Later symbols are not evaluated by
     wildcard rules: each of their ticks is counted in `wildcard_overflow` while a
-    wildcard rule is live. Rules that name a symbol are not affected by the limit.
+    wildcard rule is live.
+
+    All wildcard rules together get at most `MAX_WILDCARD_SLOTS` (20,000,000) slots, an
+    equal share of them on each shard. Once a shard has used up its share, a wildcard rule
+    gets no slot there on further symbols and is not evaluated on them. `wildcard_refused`
+    counts the slots that were refused, and a warning is logged once. Slots go to the rules
+    in the order in which they were added, and within a rule to the symbols in the order in
+    which the shard first saw them. Deleting a wildcard rule gives its slots back for rules
+    that are added and for symbols that appear afterwards, but a rule that was refused a
+    slot on a shard gets no further ones there until it is updated or created again.
+
+    Rules that name a symbol are not affected by these limits.
     *Example: `is_above *` at L=100, added when AAPL is 150 and MSFT 50, fires for
     AAPL at once; TSLA appears later at 200 and fires on its first tick.*
 

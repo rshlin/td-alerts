@@ -30,7 +30,7 @@ import (
 )
 
 func testSettings() Settings {
-	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024}
+	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxWildcardSlots: 1e6, MaxPending: 1024}
 }
 
 // storedRules is a RuleStore that can only be listed.
@@ -314,6 +314,43 @@ func TestRejectedRulesLeaveNoTrace(t *testing.T) {
 	shutdown()
 	if got := fires(t, log); !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// The second of two wildcard rules gets only the slots that the first one has left.
+func TestWildcardSlotsAreLimited(t *testing.T) {
+	logged := captureLog(t)
+	settings := testSettings()
+	settings.Shards, settings.MaxWildcardSlots = 2, 6 // 3 per shard
+	e, shutdown := start(t, settings, firelog.New(firelog.Config{}))
+	var feed strings.Builder
+	var perShard [2]int
+	for i := 0; perShard != [2]int{2, 2}; i++ {
+		symbol := fmt.Sprintf("S%d", i)
+		if at := &perShard[shardOf(domain.HashSymbol([]byte(symbol)), 2)]; *at < 2 {
+			*at++
+			feed.WriteString(price(symbol, 1, 99) + "\n")
+		}
+	}
+	ingest(t, e, strings.NewReader(feed.String()))
+	acks, err := e.CreateRules(t.Context(), []*domain.Rule{every("all", "*", 1), every("rest", "*", 1)})
+	if err != nil || len(acks) != 2 {
+		t.Fatalf("%d acks, %v", len(acks), err)
+	}
+	for _, ack := range acks {
+		if want := map[string]int{"all": 4, "rest": 2}[ack.RuleID]; len(ack.SymbolN) != want {
+			t.Errorf("rule %s evaluates %v, want %d symbols", ack.RuleID, ack.SymbolN, want)
+		}
+	}
+	if _, err := e.CreateRules(t.Context(), []*domain.Rule{every("named", "S0", 1), every("none", "*", 1)}); err != nil {
+		t.Error(err)
+	}
+	shutdown()
+	if s := e.Stats(); s.Slots != 7 || s.WildcardRefused != 2+4 {
+		t.Errorf("%d slots, %d refused, want 7 and 6", s.Slots, s.WildcardRefused)
+	}
+	if n := strings.Count(logged.String(), "MAX_WILDCARD_SLOTS"); n != 1 {
+		t.Errorf("%d warnings: %s", n, logged)
 	}
 }
 
