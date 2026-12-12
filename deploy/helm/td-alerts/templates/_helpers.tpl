@@ -22,6 +22,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: stub
 {{- end -}}
 
+{{- define "td-alerts.edgeSelectorLabels" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: edge
+{{- end -}}
+
 {{/* The Secret with TWELVEDATA_API_KEY: the dummy one with the stub, else the user's existing one. */}}
 {{- define "td-alerts.keySecret" -}}
 {{- if .Values.stub.enabled -}}

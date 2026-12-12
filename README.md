@@ -199,6 +199,23 @@ helm install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-dig
 kubectl get svc td-alerts                           # EXTERNAL-IP of the load balancer
 ```
 
+HTTPS without a domain (`edge.*` values): the chart can add Caddy (`caddy:2`) as an edge with its own
+LoadBalancer. It serves the app on both `http://` and `https://` for `edge.host` (no redirect) and gets
+a Let's Encrypt certificate on its own (HTTP-01 or TLS-ALPN-01), kept on a 1Gi volume across restarts.
+The host is the edge load balancer's IP under sslip.io, so the install takes two steps; the app's own
+LoadBalancer Service stays as it was:
+
+```sh
+helm upgrade --install td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml \
+  --set edge.enabled=true --set edge.host=pending.sslip.io
+kubectl get svc td-alerts-edge                      # EXTERNAL-IP a.b.c.d
+helm upgrade td-alerts deploy/helm/td-alerts -f deploy/helm/td-alerts/values-digitalocean.yaml \
+  --set edge.enabled=true --set edge.host=a-b-c-d.sslip.io
+scripts/k8s-netcheck.sh --kubeconfig <file> --context <ctx> --edge-url https://a-b-c-d.sslip.io
+```
+
+`edge.tls=internal` uses Caddy's own CA instead (local tests; `--insecure` in the netcheck).
+
 Local test on kind: `make k8s-local` (`scripts/k8s-local.sh`) builds both images, creates or reuses
 the kind cluster `td-alerts` (kubeconfig in `var/kind/kubeconfig`, never `~/.kube/config`), loads the
 images, installs the chart with the in-cluster stub (`stub.enabled=true`), runs all eval sections
