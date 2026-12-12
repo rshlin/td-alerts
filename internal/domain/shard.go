@@ -7,7 +7,10 @@ type ShardConfig struct {
 	Shards     int // a wildcard command goes to all of them; a shard does not check routing
 	MaxSymbols int // number of symbols for which wildcard rules get slots
 	FiringCap  int // firings per emitted batch
-	Renderer   Renderer
+	// HistoryTicks is the number of latest ticks retained per symbol for the series
+	// of later rules. The latest one always is.
+	HistoryTicks int
+	Renderer     Renderer
 }
 
 type ShardStats struct {
@@ -136,6 +139,8 @@ func (s *Shard) Apply(b *Batch) {
 		}
 		if !sym.seen {
 			s.see(sym, t.TS)
+		} else if s.cfg.HistoryTicks > 1 {
+			sym.past.record(&sym.last, sym.clock, uint64(s.cfg.HistoryTicks-1))
 		}
 		sym.last = *t
 		sym.clock = max(sym.clock, t.TS)
@@ -162,32 +167,33 @@ func (s *Shard) evaluate(sym *symbol) {
 		if !ok {
 			continue
 		}
-		ev := event{
-			tick: &sym.last, now: sym.clock, recv: sym.last.Recv,
-			value: v, hasValue: ser.spec.Kind != KindLast,
-		}
-		if !ser.index.Ready() {
+		baseline := !ser.index.Ready()
+		if baseline {
 			// Moving to v from below and then from above yields every slot once,
 			// on the side of v it starts on.
-			ev.baseline = true
 			ser.index.Move(math.Inf(-1))
-			s.move(ser, &ev)
+			s.move(ser, v, baseline)
 			ser.index.Move(math.Inf(1))
 		}
-		s.move(ser, &ev)
+		s.move(ser, v, baseline)
 	}
 }
 
-// move sets the value of ser to ev.value and fires the slots that changed side.
-func (s *Shard) move(ser *series, ev *event) {
-	crossed, up := ser.index.Move(ev.value)
+// move sets the value of ser to v, which comes from the latest tick, and fires the
+// slots that changed side.
+func (s *Shard) move(ser *series, v float64, baseline bool) {
+	crossed, up := ser.index.Move(v)
 	if len(crossed) == 0 {
 		return
 	}
-	ev.up = up
+	sym := ser.sym
+	ev := event{
+		tick: &sym.last, now: sym.clock, recv: sym.last.Recv,
+		value: v, hasValue: ser.spec.Kind != KindLast, up: up, baseline: baseline,
+	}
 	for _, id := range crossed {
 		if id != tombstone {
-			s.offer(id, ev)
+			s.offer(id, &ev)
 		}
 	}
 	s.dropFinished(ser)

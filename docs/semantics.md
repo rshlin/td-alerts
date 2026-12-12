@@ -80,9 +80,16 @@ independently. In the examples `L` is the rule's level, and the mode is
     parameters share one series per symbol. It lives as long as some live rule uses
     it (a rule with a spent `once` is live until deleted; an update that keeps the
     series keeps it running). After the last one is gone, it is created anew. A new
-    series first replays the ticks the engine has retained for the symbol; it has
-    produced only the values of that replay. At least the latest
-    tick is retained, so `last` always has a baseline on a symbol that was seen.
+    series first replays the ticks the engine has retained for the symbol, the latest
+    ones up to a configured number; it has produced only the values of that replay.
+    At least the latest tick is retained, so `last` always has a baseline on a symbol
+    that was seen.
+    From then on it equals a series that has run since the symbol's first tick if
+    all ticks were retained, or if the retained ones cover its latest value: the `n`
+    ticks of `sma(n)`, or the window and a tick before it (for `volume_sum` one with a
+    volume). Otherwise it may differ while its window still reaches back before the
+    retained ticks; `ema` never forgets its first price, so it keeps a difference that
+    fades with every tick.
     An observer that does not know what was retained can predict only `last` and
     series that have run since the symbol's first tick.
     *Example: `sma(3)` added after three ticks of which only one was retained has
