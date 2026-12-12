@@ -112,3 +112,22 @@ test('a create whose answer was lost, tried again, makes one rule', async ({ pag
   expect(engine.rules).toHaveLength(1);
   expect(created()).toHaveLength(1);
 });
+
+test('an example closed while it is sent is shown again and makes one rule', async ({ page }) => {
+  const example = page.getByRole('button', { name: 'AAPL oversold on the daily chart' });
+  engine.delays.create = 2000;
+  await page.keyboard.press('Escape');
+  await example.click();
+  await button(page, 'Create rule').click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'New rule' }).click();
+  await expect(button(page, 'Creating…')).toBeDisabled();
+  await expect(form(page)).toBeFocused();
+
+  await page.keyboard.press('Escape');
+  await example.click();
+  await expect(button(page, 'Creating…')).toBeDisabled();
+  await expect(form(page)).toHaveCount(0);
+  await expect(page.locator('.td-added .td-rule')).toBeFocused();
+  expect(created()).toHaveLength(1);
+});

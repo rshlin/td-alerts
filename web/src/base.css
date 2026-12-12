@@ -41,3 +41,8 @@ body {
 .td-layer[data-covered] {
   visibility: hidden;
 }
+
+/* Three selects on a line clip "Fundamental". */
+.td-side > select.input:first-child {
+  min-width: max-content;
+}

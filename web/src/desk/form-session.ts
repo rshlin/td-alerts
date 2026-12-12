@@ -29,6 +29,8 @@ export interface FormSession {
   /** `key` names the place the change is about. With `later` a press holds the notification, not the change. */
   edit(change: (model: FormModel) => FormModel, key?: string, later?: boolean): void;
   isDirty(): boolean;
+  /** A create is out, or got no answer and may have made its rule. */
+  isUnanswered(): boolean;
   submit(): Promise<void>;
   dispose(): void;
 }
@@ -144,6 +146,8 @@ class Session implements FormSession {
     const { done, model } = this.state;
     return !done && this.example !== contentOf(model) && !isBlank(model);
   };
+
+  isUnanswered = () => this.state.sending || this.pending !== null;
 
   submit = async () => {
     if (this.closed || this.state.sending || this.state.done) return;
