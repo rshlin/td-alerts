@@ -80,7 +80,6 @@ type Generator struct {
 	secondText []byte
 }
 
-// New prepares the flood described by cfg.
 func New(cfg Config) *Generator {
 	g := &Generator{cfg: cfg, symbols: make([]Symbol, cfg.Symbols), walk: newWalk(cfg)}
 	for i := range g.symbols {

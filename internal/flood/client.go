@@ -90,6 +90,8 @@ func Collect(
 			}
 			onFrame(seq, f.ruleID, f.symbol, f.fireNo, f.n, f.up)
 			lastBytes = append(lastBytes[:0], id...)
+		case len(id) > 0:
+			return string(lastBytes), fmt.Errorf("frame %s has no data", id)
 		}
 		id, data = id[:0], data[:0]
 	}

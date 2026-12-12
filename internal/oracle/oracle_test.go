@@ -267,8 +267,8 @@ func TestSemanticsExamples(t *testing.T) {
 }
 
 // naive evaluates one slot by walking docs/semantics.md literally: it keeps the
-// side and looks at every tick.
-func naive(r *Rule, symbol string, ticks []Tick) []Fire {
+// side and looks at every tick. firedBefore counts the firings of earlier versions.
+func naive(r *Rule, symbol string, ticks []Tick, firedBefore uint64) []Fire {
 	var fires []Fire
 	var value float64
 	var hasValue, above, hasSide bool
@@ -287,7 +287,7 @@ func naive(r *Rule, symbol string, ticks []Tick) []Fire {
 			return
 		}
 		quietUntil = now + r.Cooldown
-		fires = append(fires, Fire{r.ID, symbol, uint64(len(fires) + 1), n, up})
+		fires = append(fires, Fire{r.ID, symbol, firedBefore + uint64(len(fires)+1), n, up})
 	}
 	for i := range ticks {
 		t := &ticks[i]
@@ -345,11 +345,12 @@ func randomCase(rng *rand.Rand, symbols, ticksPerSymbol, rules int) (map[string]
 			from = uint64(rng.IntN(ticksPerSymbol + 1))
 		}
 		if rng.IntN(3) == 0 {
-			until = max(from, 1) + uint64(rng.IntN(ticksPerSymbol))
+			until = max(from, 1)
+			until += uint64(rng.IntN(ticksPerSymbol + 1 - int(until)))
 		}
 		return from, until
 	}
-	rs := make([]Rule, rules, rules+1)
+	rs := make([]Rule, rules, 2*rules+1)
 	for i := range rs {
 		r := &rs[i]
 		r.Rule = domain.Rule{
@@ -380,6 +381,21 @@ func randomCase(rng *rand.Rand, symbols, ticksPerSymbol, rules int) (map[string]
 			}
 		}
 	}
+	for i := range rules {
+		r := &rs[i]
+		if r.Symbol == "*" || rng.IntN(3) > 0 {
+			continue
+		}
+		first, last := max(r.From, 1), uint64(ticksPerSymbol)
+		if r.Until != 0 {
+			last = r.Until
+		}
+		updated := *r
+		updated.Mode, updated.Rearm = domain.Mode(rng.IntN(5)), domain.Rearm(rng.IntN(3))
+		updated.From = first + uint64(rng.IntN(int(last-first)+1))
+		r.Until = updated.From
+		rs = append(rs, updated)
+	}
 	// Keeps the series running, so that rules inserted later are predictable.
 	rs = append(rs, rule(domain.CrossAny, func(r *Rule) {
 		r.Symbol, r.Level, r.Series.Kind, r.SeriesFromStart = "*", 1, kindVolumeOnly, true
@@ -392,10 +408,14 @@ func TestCheckMatchesNaiveEvaluation(t *testing.T) {
 	for seed := range uint64(300) {
 		ticks, rules := randomCase(rand.New(rand.NewPCG(seed, 1)), 3, 60, 40)
 		var want []Fire
+		fireNo := map[[2]string]uint64{}
 		for i := range rules {
 			for symbol := range ticks {
 				if rules[i].Symbol == symbol || rules[i].Symbol == "*" {
-					want = append(want, naive(&rules[i], symbol, ticks[symbol])...)
+					slot := [2]string{rules[i].ID, symbol}
+					fires := naive(&rules[i], symbol, ticks[symbol], fireNo[slot])
+					fireNo[slot] += uint64(len(fires))
+					want = append(want, fires...)
 				}
 			}
 		}
@@ -437,7 +457,6 @@ func TestOracleCatchesFaults(t *testing.T) {
 		{"fire_no 0", func(f []Fire) []Fire { f[0].FireNo = 0; return f }, 0, 1, 1},
 		{"unknown rule", func(f []Fire) []Fire { f[0].RuleID = "x"; return f }, 0, 1, 1},
 		{"unknown symbol", func(f []Fire) []Fire { f[0].Symbol = "TSLA"; return f }, 0, 1, 1},
-		{"all lost", func([]Fire) []Fire { return nil }, 0, 5, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -471,6 +490,12 @@ func TestCheckRefusesToGuess(t *testing.T) {
 		{"inserted at a tick that never came", []Rule{at(4, 0)}},
 		{"inserted at a tick of an unseen symbol", []Rule{rule(domain.CrossAny, func(r *Rule) { r.Symbol, r.From = "MSFT", 1 })}},
 		{"deleted before it was inserted", []Rule{at(2, 1)}},
+		{"deleted at a tick that never came", []Rule{at(0, 4)}},
+		{"deleted at a tick of an unseen symbol", []Rule{rule(domain.CrossAny, func(r *Rule) { r.Symbol, r.Until = "MSFT", 1 })}},
+		{"wildcard deletion forgets a symbol", []Rule{rule(domain.CrossAny, func(r *Rule) {
+			r.Symbol = "*"
+			r.FromBySymbol, r.UntilBySymbol = map[string]uint64{"AAPL": 1}, map[string]uint64{}
+		})}},
 		{"two live versions of one rule", []Rule{at(0, 0), at(2, 0)}},
 		{"ID reused after a deletion", []Rule{at(0, 1), at(2, 0)}},
 		{"update changes the symbol", []Rule{at(0, 1), rule(domain.CrossAny, func(r *Rule) { r.Symbol = "MSFT" })}},

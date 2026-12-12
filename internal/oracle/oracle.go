@@ -35,7 +35,8 @@ type Rule struct {
 	// a rule that was deleted before the first tick of its symbol.
 	Until uint64
 	// UntilBySymbol replaces Until for a wildcard rule, nil = never deleted. The
-	// rule never applies to a symbol that is missing: it was first seen later.
+	// rule never applies to a symbol that is missing here and in FromBySymbol: it
+	// was first seen later. Missing only here is an error.
 	UntilBySymbol map[string]uint64
 
 	// SeriesFromStart states that the series has run since the first tick of the
@@ -44,7 +45,6 @@ type Rule struct {
 	SeriesFromStart bool
 }
 
-// Fire is one firing.
 type Fire struct {
 	RuleID, Symbol string
 	FireNo, N      uint64
@@ -98,6 +98,11 @@ func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, e
 			return Report{}, fmt.Errorf("rule %s: an update changes its symbol from %s to %s", r.ID, symbol, r.Symbol)
 		}
 		symbolOf[r.ID] = r.Symbol
+		for symbol, from := range r.FromBySymbol {
+			if from > 0 && r.UntilBySymbol != nil && r.UntilBySymbol[symbol] == 0 {
+				return Report{}, fmt.Errorf("rule %s was inserted on %s, but its deletion does not name that symbol", r.ID, symbol)
+			}
+		}
 	}
 	rulesOn := groupBySymbol(rules)
 	gotOn := map[string][]*Fire{}
@@ -142,8 +147,8 @@ func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, e
 		total.add(&res.report)
 	}
 	for i := range rules {
-		if symbol, ok := insertedOnUnseen(&rules[i], seen); ok {
-			return Report{}, fmt.Errorf("rule %s was inserted after a tick of %s, which has no ticks", rules[i].ID, symbol)
+		if symbol, ok := namesUnseen(&rules[i], seen); ok {
+			return Report{}, fmt.Errorf("the life of rule %s names a tick of %s, which has no ticks", rules[i].ID, symbol)
 		}
 	}
 	for symbol, fires := range gotOn {
@@ -155,13 +160,16 @@ func Check(rules []Rule, ticks iter.Seq2[string, []Tick], got []Fire) (Report, e
 	return total, nil
 }
 
-func insertedOnUnseen(r *Rule, seen map[string]bool) (symbol string, ok bool) {
+// namesUnseen looks for a symbol without ticks that has a tick number in r.
+func namesUnseen(r *Rule, seen map[string]bool) (symbol string, ok bool) {
 	if r.Symbol != "*" {
-		return r.Symbol, r.From > 0 && !seen[r.Symbol]
+		return r.Symbol, (r.From > 0 || r.Until > 0) && !seen[r.Symbol]
 	}
-	for symbol, from := range r.FromBySymbol {
-		if from > 0 && !seen[symbol] {
-			return symbol, true
+	for _, ns := range []map[string]uint64{r.FromBySymbol, r.UntilBySymbol} {
+		for symbol, n := range ns {
+			if n > 0 && !seen[symbol] {
+				return symbol, true
+			}
 		}
 	}
 	return "", false
@@ -293,6 +301,11 @@ func evaluate(symbol string, lives []*life, ticks []Tick) ([]*slot, error) {
 	if len(toInsert) > 0 {
 		l := toInsert[0]
 		return nil, fmt.Errorf("rule %s was inserted after tick %d, which %s does not have", l.rule.ID, l.from, symbol)
+	}
+	for _, l := range lives {
+		if l.until != math.MaxUint64 && l.until > lastN {
+			return nil, fmt.Errorf("rule %s was deleted after tick %d, but %s ends at tick %d", l.rule.ID, l.until, symbol, lastN)
+		}
 	}
 	return slots, nil
 }
