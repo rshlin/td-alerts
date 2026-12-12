@@ -3,12 +3,16 @@ package worker_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	clusterdomain "td-alerts/app/cluster/domain"
+	cluster "td-alerts/app/cluster/service"
 	"td-alerts/app/daily/service"
 	"td-alerts/app/daily/worker"
 )
@@ -20,7 +24,8 @@ type fakeChecker struct {
 	rules    map[string][]service.LiveRule
 	next     map[string]time.Time
 	fail     map[string]bool
-	hold     chan struct{} // when set, a check waits for a receive
+	errs     map[string]error // returned by a check of the symbol
+	hold     chan struct{}    // when set, a check waits for a receive
 	checks   []string
 	inFlight int
 	maxIn    int
@@ -54,6 +59,9 @@ func (f *fakeChecker) Check(ctx context.Context, symbol string, _ []service.Live
 	f.inFlight--
 	if f.fail[symbol] {
 		return time.Time{}, errors.New("503")
+	}
+	if err := f.errs[symbol]; err != nil {
+		return time.Time{}, err
 	}
 	return f.next[symbol], nil
 }
@@ -95,9 +103,14 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func start(t *testing.T, f *fakeChecker, cfg worker.Config) *worker.Worker {
+func start(t *testing.T, f *fakeChecker, cfg worker.Config, opts ...worker.Option) *worker.Worker {
 	t.Helper()
-	w := worker.New(f, cfg, time.Now, slog.New(slog.DiscardHandler))
+	return startLogged(t, f, cfg, slog.New(slog.DiscardHandler), opts...)
+}
+
+func startLogged(t *testing.T, f *fakeChecker, cfg worker.Config, log *slog.Logger, opts ...worker.Option) *worker.Worker {
+	t.Helper()
+	w := worker.New(f, cfg, time.Now, log, opts...)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- w.Run(ctx) }()
@@ -212,4 +225,120 @@ func TestConfigValidate(t *testing.T) {
 	if err := (worker.Config{}).Validate(); err == nil {
 		t.Fatal("zero config is valid")
 	}
+}
+
+// ownership is a settable symbol set with a change channel.
+type ownership struct {
+	mu      sync.Mutex
+	owned   map[string]bool
+	changes chan cluster.Change
+}
+
+func newOwnership(symbols ...string) *ownership {
+	o := &ownership{owned: map[string]bool{}, changes: make(chan cluster.Change)}
+	for _, s := range symbols {
+		o.owned[s] = true
+	}
+	return o
+}
+
+func (o *ownership) Owns(symbol string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.owned[symbol]
+}
+
+func (o *ownership) Changes() <-chan cluster.Change { return o.changes }
+
+// move updates the owned set as the cluster does, then announces the change.
+func (o *ownership) move(c cluster.Change) {
+	o.mu.Lock()
+	for _, s := range c.Gained {
+		o.owned[s] = true
+	}
+	for _, s := range c.Lost {
+		delete(o.owned, s)
+	}
+	o.mu.Unlock()
+	o.changes <- c
+}
+
+// Only owned symbols are checked; a gained symbol is checked at once and a lost one no longer.
+func TestWorkerChecksOnlyOwnedSymbols(t *testing.T) {
+	f := &fakeChecker{
+		rules: map[string][]service.LiveRule{"AAPL": rules("r1"), "MSFT": rules("r2")},
+		next:  map[string]time.Time{"AAPL": time.Now().Add(50 * time.Millisecond), "MSFT": time.Now().Add(time.Hour)},
+	}
+	own := newOwnership("AAPL")
+	start(t, f, worker.Config{Concurrency: 1, RetryAfter: 50 * time.Millisecond}, worker.WithOwnership(own))
+	eventually(t, "AAPL checked", func() bool { return f.count("AAPL") >= 1 })
+	time.Sleep(20 * time.Millisecond)
+	if n := f.count("MSFT"); n != 0 {
+		t.Fatalf("MSFT (not owned) checked %d times", n)
+	}
+
+	own.move(cluster.Change{Gained: []string{"MSFT"}, Lost: []string{"AAPL"}})
+	eventually(t, "the gained MSFT checked", func() bool { return f.count("MSFT") == 1 })
+	aapl := f.count("AAPL")
+	time.Sleep(150 * time.Millisecond) // three AAPL expiries
+	if n := f.count("AAPL"); n != aapl {
+		t.Errorf("the lost AAPL checked again: %d → %d", aapl, n)
+	}
+}
+
+// A Gained symbol that is still scheduled (lost and regained between two reloads) is checked at once,
+// not at its next expiry.
+func TestWorkerChecksAGainedSymbolAtOnce(t *testing.T) {
+	f := &fakeChecker{
+		rules: map[string][]service.LiveRule{"AAPL": rules("r1")},
+		next:  map[string]time.Time{"AAPL": time.Now().Add(time.Hour)},
+	}
+	own := newOwnership("AAPL")
+	start(t, f, worker.DefaultConfig(), worker.WithOwnership(own))
+	eventually(t, "AAPL checked", func() bool { return f.count("AAPL") == 1 })
+	own.move(cluster.Change{Gained: []string{"AAPL"}})
+	eventually(t, "AAPL checked again on Gained", func() bool { return f.count("AAPL") == 2 })
+}
+
+// A fenced check is not a failure: it is logged at info, and the symbol, no longer owned, is dropped.
+func TestWorkerDropsAFencedSymbol(t *testing.T) {
+	f := &fakeChecker{
+		rules: map[string][]service.LiveRule{"AAPL": rules("r1")},
+		next:  map[string]time.Time{},
+		errs:  map[string]error{"AAPL": fmt.Errorf("daily check of AAPL: %w", clusterdomain.ErrFenced{Symbols: []string{"AAPL"}})},
+		hold:  make(chan struct{}),
+	}
+	own := newOwnership("AAPL")
+	var logs syncBuffer
+	startLogged(t, f, worker.Config{Concurrency: 1, RetryAfter: 30 * time.Millisecond}, slog.New(slog.NewTextHandler(&logs, nil)), worker.WithOwnership(own))
+	eventually(t, "AAPL check started", func() bool { return f.count("AAPL") == 1 })
+	// The lease is gone; the cluster notices after the commit was fenced.
+	own.mu.Lock()
+	delete(own.owned, "AAPL")
+	own.mu.Unlock()
+	f.hold <- struct{}{}
+	time.Sleep(150 * time.Millisecond) // five retry periods
+	if n := f.count("AAPL"); n != 1 {
+		t.Errorf("fenced AAPL checked %d times, want once", n)
+	}
+	if out := logs.String(); strings.Contains(out, "level=WARN") || strings.Contains(out, "level=ERROR") || !strings.Contains(out, "fenced") {
+		t.Errorf("logs:\n%s", out)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
