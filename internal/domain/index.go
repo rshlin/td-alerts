@@ -84,8 +84,8 @@ func (x *LevelIndex) Remove(slot uint32, level float64) {
 }
 
 // Move sets the current value, which must not be NaN, and returns the slots whose
-// side changed, and whether they are now above. The first Move only sets the sides. crossed
-// aliases the index: it is read-only, valid until the next call of Insert,
+// side changed, and whether they are now above. The first Move only sets the sides.
+// crossed aliases the index: it is read-only, valid until the next call of Insert,
 // Remove or Move, and holds math.MaxUint32 in place of removed slots.
 func (x *LevelIndex) Move(v float64) (crossed []uint32, up bool) {
 	x.cur = v

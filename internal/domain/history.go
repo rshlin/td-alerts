@@ -18,9 +18,15 @@ type history struct {
 	reference float64
 }
 
+// historyBudget limits the rings of a shard together.
+type historyBudget struct {
+	left   int // ticks by which rings may still grow
+	capped int // rings that were refused growth
+}
+
 // record adds t and drops the oldest tick if there are limit already or the ring is
-// full and may not grow. budget is the number of ticks by which rings may still grow.
-func (h *history) record(t *Tick, clock int64, limit uint64, budget *int) {
+// full and may not grow.
+func (h *history) record(t *Tick, clock int64, limit uint64, budget *historyBudget) {
 	volume := math.NaN()
 	if t.Flags&FlagVolume != 0 {
 		if !lateVolume(t.DayVolume, h.reference) {
@@ -32,12 +38,17 @@ func (h *history) record(t *Tick, clock int64, limit uint64, budget *int) {
 	case limit:
 		h.head++
 	case uint64(len(h.buf)):
-		if growth := h.growth(); growth <= *budget {
-			*budget -= growth
-		} else if h.empty() {
-			return // there is no ring at all
-		} else {
-			h.head++
+		if growth := h.growth(); growth <= budget.left {
+			budget.left -= growth
+			break
+		}
+		if h.head == 0 { // the first refusal: below the limit nothing else moves head
+			budget.capped++
+		}
+		h.head++
+		if len(h.buf) == 0 {
+			h.tail++
+			return
 		}
 	}
 	h.push(pastTick{clock, t.Price, volume})

@@ -147,6 +147,9 @@ func TestHistoryBudgetStopsGrowthWithoutEviction(t *testing.T) {
 	for _, symbol := range symbols {
 		shard.Apply(ticks(symbol, prices...))
 	}
+	if capped := shard.Stats().HistoryCapped; capped != len(symbols) {
+		t.Errorf("%d symbols capped, want %d", capped, len(symbols))
+	}
 	for i, retained := range []int{17, 9, 1} {
 		for _, n := range []int{retained, retained + 1} {
 			ack := shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{{

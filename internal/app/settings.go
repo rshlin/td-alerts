@@ -28,8 +28,10 @@ type Settings struct {
 	MaxSymbols   int           // MAX_SYMBOLS=1000000: symbols per shard that wildcard rules see
 	RulesDB      string        // RULES_DB=var/rules.db
 
-	HistoryTicks  int // HISTORY_TICKS=4096: latest ticks retained per symbol for new rules
-	HistoryBudget int // HISTORY_BUDGET=64000000: the same for all symbols of all shards, 24 bytes each
+	HistoryTicks int // HISTORY_TICKS=4096: latest ticks retained per symbol for new rules
+	// HISTORY_BUDGET=64000000: ticks of history memory in total, 24 bytes each, split
+	// evenly between the shards.
+	HistoryBudget int
 }
 
 // LoadSettings treats an empty variable as unset. The error names every invalid one.

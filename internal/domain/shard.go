@@ -24,6 +24,7 @@ type ShardStats struct {
 	WildcardOverflow uint64 // ticks that live wildcard rules skipped because of MaxSymbols
 	Symbols          int    // seen so far
 	Slots            int    // of live rules
+	HistoryCapped    int    // symbols that retain fewer ticks because of HistoryBudget
 }
 
 // Shard evaluates the rules of its symbols. It belongs to one goroutine, so it
@@ -38,7 +39,7 @@ type Shard struct {
 	slab    []symbol           // the unused capacity holds the next symbols
 	// ranked holds the symbols wildcard rules see, the first MaxSymbols that ticked.
 	ranked        []*symbol
-	historyBudget int // what is left of ShardConfig.HistoryBudget
+	historyBudget historyBudget
 
 	rules     map[string]*liveRule
 	wildcards []*liveRule
@@ -68,7 +69,7 @@ func NewShard(cfg ShardConfig, sink FiringSink, first *FiringBatch) *Shard {
 		sink:          sink,
 		out:           first,
 		symbols:       map[uint64]*symbol{},
-		historyBudget: budget,
+		historyBudget: historyBudget{left: budget},
 		rules:         map[string]*liveRule{},
 	}
 }
@@ -284,4 +285,8 @@ func (s *Shard) Flush() {
 }
 
 // Stats must be called by the goroutine that owns the shard.
-func (s *Shard) Stats() ShardStats { return s.stats }
+func (s *Shard) Stats() ShardStats {
+	stats := s.stats
+	stats.HistoryCapped = s.historyBudget.capped
+	return stats
+}
