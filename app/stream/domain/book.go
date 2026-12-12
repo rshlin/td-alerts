@@ -59,9 +59,6 @@ func (b *Book) Unpin(name string) []string {
 	return b.evict("")
 }
 
-// Len returns the number of symbols held.
-func (b *Book) Len() int { return len(b.items) }
-
 // evict removes unpinned symbols, oldest touched first, until at most maxIdle
 // remain. keep is never removed.
 func (b *Book) evict(keep string) []string {

@@ -13,5 +13,3 @@ func (i *sma) Value(output string) (float64, bool) {
 	}
 	return i.win.sum / float64(len(i.win.buf)), true
 }
-
-func (i *sma) Ready() bool { return i.win.full() }

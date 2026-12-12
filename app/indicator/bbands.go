@@ -32,5 +32,3 @@ func (i *bbands) Value(output string) (float64, bool) {
 	}
 	return 0, false
 }
-
-func (i *bbands) Ready() bool { return i.win.full() }

@@ -43,5 +43,3 @@ func (i *ema) Value(output string) (float64, bool) {
 	}
 	return i.core.val, true
 }
-
-func (i *ema) Ready() bool { return i.core.ready() }

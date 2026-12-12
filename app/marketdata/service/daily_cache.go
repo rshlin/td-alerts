@@ -107,7 +107,7 @@ const maxOutputsize = indicator.MaxBars
 func (d *Daily) dailyTable(ctx context.Context, prio domain.Priority, symbol, endpoint string, params map[string]string, size int, newest time.Time) (table, error) {
 	p := make(map[string]string, len(params)+3)
 	maps.Copy(p, params)
-	p["symbol"], p["interval"] = symbol, dailyInterval
+	p["symbol"], p["interval"] = symbol, DailyInterval
 	key := domain.Request{Endpoint: endpoint, Params: p}.Key()
 
 	d.mu.Lock()

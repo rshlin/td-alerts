@@ -8,8 +8,8 @@ import (
 	"td-alerts/app/indicator"
 )
 
-// dailyInterval is the only indicator interval a daily load serves.
-const dailyInterval = "1day"
+// DailyInterval is the only indicator interval a daily load (and so a backtest) serves.
+const DailyInterval = "1day"
 
 // dailyOperand is an operand key read for a daily load.
 type dailyOperand struct {
@@ -28,7 +28,7 @@ func parseOperand(p *condition.Parser, key condition.OperandKey) (dailyOperand, 
 	if o.Kind != condition.KindIndicator {
 		return op, nil
 	}
-	if o.Indicator.Interval != dailyInterval {
+	if o.Indicator.Interval != DailyInterval {
 		return op, fmt.Errorf("operand key %q: interval %q is not daily", key, o.Indicator.Interval)
 	}
 	op.period = indicator.Lookback(o.Indicator.Name, o.Indicator.Params)

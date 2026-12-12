@@ -57,5 +57,3 @@ func (i *macd) Value(output string) (float64, bool) {
 	}
 	return 0, false
 }
-
-func (i *macd) Ready() bool { return i.hasHist }

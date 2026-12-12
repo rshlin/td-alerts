@@ -141,8 +141,8 @@ func TestGoldenFirstBars(t *testing.T) {
 					}
 				}
 			}
-			if !ind.Ready() {
-				t.Error("not ready at the end")
+			if _, ok := ind.Value(DefaultOutput(gc.name)); !ok {
+				t.Error("no value at the end")
 			}
 		})
 	}

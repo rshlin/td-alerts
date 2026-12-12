@@ -26,7 +26,6 @@ type Stream interface {
 type FeedMetrics interface {
 	Metrics
 	TickApplied()
-	TickDropped(reason string)
 	DataAge(d time.Duration)
 }
 
@@ -108,11 +107,6 @@ func (f *Feed) onTick(ctx context.Context, t domain.Tick) {
 			// the age since that minute started (0–60 s plus delivery delay).
 			f.met.DataAge(t.ReceivedAt.Sub(t.TS))
 		}
-	case errors.Is(err, domain.ErrOutOfOrder):
-		if f.met != nil {
-			f.met.TickDropped("out_of_order")
-		}
-		f.log.Debug("live tick dropped", "symbol", t.Symbol, "err", err)
 	case ctx.Err() != nil:
 		// Shutting down or reconnecting: the tick was not applied.
 	default:
