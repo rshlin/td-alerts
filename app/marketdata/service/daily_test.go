@@ -495,7 +495,7 @@ func firstKeyOf(t *testing.T, file string) string {
 		t.Fatal(err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(doc.Values[0]))
-	dec.Token()
+	_, _ = dec.Token()
 	for dec.More() {
 		tok, _ := dec.Token()
 		if k := tok.(string); k != "datetime" {

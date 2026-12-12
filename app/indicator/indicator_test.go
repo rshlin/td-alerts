@@ -444,7 +444,7 @@ func firstKey(t *testing.T, path string) string {
 		t.Fatalf("%s: %v", path, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(doc.Values[0]))
-	dec.Token()
+	_, _ = dec.Token()
 	for dec.More() {
 		tok, _ := dec.Token()
 		if k := tok.(string); k != "datetime" {
