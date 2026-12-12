@@ -113,6 +113,7 @@ func TestCreateRejectsInvalidInput(t *testing.T) {
 	}{
 		{"no symbols", nil, price, "symbols: at least one symbol is required"},
 		{"empty symbol", []string{"A", ""}, price, "symbols[1]: must not be empty"},
+		{"blank symbol", []string{"  "}, price, "symbols[0]: must not be empty or blank"},
 		{"EVAL in daily", []string{"EVAL:X"}, daily, "symbols[0]"},
 		{"bad condition", []string{"A"}, `{"left":{"price":{}},"op":"gt"}`, "condition.right: missing"},
 		{"not JSON", []string{"A"}, `{`, "condition: not valid JSON"},
