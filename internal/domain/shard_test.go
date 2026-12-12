@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -96,19 +97,20 @@ func (r *recorder) Emit(b *domain.FiringBatch) *domain.FiringBatch {
 // naive evaluates rules the way docs/semantics.md words them. Every event, a tick
 // or a command, returns its firings in any order.
 type naive struct {
-	maxSymbols int
-	symbols    map[string]*naiveSymbol
-	seen       []string
-	rules      map[string]*domain.Rule
-	slots      map[[2]string]*naiveSlot // by rule and symbol
-	stats      domain.ShardStats
+	maxSymbols   int
+	historyTicks int
+	symbols      map[string]*naiveSymbol
+	seen         []string
+	rules        map[string]*domain.Rule
+	slots        map[[2]string]*naiveSlot // by rule and symbol
+	stats        domain.ShardStats
 }
 
 type naiveSymbol struct {
-	ticked bool
-	last   domain.Tick
-	now    int64
-	series map[domain.SeriesSpec]*naiveSeries
+	last     domain.Tick
+	now      int64
+	retained []domain.Tick // with TS set to the symbol clock
+	series   map[domain.SeriesSpec]*naiveSeries
 }
 
 type naiveSeries struct {
@@ -124,8 +126,7 @@ type naiveSlot struct {
 	fireNo         uint64
 }
 
-func (s *naiveSeries) feed(t domain.Tick, now int64) bool {
-	t.TS = now
+func (s *naiveSeries) feed(t domain.Tick) bool {
 	v, ok := s.Update(&t)
 	if ok {
 		s.value, s.produced = v, true
@@ -160,8 +161,8 @@ func (e *naive) settle() {
 					panic(err)
 				}
 				sym.series[r.Series] = &naiveSeries{Series: created}
-				if sym.ticked {
-					sym.series[r.Series].feed(sym.last, sym.now)
+				for _, t := range sym.retained {
+					sym.series[r.Series].feed(t)
 				}
 			}
 			used[sym.series[r.Series]] = true
@@ -225,12 +226,17 @@ func (e *naive) tick(name string, t domain.Tick) (fired []string) {
 		e.seen = append(e.seen, name)
 		sym.now = t.TS
 		e.settle()
-		sym.ticked = true
 	}
 	sym.last, sym.now = t, max(sym.now, t.TS)
+	clocked := t
+	clocked.TS = sym.now
+	sym.retained = append(sym.retained, clocked)
+	if len(sym.retained) > max(e.historyTicks, 1) {
+		sym.retained = sym.retained[1:]
+	}
 	gave := map[domain.SeriesSpec]bool{}
 	for spec, s := range sym.series {
-		gave[spec] = s.feed(t, sym.now)
+		gave[spec] = s.feed(clocked)
 	}
 	overflow := false
 	for _, r := range e.rules {
@@ -315,14 +321,16 @@ func TestShardMatchesNaive(t *testing.T) {
 	for seed := range uint64(runs) {
 		rng := rand.New(rand.NewPCG(seed, 4))
 		rec := &recorder{t: t, cap: firingCap, slots: map[uint32]string{}}
+		historyTicks := rng.IntN(8)
 		shard := domain.NewShard(domain.ShardConfig{
-			ID: 3, Shards: 4, MaxSymbols: maxSymbols, FiringCap: firingCap, Renderer: plainText{},
+			ID: 3, Shards: 4, MaxSymbols: maxSymbols, FiringCap: firingCap, HistoryTicks: historyTicks, Renderer: plainText{},
 		}, rec, &domain.FiringBatch{})
 		want := &naive{
-			maxSymbols: maxSymbols,
-			symbols:    map[string]*naiveSymbol{},
-			rules:      map[string]*domain.Rule{},
-			slots:      map[[2]string]*naiveSlot{},
+			maxSymbols:   maxSymbols,
+			historyTicks: historyTicks,
+			symbols:      map[string]*naiveSymbol{},
+			rules:        map[string]*domain.Rule{},
+			slots:        map[[2]string]*naiveSlot{},
 		}
 		var (
 			events  [][]string
@@ -366,8 +374,15 @@ func TestShardMatchesNaive(t *testing.T) {
 			switch rng.IntN(8) {
 			case 0, 1:
 				var rules []*domain.Rule
-				for range 1 + rng.IntN(4) {
+				size, large := 1+rng.IntN(4), rng.IntN(100) == 0
+				if large { // finished slots then make LevelIndex.Remove compact
+					size = 300
+				}
+				for range size {
 					r := randomRule()
+					if large && rng.IntN(8) > 0 {
+						r.Rearm, r.Cooldown = domain.Once, 0
+					}
 					if !slices.ContainsFunc(rules, func(o *domain.Rule) bool { return o.ID == r.ID }) {
 						rules = append(rules, r)
 					}
@@ -496,6 +511,31 @@ func TestInsertAboveLevelFiresOnce(t *testing.T) {
 	}
 }
 
+func TestDeletedWildcardRulesReleaseTheirMemory(t *testing.T) {
+	const symbols, cycles = 1000, 200
+	shard, _ := newCountedShard(0)
+	for i := range symbols {
+		shard.Apply(ticks(fmt.Sprintf("SYM%d", i), 1))
+	}
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := heap()
+	for i := range cycles {
+		id := fmt.Sprint(i)
+		shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: []*domain.Rule{{ID: id, Symbol: "*", Level: 2}}})
+		shard.Exec(domain.Command{Kind: domain.CmdDelete, RuleIDs: []string{id}})
+	}
+	// Every cycle uses 1000 new slots of 64 bytes.
+	if grown := heap() - before; grown > cycles*symbols*64/10 {
+		t.Errorf("the heap grew by %d bytes", grown)
+	}
+	runtime.KeepAlive(shard)
+}
+
 // countingSink counts firings and hands the same batches back.
 type countingSink struct {
 	spare   *domain.FiringBatch
@@ -520,10 +560,10 @@ func (c *countingSink) Emit(b *domain.FiringBatch) *domain.FiringBatch {
 
 const firingCap = 256
 
-func newCountedShard() (*domain.Shard, *countingSink) {
+func newCountedShard(historyTicks int) (*domain.Shard, *countingSink) {
 	sink := &countingSink{spare: &domain.FiringBatch{}}
 	return domain.NewShard(domain.ShardConfig{
-		Shards: 1, MaxSymbols: 1000, FiringCap: firingCap, Renderer: render.New(),
+		Shards: 1, MaxSymbols: 1000, FiringCap: firingCap, HistoryTicks: historyTicks, Renderer: render.New(),
 	}, sink, &domain.FiringBatch{}), sink
 }
 
@@ -550,7 +590,7 @@ func ticks(symbol string, prices ...float64) *domain.Batch {
 
 func TestOneTickCrosses100kLevels(t *testing.T) {
 	const n = 100_000
-	shard, sink := newCountedShard()
+	shard, sink := newCountedShard(4096)
 	sink.slots = map[uint32]int{}
 	shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: ladder("AAPL", n, domain.Once)})
 	shard.Apply(ticks("AAPL", 0, n, 0, n))
@@ -576,12 +616,14 @@ func TestApplyDoesNotAllocate(t *testing.T) {
 		{"firing", []float64{0, 1000}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			shard, sink := newCountedShard()
+			const historyTicks = 64
+			shard, sink := newCountedShard(historyTicks)
 			rules := append(ladder("AAPL", 500, domain.Every), ladder("*", 500, domain.Every)...)
 			shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: rules})
 			b := ticks("AAPL", tt.prices...)
-			shard.Apply(b)
-			shard.Apply(b)
+			for range historyTicks {
+				shard.Apply(b)
+			}
 			sink.firings = 0
 			if allocs := testing.AllocsPerRun(100, func() { shard.Apply(b) }); allocs != 0 {
 				t.Errorf("%v allocations per batch", allocs)
@@ -610,7 +652,7 @@ func BenchmarkApply(b *testing.B) {
 	}
 	b.Run("quiet", func(b *testing.B) {
 		const symbols = 100
-		shard, sink := newCountedShard()
+		shard, sink := newCountedShard(4096)
 		batch := &domain.Batch{Ticks: make([]domain.Tick, 2*symbols)}
 		for i := range batch.Ticks {
 			name := fmt.Sprintf("SYM%d", i%symbols)
@@ -623,13 +665,13 @@ func BenchmarkApply(b *testing.B) {
 		run(b, shard, sink, batch)
 	})
 	b.Run("storm", func(b *testing.B) {
-		shard, sink := newCountedShard()
+		shard, sink := newCountedShard(4096)
 		shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: ladder("AAPL", 10_000, domain.Every)})
 		run(b, shard, sink, ticks("AAPL", 0, 10_000))
 	})
 	b.Run("skew_100k_rules", func(b *testing.B) {
 		const rules = 100_000
-		shard, sink := newCountedShard()
+		shard, sink := newCountedShard(4096)
 		shard.Exec(domain.Command{Kind: domain.CmdAdd, Rules: ladder("AAPL", rules, domain.Every)})
 		// A random walk of small steps that crosses about one level every other tick.
 		rng := rand.New(rand.NewPCG(3, 4))

@@ -21,8 +21,11 @@ func (r *ring[T]) push(v T) {
 	r.tail++
 }
 
+// growth is the number of elements for which grow adds room.
+func (r *ring[T]) growth() int { return max(8, len(r.buf)) }
+
 func (r *ring[T]) grow() {
-	grown := ring[T]{buf: make([]T, max(8, 2*len(r.buf))), head: r.head, tail: r.tail}
+	grown := ring[T]{buf: make([]T, len(r.buf)+r.growth()), head: r.head, tail: r.tail}
 	for pos := r.head; pos != r.tail; pos++ {
 		*grown.at(pos) = *r.at(pos)
 	}

@@ -80,9 +80,21 @@ independently. In the examples `L` is the rule's level, and the mode is
     parameters share one series per symbol. It lives as long as some live rule uses
     it (a rule with a spent `once` is live until deleted; an update that keeps the
     series keeps it running). After the last one is gone, it is created anew. A new
-    series first replays the ticks the engine has retained for the symbol; it has
-    produced only the values of that replay. At least the latest
-    tick is retained, so `last` always has a baseline on a symbol that was seen.
+    series first replays the ticks the engine has retained for the symbol, the latest
+    ones up to a configured number; it has produced only the values of that replay.
+    At least the latest tick is retained, so `last` always has a baseline on a symbol
+    that was seen.
+    From then on it equals a series that has run since the symbol's first tick if
+    all ticks were retained, or if the retained ones cover its latest value: the `n`
+    ticks of `sma(n)`, or the window and a tick before it (for `volume_sum` one with a
+    volume). Otherwise it may differ while its window still reaches back before the
+    retained ticks; `ema` never forgets its first price, so it keeps a difference that
+    fades with every tick. A `volume_sum` for which no volume from before its window is
+    retained has no reference: the first volume tick it sees counts as nothing, and its
+    values may differ until that tick has left the window, or longer if it was a late
+    tick. A symbol retains fewer ticks than configured if the memory for the ticks of
+    all symbols was used up while it was filling its own; `history_capped` counts these
+    symbols.
     An observer that does not know what was retained can predict only `last` and
     series that have run since the symbol's first tick.
     *Example: `sma(3)` added after three ticks of which only one was retained has
@@ -97,8 +109,8 @@ independently. In the examples `L` is the rule's level, and the mode is
     insertion under rules 9 and 10. A symbol seen later starts with its first
     value as the baseline. Each shard creates wildcard slots only for the first
     symbols it sees, up to a configured number. Later symbols are not evaluated by
-    wildcard rules and are counted in `wildcard_overflow`; rules that name a symbol
-    are not affected by the limit.
+    wildcard rules: each of their ticks is counted in `wildcard_overflow` while a
+    wildcard rule is live. Rules that name a symbol are not affected by the limit.
     *Example: `is_above *` at L=100, added when AAPL is 150 and MSFT 50, fires for
     AAPL at once; TSLA appears later at 200 and fires on its first tick.*
 
