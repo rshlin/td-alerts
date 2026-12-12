@@ -52,7 +52,7 @@ func TestLiveIndicatorRuleWarmsUpThroughTheWiring(t *testing.T) {
 	id := createLiveRule(t, w, "btc rsi", []string{"BTC/USD"},
 		`{"left":{"indicator":{"name":"rsi","interval":"1min","time_period":14}},"op":"gt","right":{"value":0}}`)
 	eventually(t, "the alert after the warm-up", 10*time.Second, func() bool {
-		return count(t, w.db.Read, `SELECT count(*) FROM alerts WHERE rule_id = ?`, id) == 1
+		return count(t, w.store.read, `SELECT count(*) FROM alerts WHERE rule_id = ?`, id) == 1
 	})
 	if pairs := w.engine.Warming(); len(pairs) != 0 {
 		t.Fatalf("still warming: %+v", pairs)

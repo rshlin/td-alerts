@@ -104,7 +104,7 @@ func liveDaily(t *testing.T, dbPath, restURL string, vc *vclock, credits marketd
 	cfg := Config{}
 	cfg.Daily.Worker.Concurrency = 4
 	cfg.Daily.Worker.RetryAfter = 50 * time.Millisecond
-	w := &wiring{cfg: cfg, db: db, marketData: md, logger: slog.New(slog.DiscardHandler)}
+	w := &wiring{cfg: cfg, store: liteStorage(db), marketData: md, logger: slog.New(slog.DiscardHandler)}
 	if w.dailyData, err = marketdata.NewDaily(md, marketdata.DefaultDailyConfig()); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func liveDaily(t *testing.T, dbPath, restURL string, vc *vclock, credits marketd
 func cursor(t *testing.T, w *wiring, ruleID, symbol string) string {
 	t.Helper()
 	var d string
-	err := w.db.Read.QueryRow(`SELECT candle_date FROM daily_cursors WHERE rule_id = ? AND symbol = ?`, ruleID, symbol).Scan(&d)
+	err := w.store.read.QueryRow(`SELECT candle_date FROM daily_cursors WHERE rule_id = ? AND symbol = ?`, ruleID, symbol).Scan(&d)
 	if err != nil {
 		return ""
 	}
@@ -144,7 +144,7 @@ func cursor(t *testing.T, w *wiring, ruleID, symbol string) string {
 // alertDates returns "rule date" for every stored alert, sorted.
 func alertDates(t *testing.T, w *wiring) []string {
 	t.Helper()
-	rows, err := w.db.Read.Query(`SELECT rule_id, triggered_at FROM alerts`)
+	rows, err := w.store.read.Query(`SELECT rule_id, triggered_at FROM alerts`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestLiveDailyThousandsOfSymbolsStayWithinTheBudget(t *testing.T) {
 		}
 	}
 	pairs := func() (n int) {
-		if err := w.db.Read.QueryRow(`SELECT count(*) FROM daily_cursors`).Scan(&n); err != nil {
+		if err := w.store.read.QueryRow(`SELECT count(*) FROM daily_cursors`).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n

@@ -66,7 +66,7 @@ func liveWiring(t *testing.T, url, path string, more ...func(*wiring) error) (w 
 	if err != nil {
 		t.Fatal(err)
 	}
-	w = &wiring{db: db, metrics: metrics.New(), readiness: &server.Readiness{}, logger: slog.New(slog.DiscardHandler)}
+	w = &wiring{store: liteStorage(db), metrics: metrics.New(), readiness: &server.Readiness{}, logger: slog.New(slog.DiscardHandler)}
 	w.cfg.Stream.Config = streamservice.DefaultConfig()
 	w.cfg.Feed.Config = feedworker.Config{URL: url, Heartbeat: 100 * time.Millisecond, Silence: time.Second,
 		BackoffMin: 10 * time.Millisecond, BackoffMax: 50 * time.Millisecond,
@@ -149,12 +149,12 @@ func TestLiveFeedPriceRuleFiresIndicatorRuleWarmsAndUnsubscribeForgets(t *testin
 	ind := createLiveRule(t, w, "eur sma", []string{"EUR/USD"},
 		`{"left":{"price":{}},"op":"gt","right":{"indicator":{"name":"sma","interval":"1min","time_period":2}}}`)
 	eventually(t, "the price-only alert", 3*time.Second, func() bool {
-		return count(t, w.db.Read, `SELECT count(*) FROM alerts WHERE rule_id = ? AND symbol = 'BTC/USD'`, price) == 1
+		return count(t, w.store.read, `SELECT count(*) FROM alerts WHERE rule_id = ? AND symbol = 'BTC/USD'`, price) == 1
 	})
 	eventually(t, "EUR/USD ticks on disk", 3*time.Second, func() bool {
-		return count(t, w.db.Read, `SELECT count(*) FROM symbol_state WHERE symbol = 'EUR/USD'`) == 1
+		return count(t, w.store.read, `SELECT count(*) FROM symbol_state WHERE symbol = 'EUR/USD'`) == 1
 	})
-	if n := count(t, w.db.Read, `SELECT count(*) FROM alerts WHERE rule_id = ?`, ind); n != 0 {
+	if n := count(t, w.store.read, `SELECT count(*) FROM alerts WHERE rule_id = ?`, ind); n != 0 {
 		t.Errorf("the indicator rule fired %d times while its pair warms up", n)
 	}
 	if !strings.Contains(metricsText(t, w), "tdalerts_ticks_total") {
@@ -165,10 +165,10 @@ func TestLiveFeedPriceRuleFiresIndicatorRuleWarmsAndUnsubscribeForgets(t *testin
 		t.Fatal(err)
 	}
 	eventually(t, "BTC/USD last tick erased on disk", 3*time.Second, func() bool {
-		return count(t, w.db.Read, `SELECT count(*) FROM symbol_state WHERE symbol = 'BTC/USD'`) == 0
+		return count(t, w.store.read, `SELECT count(*) FROM symbol_state WHERE symbol = 'BTC/USD'`) == 0
 	})
 	time.Sleep(1200 * time.Millisecond) // one flush later, no late tick brought it back
-	if n := count(t, w.db.Read, `SELECT count(*) FROM symbol_state WHERE symbol = 'BTC/USD'`); n != 0 {
+	if n := count(t, w.store.read, `SELECT count(*) FROM symbol_state WHERE symbol = 'BTC/USD'`); n != 0 {
 		t.Error("BTC/USD last tick is back after the unsubscribe")
 	}
 	if wanted := w.engine.Wanted(); len(wanted) != 1 || wanted["EUR/USD"] != 1 {
@@ -192,7 +192,7 @@ func TestLiveFeedCryptoStreamsPast600Stocks(t *testing.T) {
 	})
 	btc := createLiveRule(t, w, "btc", []string{"BTC/USD"}, `{"left":{"price":{}},"op":"gt","right":{"value":1}}`)
 	eventually(t, "the BTC/USD alert", 5*time.Second, func() bool {
-		return count(t, w.db.Read, `SELECT count(*) FROM alerts WHERE rule_id = ?`, btc) == 1
+		return count(t, w.store.read, `SELECT count(*) FROM alerts WHERE rule_id = ?`, btc) == 1
 	})
 	eventually(t, "101 pending", 3*time.Second, func() bool {
 		return strings.Contains(metricsText(t, w), "tdalerts_feed_pending_symbols 101\n")
@@ -208,7 +208,7 @@ func TestLiveFeedKeepsTheLastTickAcrossDropAndRestart(t *testing.T) {
 	w, stop := liveWiring(t, url, path)
 	createLiveRule(t, w, "btc", []string{"BTC/USD"}, `{"left":{"price":{}},"op":"lt","right":{"value":0}}`)
 	stored := func(w *wiring) int {
-		return count(t, w.db.Read, `SELECT count(*) FROM symbol_state WHERE symbol = 'BTC/USD'`)
+		return count(t, w.store.read, `SELECT count(*) FROM symbol_state WHERE symbol = 'BTC/USD'`)
 	}
 	eventually(t, "BTC/USD last tick on disk", 3*time.Second, func() bool { return stored(w) == 1 })
 
