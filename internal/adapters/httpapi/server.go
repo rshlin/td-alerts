@@ -53,7 +53,7 @@ type Deps struct {
 	// RecordLatency gets the receive times of firings flushed at now, both in ns.
 	// Insertion firings are left out. It must not retain recv.
 	RecordLatency func(recv []int64, now int64)
-	TSResolution  int64 // step of the feed's timestamps, ns
+	Limits        domain.Limits // of the rules that POST accepts
 	// WriteDeadline is how long a stream may take for one write before its client
 	// counts as disconnected. 0 = 5 s.
 	WriteDeadline time.Duration

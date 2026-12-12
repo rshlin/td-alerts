@@ -69,7 +69,9 @@ func openStore(t *testing.T) *rulestore.Store {
 func ruleServer(t *testing.T) (url string, e *fakeEngine) {
 	t.Helper()
 	e = &fakeEngine{}
-	return serve(t, Deps{Rules: e, Store: openStore(t), TSResolution: 1_000_000_000}), e
+	return serve(t, Deps{Rules: e, Store: openStore(t), Limits: domain.Limits{
+		TSResolution: 1_000_000_000, MaxSeriesN: 100, MaxWindow: 3_600_000_000_000,
+	}}), e
 }
 
 func call(t *testing.T, method, url, body string) (status int, reply string) {
@@ -201,6 +203,8 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 		{sma, `"n":3`, `"n":3,"base":"min"`, "series.base"},
 		{sma, `"n":3`, `"n":3000000000`, "series.n"},
 		{sma, `"n":3`, `"n":0`, "series.n"},
+		{sma, `"n":3`, `"n":101`, "series.n: must be at most 100 (MAX_SERIES_N)"},
+		{pct, `"window_ms":1000`, `"window_ms":3600001`, "series.window_ms: must be at most 1h0m0s (MAX_WINDOW)"},
 		{pct, `"base":"min"`, `"base":"median"`, "series.base"},
 		{pct, `"window_ms":1000`, `"window_ms":999`, "series.window_ms"},
 		{pct, `"window_ms":1000`, `"window_ms":9223372036855`, "series.window_ms"}, // overflows int64 ns

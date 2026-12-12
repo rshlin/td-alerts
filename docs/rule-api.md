@@ -4,6 +4,10 @@ What a client of `POST /rules` and `DELETE /rules/{id}?owner=X` can rely on. Whi
 firings a rule produces is defined in [semantics.md](semantics.md).
 
 - **200** means that the change is stored and in effect on every shard.
+- **400** means that the request is wrong and nothing was changed. It names the rule and
+  the field. `n` of a series may be at most `MAX_SERIES_N` (100000) and `window_ms` at
+  most `MAX_WINDOW` (168h), also in `pair` and `all`, because a series keeps that many
+  ticks in memory. Rules that are already stored are not checked again at a start.
 - **503 with `Retry-After: 1`** means that the change is not confirmed. Either the reply
   says that it is still pending, and then it takes effect later, or nothing was changed.
   This happens when there is no confirmation within `ACK_TIMEOUT` (5 s), when

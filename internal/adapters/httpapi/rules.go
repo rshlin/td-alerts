@@ -97,7 +97,7 @@ func encodeAck(ack *domain.RuleAck) ackJSON {
 
 func (a *api) createRules(w http.ResponseWriter, r *http.Request) {
 	hash := sha256.New()
-	rules, err := decodeRules(io.TeeReader(http.MaxBytesReader(w, r.Body, maxRulesBody), hash), a.TSResolution)
+	rules, err := decodeRules(io.TeeReader(http.MaxBytesReader(w, r.Body, maxRulesBody), hash), a.Limits)
 	if err != nil {
 		status := http.StatusBadRequest
 		if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
@@ -151,7 +151,7 @@ func (a *api) deleteRule(w http.ResponseWriter, r *http.Request) {
 
 // decodeRules reads one rule or an array of rules. Errors name the index of the
 // rule and the field.
-func decodeRules(body io.Reader, tsResolution int64) ([]*domain.Rule, error) {
+func decodeRules(body io.Reader, limits domain.Limits) ([]*domain.Rule, error) {
 	in := bufio.NewReader(body)
 	first, err := peekValue(in)
 	if err != nil {
@@ -177,7 +177,7 @@ func decodeRules(body io.Reader, tsResolution int64) ([]*domain.Rule, error) {
 			}
 			return nil, fmt.Errorf("rule %d: %w", len(rules), err)
 		}
-		decoded, err := rule.decode(tsResolution)
+		decoded, err := rule.decode(limits)
 		if err != nil {
 			return nil, fmt.Errorf("rule %d: %w", len(rules), err)
 		}
@@ -214,7 +214,7 @@ func peekValue(in *bufio.Reader) (byte, error) {
 	}
 }
 
-func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
+func (j *ruleJSON) decode(limits domain.Limits) (*domain.Rule, error) {
 	series, err := j.Series.decode("series")
 	if err != nil {
 		return nil, err
@@ -253,7 +253,7 @@ func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
 	if r.Rearm != domain.Cooldown && cooldown != 0 {
 		return nil, fmt.Errorf("cooldown_ms: not used by rearm %q", j.Rearm)
 	}
-	if err := r.Validate(tsResolution); err != nil {
+	if err := r.Validate(limits); err != nil {
 		field, problem, _ := strings.Cut(err.Error(), ": ")
 		if field == "cooldown" || strings.HasSuffix(field, ".window") {
 			field += "_ms"

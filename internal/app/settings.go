@@ -40,6 +40,10 @@ type Settings struct {
 	MaxSymbols         int           // MAX_SYMBOLS=1000000: symbols per shard that wildcard rules see
 	RulesDB            string        // RULES_DB=var/rules.db
 
+	// Limits for new rules: a series keeps up to n ticks or those of its window.
+	MaxSeriesN int           // MAX_SERIES_N=100000
+	MaxWindow  time.Duration // MAX_WINDOW=168h
+
 	AckTimeout time.Duration // ACK_TIMEOUT=5s: how long HTTP waits for a rule change to take effect
 	MaxPending int           // MAX_PENDING=1024: rule changes that have not taken effect yet
 
@@ -79,6 +83,9 @@ func LoadSettings() (Settings, error) {
 		TSResolution:       env.duration("TS_RESOLUTION", time.Second),
 		MaxSymbols:         env.positive("MAX_SYMBOLS", 1_000_000),
 		RulesDB:            env.text("RULES_DB", "var/rules.db"),
+
+		MaxSeriesN: env.positive("MAX_SERIES_N", 100_000),
+		MaxWindow:  env.duration("MAX_WINDOW", 7*24*time.Hour),
 
 		AckTimeout: env.duration("ACK_TIMEOUT", 5*time.Second),
 		MaxPending: env.positive("MAX_PENDING", 1024),
