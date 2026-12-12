@@ -42,13 +42,14 @@ func TestStoreList(t *testing.T) {
 			Values:      map[condition.OperandKey]float64{"price": 1.5},
 		}
 	}
-	// Inserted out of order; b and c share detected_at, so the id breaks the tie.
+	// Insert never stores a detected_at below an earlier one, so the fixtures go in stamp
+	// order; b and c share detected_at, so the id breaks the tie, and ids are not in order.
 	all := []domain.Alert{
-		mk("d", "u1", "r1", us(30)),
-		mk("c", "u1", "r1", us(20)),
 		mk("a", "u1", "r1", us(10)),
+		mk("c", "u1", "r1", us(20)),
 		mk("b", "u1", "r1", us(20)),
 		mk("x", "u2", "r2", us(20)),
+		mk("d", "u1", "r1", us(30)),
 	}
 	tx, err := db.Write.BeginTx(ctx, nil)
 	if err != nil {

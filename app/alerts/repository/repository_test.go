@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -68,5 +69,51 @@ func TestInsertRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, []domain.Alert{want}) {
 		t.Errorf("stored = %+v, want only %+v", got, want)
+	}
+}
+
+func TestInsertKeepsDetectedAtInCommitOrder(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if _, err := db.Write.Exec(`INSERT INTO rules VALUES ('r1', 'u1', 'n', '["EVAL:A"]', '{}', 'stream', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	commit := func(id string, stamp time.Time) {
+		t.Helper()
+		tx, err := db.Write.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Insert(ctx, tx, domain.Alert{ID: id, UserID: "u1", RuleID: "r1", Symbol: "EVAL:A", DetectedAt: stamp}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := NewStore(db.Read)
+	commit("later-stamp", base.Add(2*time.Second)) // committed first
+	polled, err := store.List(ctx, "u1", time.Time{})
+	if err != nil || len(polled) != 1 {
+		t.Fatalf("first poll = %v, %v", polled, err)
+	}
+	since := polled[0].DetectedAt
+	commit("earlier-stamp", base) // stamped earlier, committed later
+	got, err := store.List(ctx, "u1", since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !slices.ContainsFunc(got, func(a domain.Alert) bool { return a.ID == "earlier-stamp" }) {
+		t.Fatalf("poll since %v = %+v, want both alerts", since, got)
+	}
+	for _, a := range got {
+		if a.DetectedAt.Before(since) {
+			t.Errorf("alert %s detected_at %v is before the earlier commit's %v", a.ID, a.DetectedAt, since)
+		}
 	}
 }

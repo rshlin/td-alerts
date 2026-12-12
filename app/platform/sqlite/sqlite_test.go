@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -178,5 +179,29 @@ func TestNewsEmptyIdOnlyAsBaselineMarker(t *testing.T) {
 func TestOpenFailsOnUnwritablePath(t *testing.T) {
 	if _, err := Open(context.Background(), "/dev/null/td-alerts.db"); err == nil {
 		t.Fatal("want an error")
+	}
+}
+
+func TestLatestDetectedAtUsesIndex(t *testing.T) {
+	db, _ := openTemp(t)
+	rows, err := db.Read.Query(`EXPLAIN QUERY PLAN SELECT COALESCE(MAX(detected_at), 0) FROM alerts`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan += detail + "\n"
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan, "alerts_by_detected_at") || strings.Contains(plan, "SCAN alerts") {
+		t.Errorf("plan = %q, want a search on index alerts_by_detected_at", plan)
 	}
 }
