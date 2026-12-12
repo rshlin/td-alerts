@@ -136,13 +136,13 @@ func newEMA(s SeriesSpec) (Series, error) {
 }
 
 func (s *ema) Update(t *Tick) (float64, bool) {
-	if s.seen == 0 {
+	if s.seen == 0 || s.n == 1 { // with alpha 1 a rounded price-value could miss the price
 		s.value = t.Price
 	} else {
-		// The conversions forbid a fused multiply-add, which would make the
-		// result depend on the platform. A weighted mean cannot overflow the way
-		// value + alpha*(price-value) can.
-		s.value = float64(s.alpha*t.Price) + float64((1-s.alpha)*s.value)
+		// This form keeps a constant price exactly; alpha*price + (1-alpha)*value
+		// does not. The conversion forbids a fused multiply-add, which would make
+		// the result depend on the platform.
+		s.value += float64(s.alpha * (t.Price - s.value))
 	}
 	if s.seen < s.n {
 		s.seen++

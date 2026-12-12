@@ -154,6 +154,29 @@ func TestSMAOfConstantPriceIsThePrice(t *testing.T) {
 	}
 }
 
+func TestEMASettlesOnItsSideOfThePrice(t *testing.T) {
+	for _, n := range []int32{1, 2, 3, 10, 14, 50, 200} {
+		for cents := 10_001; cents <= 12_000; cents += 7 {
+			price := float64(cents) / 100
+			for _, away := range []float64{price / 7, price - 0.01, price + 0.01, price * 7} {
+				s := newSeries(t, SeriesSpec{Kind: KindEMA, N: n})
+				for range 2 * n {
+					if v, ok := s.Update(&Tick{Price: price}); ok && v != price {
+						t.Fatalf("ema(%d) of constant %v: got %v", n, price, v)
+					}
+				}
+				s.Update(&Tick{Price: away})
+				for range 20 * n {
+					v, _ := s.Update(&Tick{Price: price})
+					if away < price && v > price || away > price && v < price || n == 1 && v != price {
+						t.Fatalf("ema(%d) back from %v to %v: got %v", n, away, price, v)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestVolumeDayReset(t *testing.T) {
 	s := newSeries(t, SeriesSpec{Kind: KindVolumeSum, Window: 10 * ms})
 	for i, step := range []struct {
