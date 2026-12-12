@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"td-alerts/internal/flood"
@@ -34,6 +35,23 @@ func (s *schedule) reached(tick int, end bool) {
 	}
 }
 
+// work does what is due until everything is done.
+func (s *schedule) work(ctx context.Context) error {
+	for {
+		select {
+		case o, ok := <-s.due:
+			if !ok {
+				return nil
+			}
+			if err := o.do(ctx); err != nil {
+				return err
+			}
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+}
+
 // feed is the stream of one connection.
 type feed struct {
 	generator *flood.Generator
@@ -41,6 +59,9 @@ type feed struct {
 	prepared  []byte // nil = generated while it is read
 	at        int    // bytes of prepared that were read
 	schedule  *schedule
+
+	handedOver atomic.Int64 // position in the whole flood, for other goroutines
+	maxLag     atomic.Int64 // ns
 }
 
 // newFeeds divides the flood between connections. The first one drives the schedule.
@@ -92,12 +113,14 @@ func (f *feed) fill(dst []byte) (n int, done bool) {
 	if f.prepared == nil {
 		n, done = f.generator.Fill(dst)
 		tick = f.generator.Sent()
+		f.maxLag.Store(int64(f.generator.MaxLag()))
 	} else {
 		n = copy(dst, f.prepared[f.at:])
 		f.at += n
 		done = f.at == len(f.prepared)
 		tick = int(float64(f.at) / float64(max(len(f.prepared), 1)) * float64(f.ticks))
 	}
+	f.handedOver.Store(int64(tick))
 	if f.schedule != nil {
 		f.schedule.reached(tick, done)
 	}

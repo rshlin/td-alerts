@@ -93,6 +93,7 @@ func TestCollectStopsWhenItCannotVouchForTheStream(t *testing.T) {
 		{"resync", good + "id: 90\nevent: resync\ndata: {}\n\n", "90", true},
 		{"resync without id or data", good + "event: resync\n\n", "41", true},
 		{"unknown event", good + "id: 42\nevent: other\ndata: {}\n\n", "41", false},
+		{"end inside a frame", good + strings.TrimSuffix(good, "\n"), "41", false},
 		{"id without a firing", good + "id: 42\n\n", "41", false},
 		{"field missing", good + "id: 42\ndata: {\"rule_id\":\"r\",\"symbol\":\"A\",\"recv_ns\":1,\"n\":1,\"dir\":\"up\"}\n\n", "41", false},
 		{"broken payload", good + "id: 42\ndata: {\"rule_id\":\"r\n\n", "41", false},
