@@ -2,6 +2,7 @@ package scan_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"slices"
 	"strings"
@@ -52,12 +53,26 @@ func FuzzScanMatchesStdjson(f *testing.F) {
 	}
 	for _, msg := range flood.Corpus(1, 200) {
 		f.Add(msg, false)
+		f.Add(bytes.ReplaceAll(bytes.ReplaceAll(msg, []byte(`":`), []byte(`": `)), []byte(`,"`), []byte(`, "`)), true)
+		var pretty bytes.Buffer
+		if err := json.Indent(&pretty, msg, "", "\t"); err != nil {
+			f.Fatal(err)
+		}
+		f.Add(pretty.Bytes(), true)
 	}
 
+	// Reused for all messages, as in the engine, to catch state that outlives one.
+	scanners := map[bool]ports.Decoder{
+		false: scan.New(decoder.Options{}),
+		true:  scan.New(decoder.Options{KeyExchange: true}),
+	}
 	f.Fuzz(func(t *testing.T, msg []byte, keyExchange bool) {
-		opts := decoder.Options{KeyExchange: keyExchange}
-		got, gotErr := decodeAfterEarlierTick(scan.New(opts), msg)
-		want, wantErr := decodeAfterEarlierTick(stdjson.New(opts), msg)
+		readBuffer := bytes.Clone(msg)
+		got, gotErr := decodeAfterEarlierTick(scanners[keyExchange], readBuffer)
+		for i := range readBuffer {
+			readBuffer[i] = '#' // a tick must not point into the read buffer
+		}
+		want, wantErr := decodeAfterEarlierTick(stdjson.New(decoder.Options{KeyExchange: keyExchange}), msg)
 		if (gotErr == nil) != (wantErr == nil) {
 			t.Fatalf("scan error: %v\nstdjson error: %v", gotErr, wantErr)
 		}

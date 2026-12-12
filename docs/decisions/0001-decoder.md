@@ -24,44 +24,43 @@ Each library filled its best case; messages it refused went to `stdjson`.
 ## Numbers
 
 CPU time in ns per message: median (min to max) of 10 interleaved rounds of 3 passes
-over 1M messages, frames to `[]Tick` including copies and the cgo call. Go 1.26.0,
-GOMAXPROCS=1, M2 Max with other builds running (load average 10 to 18), so compare
-within a column and do not read the absolute values as capacity. "Spaced" is the
-corpus with a blank after every `:` and `,`.
+(`stdjson`: 1) over 1M messages, frames to `[]Tick` including copies and the cgo call.
+Go 1.26.0, GOMAXPROCS=1, M2 Max with other builds running (load average 16 to 28), so
+compare within a column and do not read the absolute values as capacity. Wall time was
+too noisy to use. "Spaced" is the corpus with a blank after every `:` and `,`.
 
 | Decoder | Documented message | Corpus | Spaced | Allocs/msg | Agrees with stdjson |
 |---|---|---|---|---|---|
-| **scan** | **93 (84-103)** | **147 (139-157)** | 331 (320-345) | 0 | yes |
-| scan, blank-tolerant (prototype) | 84 (82-91) | 129 (126-136) | **143 (140-148)** | 0 | yes |
-| simdjson, `iterate_many` | 122 (120-133) | 181 (172-195) | 181 (174-198) | 0 | no: skipped values |
-| simdjson, batch | 127 (123-139) | 175 (170-203) | 185 (178-205) | 0 | no: skipped values |
-| simdjson, call per message | 151 (142-171) | 190 (182-201) | 202 (189-214) | 0 | no: skipped values |
-| goccy | 188 (185-202) | 240 (225-282) | 245 (238-275) | 3 | almost: a null after a value |
-| jsonparser | 286 (280-294) | 354 (348-383) | 367 (352-409) | 0 | no: invalid JSON |
-| fastjson | 297 (292-327) | 369 (362-388) | 399 (382-427) | 0 | no: rounds prices wrongly |
-| sonic | 438 (429-457) | 515 (493-527) | 513 (487-540) | 2 | almost: `-0`, a null after a value |
-| stdjson | 4200 | 4900 | 5100 | 90 | reference |
+| **scan** | **104 (95-119)** | **161 (146-182)** | **170 (166-190)** | 0 | yes |
+| simdjson, `iterate_many` | 129 (122-161) | 190 (177-226) | 190 (175-233) | 0 | no: skipped values |
+| simdjson, batch | 142 (126-153) | 188 (169-217) | 198 (179-237) | 0 | no: skipped values |
+| simdjson, call per message | 154 (148-175) | 194 (185-231) | 198 (191-259) | 0 | no: skipped values |
+| goccy | 203 (184-228) | 243 (234-262) | 249 (238-304) | 3 | almost: a null after a value |
+| jsonparser | 293 (281-317) | 365 (347-412) | 365 (351-405) | 0 | no: invalid JSON |
+| fastjson | 319 (297-335) | 381 (366-415) | 398 (385-453) | 0 | no: rounds prices wrongly |
+| sonic | 465 (434-543) | 518 (500-574) | 516 (498-607) | 2 | almost: `-0`, a null after a value |
+| stdjson | 4400 | 5200 | 5200 | 90 | reference |
 
-The two scan rows run the same code on compact input: the difference there is noise
-and run order, against `scan`. Starting from a newline-delimited read buffer, where
-`iterate_many` needs no copy and `scan` must find the newlines, `scan` still leads on
-the corpus, 154 to 175, and loses on spaced input, 332 to 170.
+Starting from a newline-delimited read buffer, where `iterate_many` needs no copy and
+`scan` must find the newlines, the medians are 111 to 127, 151 to 184 and 178 to 188
+in favour of `scan`.
 
 ## Decision
 
-Use `scan`. On compact JSON, the form we expect from the feed, it is the fastest and
-the only fast candidate that agrees with `stdjson` everywhere. No library stays in
-`go.mod`.
+Use `scan`. It has the lowest median on every input, although its range overlaps that
+of simdjson, and it is the only fast candidate that agrees with `stdjson` everywhere.
+cgo is far from the required 30%. No library stays in `go.mod`.
 
-On spaced JSON the committed `scan` loses to simdjson by 1.8 times and to goccy by
-1.35 times. That does not justify cgo: the prototype that tolerates one blank closes
-the gap in pure Go and is faster than simdjson there too.
+The first version of `scan` had a fast path for compact JSON only and lost to simdjson
+by 1.8 times on spaced input. The fast path now accepts whitespace between tokens. That
+costs it a few percent on compact input, and whether the live feed sends blanks no
+longer matters.
 
 ## What would change it
 
-- **The live feed sends blanks.** Add the blank-tolerant path to `scan`, not simdjson.
-  We have not checked a recorded live frame.
 - **Much larger messages**, or many ignored fields: simdjson's fixed cost per document
   would matter less. Measure again.
+- **Undocumented keys, escapes, nulls or quoted numbers in most messages**: they take
+  the slower general path of `scan`.
 - **amd64 servers.** All numbers are arm64; sonic and simdjson have wider SIMD there.
   `BenchmarkDecode` repeats the measurement for `scan`.
