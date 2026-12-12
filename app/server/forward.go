@@ -65,7 +65,8 @@ func newEvalForwarder(owner EvalOwner, instance string, timeout time.Duration, l
 		instance: instance,
 		logger:   logger,
 		client: &http.Client{
-			Timeout: timeout,
+			Timeout:   timeout,
+			Transport: directTransport(),
 			// The owner answers itself; a redirect would be a misconfigured advertise URL.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
@@ -173,4 +174,12 @@ func (r evalRouter) POST(path string, handlers ...gin.HandlerFunc) gin.IRoutes {
 		handlers = append([]gin.HandlerFunc{r.forward}, handlers...)
 	}
 	return r.IRouter.POST(path, handlers...)
+}
+
+// directTransport is the default transport without an HTTP proxy: the owner is another pod on the
+// cluster network, and an HTTP(S)_PROXY from the environment must not carry engine-to-engine traffic.
+func directTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = nil
+	return t
 }

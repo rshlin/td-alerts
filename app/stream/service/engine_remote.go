@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"time"
 
 	"td-alerts/app/platform/apperr"
 	rules "td-alerts/app/rules/domain"
@@ -46,7 +47,10 @@ func (e *Engine) ApplyRemote(change rules.Change) error {
 func (e *Engine) Resync(ctx context.Context, load func(context.Context) ([]rules.Rule, error)) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	stored, err := load(ctx)
+	// The load runs under the engine lock: bound it so a slow database cannot stall every tick.
+	loadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	stored, err := load(loadCtx)
 	if err != nil {
 		return err
 	}
