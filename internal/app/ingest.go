@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"time"
 
 	"td-alerts/internal/domain"
@@ -131,8 +130,12 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 			continue
 		}
 		ticks := len(c.decoded.Ticks)
-		if c.decoder.Decode(c.decoded, msg) != nil {
+		if err := c.decoder.Decode(c.decoded, msg); err != nil {
 			malformed++
+			if c.engine.malformedLog.due(recv) {
+				c.engine.logMalformed(err, msg, c.engine.malformed.Add(malformed))
+				malformed = 0
+			}
 			continue
 		}
 		if len(c.decoded.Ticks) == ticks {
@@ -150,8 +153,7 @@ func (c *connection) consume(framer ports.Framer, buf []byte, recv int64) (used 
 		c.engine.other.Add(other)
 	}
 	if malformed > 0 {
-		total := c.engine.malformed.Add(malformed)
-		c.engine.logBadInput("malformed messages skipped", "total", total)
+		c.engine.malformed.Add(malformed)
 	}
 	return used, err
 }
@@ -160,14 +162,4 @@ func (c *connection) scatterDecoded(recv int64) {
 	c.gave = c.gave || len(c.decoded.Ticks) > 0
 	c.scatter(c.decoded, recv)
 	c.decoded.Reset()
-}
-
-// logBadInput logs at most once a second. A decoder's error may quote the message, so
-// it must not be passed here.
-func (e *Engine) logBadInput(text string, args ...any) {
-	now := time.Now().UnixNano()
-	last := e.lastBadInput.Load()
-	if now-last >= int64(time.Second) && e.lastBadInput.CompareAndSwap(last, now) {
-		slog.Warn(text, args...)
-	}
 }

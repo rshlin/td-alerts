@@ -69,7 +69,7 @@ func (c *notices) log(msg []byte, now int64, s *Settings) {
 
 	if (m.Status == "ok" || m.Status == "") && len(m.Fails) == 0 && !unclear {
 		if c.normal.allow(now, 5, time.Minute) {
-			slog.Info("feed message", "event", s.safeText(m.Event), "status", m.Status, "success", len(m.Success), "fails", 0)
+			slog.Info("feed message", "event", s.safeText(m.Event, maxNoticeText), "status", m.Status, "success", len(m.Success), "fails", 0)
 		}
 		return
 	}
@@ -80,16 +80,16 @@ func (c *notices) log(msg []byte, now int64, s *Settings) {
 	for i := range failed {
 		var entry struct{ Symbol string }
 		_ = json.Unmarshal(m.Fails[i], &entry)
-		failed[i] = s.safeText(entry.Symbol)
+		failed[i] = s.safeText(entry.Symbol, maxNoticeText)
 	}
-	slog.Warn("the feed reports a problem", "event", s.safeText(m.Event), "status", s.safeText(m.Status),
+	slog.Warn("the feed reports a problem", "event", s.safeText(m.Event, maxNoticeText), "status", s.safeText(m.Status, maxNoticeText),
 		"success", len(m.Success), "fails", len(m.Fails), "failed_symbols", fmt.Sprintf("%q", failed))
 }
 
-// safeText returns the start of a text from the feed, or hidden if that shows a key.
-func (s *Settings) safeText(text string) string {
+// safeText returns the first limit bytes of a text from the feed, or hidden if they show a key.
+func (s *Settings) safeText(text string, limit int) string {
 	// A key that begins within the shown part can be recognized by this much.
-	text = text[:min(len(text), maxNoticeText+minKeyPart-1)]
+	text = text[:min(len(text), limit+minKeyPart-1)]
 	for _, secret := range s.secrets() {
 		if strings.Contains(text, secret) {
 			return hidden
@@ -100,7 +100,7 @@ func (s *Settings) safeText(text string) string {
 			}
 		}
 	}
-	return text[:min(len(text), maxNoticeText)]
+	return text[:min(len(text), limit)]
 }
 
 // secrets returns the secret settings and the values within the URL and the header that

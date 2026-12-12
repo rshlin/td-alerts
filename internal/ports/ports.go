@@ -11,7 +11,8 @@ import (
 // Decoder turns one message into ticks.
 type Decoder interface {
 	// Decode appends 0..n ticks to dst. It must not retain msg. On error dst.Ticks
-	// and dst.Long are left as they were.
+	// and dst.Long are left as they were. The error is logged, so it must not quote
+	// msg, which may hold a key.
 	Decode(dst *domain.Batch, msg []byte) error
 }
 
