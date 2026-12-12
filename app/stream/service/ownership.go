@@ -3,27 +3,18 @@ package service
 import (
 	"cmp"
 	"slices"
-	"strings"
+
+	cluster "td-alerts/app/cluster/domain"
+	clustersvc "td-alerts/app/cluster/service"
 )
 
-// EvalShard is the ownership key of every EVAL: symbol: they move together.
-const EvalShard = "EVAL"
-
-// Shard returns the ownership key of a symbol: EvalShard for an EVAL: symbol,
-// the symbol itself otherwise. A shard key is its own shard.
-func Shard(symbol string) string {
-	if strings.HasPrefix(symbol, EvalPrefix) {
-		return EvalShard
-	}
-	return symbol
-}
-
-// Ownership is the cluster's view of the shards this instance owns
-// (app/cluster/service). Changes reports every shard gained and lost, the
-// first ones included: the engine owns a shard only from its Gained on.
+// Ownership is the part of the cluster's ownership port (app/cluster/service)
+// the stream uses. Shards are lease keys (cluster.Shard: every EVAL: symbol is
+// one shard). Changes reports every shard gained and lost, the first ones
+// included: the engine owns a shard only from its Gained on.
 type Ownership interface {
 	Owns(symbol string) bool
-	Changes() <-chan OwnershipChange
+	Changes() <-chan clustersvc.Change
 }
 
 // Option configures an Engine.
@@ -31,8 +22,13 @@ type Option func(*Engine)
 
 // WithOwnership makes the engine follow the cluster: it compiles every rule
 // but evaluates them only on the symbols of the shards it restored since they
-// were gained (RestoreSymbol), until it drops them (DropSymbol).
+// were gained (RestoreSymbol), until it drops them (DropSymbol). Without it, or
+// with clustersvc.Solo (which never reports a change), the engine owns every
+// symbol.
 func WithOwnership(o Ownership) Option {
+	if _, solo := o.(clustersvc.Solo); solo || o == nil {
+		return func(*Engine) {}
+	}
 	return func(e *Engine) {
 		e.own = o
 		e.owned = map[string]bool{}
@@ -42,7 +38,7 @@ func WithOwnership(o Ownership) Option {
 // mine reports whether the symbol's shard is restored here. Call it under the
 // engine lock.
 func (e *Engine) mine(symbol string) bool {
-	return e.own == nil || e.owned[Shard(symbol)]
+	return e.own == nil || e.owned[cluster.Shard(symbol)]
 }
 
 // Accepts reports whether ticks and bars of the symbol may reach the engine:
@@ -51,7 +47,7 @@ func (e *Engine) mine(symbol string) bool {
 func (e *Engine) Accepts(symbol string) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.mine(symbol) && (e.own == nil || e.own.Owns(Shard(symbol)))
+	return e.mine(symbol) && (e.own == nil || e.own.Owns(cluster.Shard(symbol)))
 }
 
 // DropSymbol forgets the shard of symbol in memory only: the state of its
@@ -60,30 +56,30 @@ func (e *Engine) Accepts(symbol string) bool {
 func (e *Engine) DropSymbol(symbol string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.drop(Shard(symbol))
+	e.drop(cluster.Shard(symbol))
 }
 
 func (e *Engine) drop(shard string) {
 	delete(e.owned, shard)
 	for name := range e.syms {
-		if Shard(name) == shard {
+		if cluster.Shard(name) == shard {
 			delete(e.syms, name)
 			e.book.Drop(name)
 		}
 	}
 	for k := range e.warming {
-		if Shard(k.symbol) == shard {
+		if cluster.Shard(k.symbol) == shard {
 			e.stopWarming(k)
 		}
 	}
 	for _, r := range e.rules {
 		for name := range r.pairs {
-			if Shard(name) == shard {
+			if cluster.Shard(name) == shard {
 				delete(r.pairs, name)
 			}
 		}
 	}
-	e.evict = slices.DeleteFunc(e.evict, func(n string) bool { return Shard(n) == shard })
+	e.evict = slices.DeleteFunc(e.evict, func(n string) bool { return cluster.Shard(n) == shard })
 }
 
 // RestoreSymbol takes over the shard of symbol from snap, the shard's stored
@@ -95,7 +91,7 @@ func (e *Engine) drop(shard string) {
 func (e *Engine) RestoreSymbol(symbol string, snap Snapshot) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	shard := Shard(symbol)
+	shard := cluster.Shard(symbol)
 	e.drop(shard)
 	if e.owned != nil {
 		e.owned[shard] = true
@@ -107,10 +103,10 @@ func (e *Engine) RestoreSymbol(symbol string, snap Snapshot) {
 	slices.SortFunc(ordered, func(a, b *rule) int { return cmp.Compare(a.seq, b.seq) })
 	for _, r := range ordered {
 		for _, name := range r.def.Symbols {
-			if Shard(name) == shard {
+			if cluster.Shard(name) == shard {
 				e.addPair(r, name)
 			}
 		}
 	}
-	e.restoreSymbols(snap, func(name string) bool { return Shard(name) == shard })
+	e.restoreSymbols(snap, func(name string) bool { return cluster.Shard(name) == shard })
 }

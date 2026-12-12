@@ -4,10 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	cluster "td-alerts/app/cluster/domain"
 )
 
 // SymbolLoader reads the stored state of one shard: the stream repository's
-// LoadSymbol (EvalShard loads every EVAL: symbol).
+// LoadSymbol (cluster.EvalShard loads every EVAL: symbol).
 type SymbolLoader interface {
 	LoadSymbol(ctx context.Context, symbol string) (Snapshot, error)
 }
@@ -48,8 +50,10 @@ func (s *Stream) Follow(ctx context.Context, loader SymbolLoader, changed func()
 				return err
 			}
 			for _, shard := range c.Gained {
-				s.gain(ctx, loader, Shard(shard), log)
+				s.gain(ctx, loader, cluster.Shard(shard), log)
 			}
+			// The cluster deletes a released lease only after Done.
+			c.Done()
 			if changed != nil {
 				changed()
 			}
@@ -71,7 +75,7 @@ func (s *Stream) lose(ctx context.Context, shards []string) error {
 		return err
 	}
 	for _, shard := range shards {
-		s.dropShard(Shard(shard))
+		s.dropShard(cluster.Shard(shard))
 	}
 	return nil
 }

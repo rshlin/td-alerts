@@ -9,31 +9,29 @@ import (
 
 	alerts "td-alerts/app/alerts/domain"
 	alertspg "td-alerts/app/alerts/repository/postgres"
+	cluster "td-alerts/app/cluster/domain"
+	clustersvc "td-alerts/app/cluster/service"
 	rules "td-alerts/app/rules/domain"
 	rulespg "td-alerts/app/rules/repository/postgres"
 	"td-alerts/app/stream/domain"
-	"td-alerts/app/stream/service"
 )
 
 // Store implements the stream service's Store port.
 type Store struct {
 	db    *sql.DB
-	fence Fence
+	fence clustersvc.Fence[*sql.Tx]
 }
-
-// Fence checks, inside the commit's transaction, which of the shards (see
-// service.Shard) this instance does not own any more, and holds the lease rows
-// of the others until the commit ends (the cluster repository's Fence).
-type Fence func(ctx context.Context, tx *sql.Tx, symbols []string) (notOwned []string, err error)
 
 // Option configures a Store.
 type Option func(*Store)
 
-// WithFence makes every commit fenced: the alerts, rule states, last ticks,
+// WithFence makes every commit fenced through f (the cluster repository's
+// FenceFor), which checks inside the transaction which shards (cluster.Shard)
+// this instance no longer holds and locks the others' leases: the alerts, rule states, last ticks,
 // bars, evictions and forgets of shards not owned are left out, the rest is
-// committed, and Commit returns service.ErrFenced with those shards. nil (the
+// committed, and Commit returns cluster.ErrFenced with those shards. nil (the
 // default) commits everything: a single instance owns every symbol.
-func WithFence(f Fence) Option { return func(s *Store) { s.fence = f } }
+func WithFence(f clustersvc.Fence[*sql.Tx]) Option { return func(s *Store) { s.fence = f } }
 
 // NewStore returns a store that writes through db, the pool.
 func NewStore(db *sql.DB, opts ...Option) *Store {
@@ -48,7 +46,7 @@ func NewStore(db *sql.DB, opts ...Option) *Store {
 // trims the stored bars of every series that closed a bar. It is not cancelled
 // with ctx: memory is already ahead of the disk, and a half-done step must not
 // depend on a client. With WithFence, the shards not owned are left out and
-// reported as service.ErrFenced after the rest is committed.
+// reported as cluster.ErrFenced after the rest is committed.
 func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 	ctx = context.WithoutCancel(ctx)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -70,7 +68,7 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 		return fmt.Errorf("commit step: %w", err)
 	}
 	if len(fenced) > 0 {
-		return service.ErrFenced{Symbols: fenced}
+		return cluster.ErrFenced{Symbols: fenced}
 	}
 	return nil
 }
@@ -131,7 +129,7 @@ func write(ctx context.Context, tx *sql.Tx, step domain.Step) error {
 func shardsOf(step domain.Step) []string {
 	var out []string
 	add := func(symbol string) {
-		if k := service.Shard(symbol); !slices.Contains(out, k) {
+		if k := cluster.Shard(symbol); !slices.Contains(out, k) {
 			out = append(out, k)
 		}
 	}
@@ -164,7 +162,7 @@ func without(step domain.Step, shards []string) domain.Step {
 	if len(shards) == 0 {
 		return step
 	}
-	out := func(symbol string) bool { return slices.Contains(shards, service.Shard(symbol)) }
+	out := func(symbol string) bool { return slices.Contains(shards, cluster.Shard(symbol)) }
 	keep := func(names []string) []string {
 		return slices.DeleteFunc(slices.Clone(names), out)
 	}

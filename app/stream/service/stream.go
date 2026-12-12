@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	cluster "td-alerts/app/cluster/domain"
 	"td-alerts/app/indicator"
 	"td-alerts/app/platform/apperr"
 	rules "td-alerts/app/rules/domain"
@@ -26,7 +27,7 @@ import (
 //
 // A failed commit leaves memory ahead of the disk: Stream calls fatal, which in
 // production logs and exits, and refuses every later call with the same error.
-// A fenced commit (ErrFenced: another instance owns some of its shards now) is
+// A fenced commit (cluster.ErrFenced: another instance owns some of its shards now) is
 // not a failure: the store wrote the rest, and those shards are dropped from
 // memory (Engine.DropSymbol) and from the pending Steps.
 //
@@ -105,7 +106,7 @@ func (s *Stream) Ingest(ctx context.Context, ticks []domain.Tick) (accepted int,
 		return 0, err
 	}
 	for _, t := range ticks {
-		if slices.Contains(fenced, Shard(t.Symbol)) {
+		if slices.Contains(fenced, cluster.Shard(t.Symbol)) {
 			return 0, apperr.Errorf(apperr.Unavailable, "%s moved to another instance during the commit; retry", t.Symbol)
 		}
 	}
@@ -195,7 +196,7 @@ func (s *Stream) Merge(ctx context.Context, p WarmPair, bars []indicator.Bar, se
 		return res, nil
 	}
 	fenced, err := s.commitNow(ctx, step)
-	if err == nil && slices.Contains(fenced, Shard(p.Symbol)) {
+	if err == nil && slices.Contains(fenced, cluster.Shard(p.Symbol)) {
 		return MergeStale, nil
 	}
 	return res, err
@@ -275,10 +276,10 @@ func (s *Stream) commit(ctx context.Context, step domain.Step) (fenced []string,
 		return nil, nil
 	}
 	err = s.store.Commit(context.WithoutCancel(ctx), step)
-	if f, ok := errors.AsType[ErrFenced](err); ok {
+	if f, ok := errors.AsType[cluster.ErrFenced](err); ok {
 		for _, sym := range f.Symbols {
-			s.dropShard(Shard(sym))
-			fenced = append(fenced, Shard(sym))
+			s.dropShard(cluster.Shard(sym))
+			fenced = append(fenced, cluster.Shard(sym))
 		}
 		return fenced, nil
 	}
@@ -344,8 +345,8 @@ func (p *pending) drop(shard string) {
 	old := p.step
 	*p = newPending()
 	p.add(domain.Step{
-		Symbols: slices.DeleteFunc(old.Symbols, func(st domain.SymbolState) bool { return Shard(st.Symbol) == shard }),
-		Bars:    slices.DeleteFunc(old.Bars, func(c domain.Candle) bool { return Shard(c.Symbol) == shard }),
+		Symbols: slices.DeleteFunc(old.Symbols, func(st domain.SymbolState) bool { return cluster.Shard(st.Symbol) == shard }),
+		Bars:    slices.DeleteFunc(old.Bars, func(c domain.Candle) bool { return cluster.Shard(c.Symbol) == shard }),
 	})
 }
 

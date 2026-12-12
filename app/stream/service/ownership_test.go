@@ -10,6 +10,8 @@ import (
 	"time"
 
 	alerts "td-alerts/app/alerts/domain"
+	cluster "td-alerts/app/cluster/domain"
+	clustersvc "td-alerts/app/cluster/service"
 	"td-alerts/app/platform/apperr"
 	rules "td-alerts/app/rules/domain"
 	"td-alerts/app/stream/domain"
@@ -20,20 +22,20 @@ import (
 type fakeOwnership struct {
 	mu    sync.Mutex
 	owned map[string]bool
-	ch    chan service.OwnershipChange
+	ch    chan clustersvc.Change
 }
 
 func newOwnership() *fakeOwnership {
-	return &fakeOwnership{owned: map[string]bool{}, ch: make(chan service.OwnershipChange, 8)}
+	return &fakeOwnership{owned: map[string]bool{}, ch: make(chan clustersvc.Change, 8)}
 }
 
 func (o *fakeOwnership) Owns(symbol string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.owned[service.Shard(symbol)]
+	return o.owned[cluster.Shard(symbol)]
 }
 
-func (o *fakeOwnership) Changes() <-chan service.OwnershipChange { return o.ch }
+func (o *fakeOwnership) Changes() <-chan clustersvc.Change { return o.ch }
 
 func (o *fakeOwnership) set(shard string, owns bool) {
 	o.mu.Lock()
@@ -60,16 +62,16 @@ func (f *fencingStore) Commit(ctx context.Context, step domain.Step) error {
 	f.mu.Lock()
 	fenced := slices.Clone(f.fenced)
 	f.mu.Unlock()
-	out := func(sym string) bool { return slices.Contains(fenced, service.Shard(sym)) }
+	out := func(sym string) bool { return slices.Contains(fenced, cluster.Shard(sym)) }
 	var hit []string
 	for _, a := range step.Alerts {
-		if out(a.Symbol) && !slices.Contains(hit, service.Shard(a.Symbol)) {
-			hit = append(hit, service.Shard(a.Symbol))
+		if out(a.Symbol) && !slices.Contains(hit, cluster.Shard(a.Symbol)) {
+			hit = append(hit, cluster.Shard(a.Symbol))
 		}
 	}
 	for _, st := range step.Symbols {
-		if out(st.Symbol) && !slices.Contains(hit, service.Shard(st.Symbol)) {
-			hit = append(hit, service.Shard(st.Symbol))
+		if out(st.Symbol) && !slices.Contains(hit, cluster.Shard(st.Symbol)) {
+			hit = append(hit, cluster.Shard(st.Symbol))
 		}
 	}
 	step.Alerts = slices.DeleteFunc(step.Alerts, func(a alerts.Alert) bool { return out(a.Symbol) })
@@ -80,7 +82,7 @@ func (f *fencingStore) Commit(ctx context.Context, step domain.Step) error {
 		return err
 	}
 	if len(hit) > 0 {
-		return service.ErrFenced{Symbols: hit}
+		return cluster.ErrFenced{Symbols: hit}
 	}
 	return nil
 }
@@ -158,6 +160,15 @@ func TestOwnedShardsOnly(t *testing.T) {
 	}
 }
 
+// TestSoloOwnsEverything: the single-instance ownership needs no Gained.
+func TestSoloOwnsEverything(t *testing.T) {
+	e := service.New(service.DefaultConfig(), newParser(t), service.Deps{}, service.WithOwnership(clustersvc.Solo{}))
+	create(t, e, streamRule("r1", cmp(price, "gt", val(100)), live))
+	if w := e.Wanted(); w[live] != 1 || !e.Accepts(sym) {
+		t.Fatalf("wanted %v, accepts %s %v: Solo must own everything", w, sym, e.Accepts(sym))
+	}
+}
+
 // TestFencedEvalIngestIs503 fences the EVAL shard during an /eval/ticks commit:
 // Ingest returns apperr.Unavailable, the process keeps running, every EVAL:
 // symbol is dropped, and other shards go on.
@@ -166,13 +177,13 @@ func TestFencedEvalIngestIs503(t *testing.T) {
 	s, e, own, f := newOwnedStream(t, store)
 	ctx := context.Background()
 	create(t, e, streamRule("r1", cmp(price, "gt", val(100)), sym, "EVAL:B", live))
-	own.gain(e, service.EvalShard, live)
+	own.gain(e, cluster.EvalShard, live)
 	if _, err := s.Ingest(ctx, []domain.Tick{tk(sym, 0, 99), tk("EVAL:B", 0, 99)}); err != nil {
 		t.Fatal(err)
 	}
 
-	store.fence(service.EvalShard)
-	own.set(service.EvalShard, false) // the lease expired; the cluster sends Lost later
+	store.fence(cluster.EvalShard)
+	own.set(cluster.EvalShard, false) // the lease expired; the cluster sends Lost later
 	_, err := s.Ingest(ctx, []domain.Tick{tk(sym, 1, 101)})
 	if !errors.Is(err, apperr.Unavailable) {
 		t.Fatalf("fenced ingest: %v, want apperr.Unavailable", err)
@@ -194,8 +205,8 @@ func TestFencedEvalIngestIs503(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.fence()
-	own.set(service.EvalShard, true)
-	e.RestoreSymbol(service.EvalShard, service.Snapshot{})
+	own.set(cluster.EvalShard, true)
+	e.RestoreSymbol(cluster.EvalShard, service.Snapshot{})
 	if _, err := s.Ingest(ctx, []domain.Tick{tk(sym, 3, 101)}); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +289,7 @@ func TestFollowMovesShards(t *testing.T) {
 	}
 
 	own.set(live, true)
-	own.ch <- service.OwnershipChange{Gained: []string{live}}
+	own.ch <- clustersvc.Change{Gained: []string{live}}
 	wait()
 	if loads != 2 {
 		t.Fatalf("%d loads, want a retry after the failed one", loads)
@@ -293,7 +304,7 @@ func TestFollowMovesShards(t *testing.T) {
 	before := len(store.committed())
 
 	own.set(live, false)
-	own.ch <- service.OwnershipChange{Lost: []string{live}}
+	own.ch <- clustersvc.Change{Lost: []string{live}}
 	wait()
 	steps := store.committed()[before:]
 	if len(steps) != 1 || !slices.Equal(symbolNames(steps[0]), []string{live}) || steps[0].Symbols[0].LastPrice != 102 {
@@ -330,7 +341,7 @@ func TestDropAndRestoreSymbolContinueLikeUninterrupted(t *testing.T) {
 			create(t, ref, r)
 		}
 		moved.Restore(service.Snapshot{Rules: defs})
-		own.gain(moved, service.EvalShard, live)
+		own.gain(moved, cluster.EvalShard, live)
 		for _, iv := range domain.Intervals() {
 			ref.SetWarming(live, iv.Name, false)
 			moved.SetWarming(live, iv.Name, false)
@@ -341,7 +352,7 @@ func TestDropAndRestoreSymbolContinueLikeUninterrupted(t *testing.T) {
 		for i := range 600 {
 			if i%97 == 50 {
 				moved.DropSymbol("EVAL:B")
-				moved.RestoreSymbol(service.EvalShard, fold.snapshot(nil))
+				moved.RestoreSymbol(cluster.EvalShard, fold.snapshot(nil))
 			}
 			ts = ts.Add(time.Duration(1+rnd.IntN(30)) * time.Second)
 			px += rnd.NormFloat64() * 0.3

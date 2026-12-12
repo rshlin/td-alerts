@@ -11,6 +11,7 @@ import (
 	"time"
 
 	alerts "td-alerts/app/alerts/domain"
+	cluster "td-alerts/app/cluster/domain"
 	"td-alerts/app/condition"
 	"td-alerts/app/indicator"
 	rules "td-alerts/app/rules/domain"
@@ -227,7 +228,7 @@ func testLoadSymbolReadsOneShard(t *testing.T, open Opener, a Adapter) {
 	}
 	for _, c := range []struct{ shard, want string }{
 		{"BTC/USD", "[bar BTC/USD 2 state s1@BTC/USD true tick BTC/USD 2] 0"},
-		{service.EvalShard, "[bar EVAL:A 0 bar EVAL:B 1 state s1@EVAL:A true state s1@EVAL:B false tick EVAL:A 0 tick EVAL:B 1] 0"},
+		{cluster.EvalShard, "[bar EVAL:A 0 bar EVAL:B 1 state s1@EVAL:A true state s1@EVAL:B false tick EVAL:A 0 tick EVAL:B 1] 0"},
 		{"EVAL:B", "[bar EVAL:A 0 bar EVAL:B 1 state s1@EVAL:A true state s1@EVAL:B false tick EVAL:A 0 tick EVAL:B 1] 0"},
 		{"SOL/USD", "[] 0"},
 	} {

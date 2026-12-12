@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	cluster "td-alerts/app/cluster/domain"
 	"td-alerts/app/condition"
 	rules "td-alerts/app/rules/domain"
 	"td-alerts/app/stream/domain"
@@ -27,10 +28,10 @@ func (s *Store) Load(ctx context.Context) (service.Snapshot, error) {
 
 // LoadSymbol reads the stored state of one shard, for an instance that gained
 // it (service.Engine.RestoreSymbol): its rule states, last ticks and bars,
-// oldest first per series. service.EvalShard reads every EVAL: symbol. Rules
+// oldest first per series. cluster.EvalShard reads every EVAL: symbol. Rules
 // are not read: the engine has them all.
 func (s *Store) LoadSymbol(ctx context.Context, symbol string) (service.Snapshot, error) {
-	if service.Shard(symbol) == service.EvalShard {
+	if cluster.Shard(symbol) == cluster.EvalShard {
 		return s.loadShard(ctx, service.Snapshot{}, "substr(symbol, 1, 5) = 'EVAL:'")
 	}
 	return s.loadShard(ctx, service.Snapshot{}, "symbol = $1", symbol)

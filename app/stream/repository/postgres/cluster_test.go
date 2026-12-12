@@ -15,6 +15,9 @@ import (
 	"time"
 
 	alerts "td-alerts/app/alerts/domain"
+	cluster "td-alerts/app/cluster/domain"
+	clusterpg "td-alerts/app/cluster/repository/postgres"
+	clustersvc "td-alerts/app/cluster/service"
 	"td-alerts/app/condition"
 	"td-alerts/app/indicator"
 	"td-alerts/app/platform/apperr"
@@ -32,22 +35,45 @@ var t0 = time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
 type fakeOwnership struct {
 	mu    sync.Mutex
 	owned map[string]bool
-	ch    chan service.OwnershipChange
+	ch    chan clustersvc.Change
 }
 
 func (o *fakeOwnership) Owns(symbol string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.owned[service.Shard(symbol)]
+	return o.owned[cluster.Shard(symbol)]
 }
 
-func (o *fakeOwnership) Changes() <-chan service.OwnershipChange { return o.ch }
+func (o *fakeOwnership) Changes() <-chan clustersvc.Change { return o.ch }
 
 func (o *fakeOwnership) set(owns bool, shards ...string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, s := range shards {
 		o.owned[s] = owns
+	}
+}
+
+// setLease makes owner the holder of the shards' leases, as an acquire of a
+// free or expired lease does; they do not expire during the test.
+func setLease(t *testing.T, db *sql.DB, owner string, shards ...string) {
+	t.Helper()
+	for _, s := range shards {
+		if _, err := db.Exec(`INSERT INTO symbol_leases (symbol, owner, expires_at) VALUES ($1, $2, 9223372036854775807)
+			ON CONFLICT (symbol) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at`, s, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// releaseLeases deletes owner's leases of the shards, as the cluster does
+// once a voluntary Lost is done.
+func releaseLeases(t *testing.T, db *sql.DB, owner string, shards ...string) {
+	t.Helper()
+	for _, s := range shards {
+		if _, err := db.Exec(`DELETE FROM symbol_leases WHERE symbol = $1 AND owner = $2`, s, owner); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -132,13 +158,21 @@ func restored(t *testing.T, store *streampg.Store, id string, own service.Owners
 
 func startNode(t *testing.T, db *sql.DB, id string) *node {
 	t.Helper()
-	store := streampg.NewStore(db, streampg.WithFence(fenceFor(id)))
-	own := &fakeOwnership{owned: map[string]bool{}, ch: make(chan service.OwnershipChange)}
+	own := &fakeOwnership{owned: map[string]bool{}, ch: make(chan clustersvc.Change)}
+	n := startWith(t, db, id, own)
+	n.own = own
+	return n
+}
+
+// startWith starts a node that follows own.
+func startWith(t *testing.T, db *sql.DB, id string, own service.Ownership) *node {
+	t.Helper()
+	store := streampg.NewStore(db, streampg.WithFence(clusterpg.FenceFor(id)))
 	s := service.NewStream(service.DefaultConfig(), restored(t, store, id, own), store, func(err error) { t.Errorf("%s: fatal: %v", id, err) })
-	n := &node{id: id, db: db, own: own, stream: s, changed: make(chan struct{}, 1)}
+	n := &node{id: id, db: db, stream: s, changed: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- s.Follow(ctx, store, func() { n.changed <- struct{}{} }, nil) }()
+	go func() { done <- s.Follow(ctx, store, n.signal, nil) }()
 	var once sync.Once
 	n.kill = func() {
 		once.Do(func() {
@@ -152,13 +186,27 @@ func startNode(t *testing.T, db *sql.DB, id string) *node {
 	return n
 }
 
-func (n *node) change(t *testing.T, c service.OwnershipChange) {
+func (n *node) change(t *testing.T, c clustersvc.Change) {
 	t.Helper()
 	n.own.ch <- c
+	n.handled(t)
+}
+
+// signal records that Follow handled a change; it never blocks Follow.
+func (n *node) signal() {
+	select {
+	case n.changed <- struct{}{}:
+	default:
+	}
+}
+
+// handled waits until Follow has handled a change.
+func (n *node) handled(t *testing.T) {
+	t.Helper()
 	select {
 	case <-n.changed:
 	case <-time.After(10 * time.Second):
-		t.Fatalf("%s: change %+v not handled", n.id, c)
+		t.Fatalf("%s: change not handled", n.id)
 	}
 }
 
@@ -167,14 +215,14 @@ func (n *node) gain(t *testing.T, shards ...string) {
 	t.Helper()
 	setLease(t, n.db, n.id, shards...)
 	n.own.set(true, shards...)
-	n.change(t, service.OwnershipChange{Gained: shards})
+	n.change(t, clustersvc.Change{Gained: shards})
 }
 
 // release gives the shards up voluntarily: Lost is handled, then the leases go.
 func (n *node) release(t *testing.T, shards ...string) {
 	t.Helper()
 	n.own.set(false, shards...)
-	n.change(t, service.OwnershipChange{Lost: shards})
+	n.change(t, clustersvc.Change{Lost: shards})
 	releaseLeases(t, n.db, n.id, shards...)
 }
 
@@ -362,10 +410,9 @@ func TestTwoInstancesProduceEveryAlertOnce(t *testing.T) {
 	want := reference(t, defs, evs)
 
 	db, _, _ := pgtest.Open(t)
-	createLeases(t, db)
 	insertRules(t, db, defs)
 	a, b := startNode(t, db, "a"), startNode(t, db, "b")
-	a.gain(t, "AAA", "BBB", service.EvalShard)
+	a.gain(t, "AAA", "BBB", cluster.EvalShard)
 	b.gain(t, "CCC", "DDD")
 
 	refused := run(t, []*service.Stream{b.stream, a.stream}, evs)
@@ -390,16 +437,15 @@ func TestKilledInstanceShardsMoveWithoutLossOrDuplicate(t *testing.T) {
 	want := reference(t, defs, evs)
 
 	db, _, _ := pgtest.Open(t)
-	createLeases(t, db)
 	insertRules(t, db, defs)
 	a, b := startNode(t, db, "a"), startNode(t, db, "b")
-	a.gain(t, "AAA", "BBB", service.EvalShard)
+	a.gain(t, "AAA", "BBB", cluster.EvalShard)
 	b.gain(t, "CCC", "DDD")
 	half := len(evs) / 2
 	run(t, []*service.Stream{a.stream, b.stream}, evs[:half])
 
 	a.kill() // no flush: its pending last ticks are lost, as with kill -9
-	b.gain(t, "AAA", "BBB", service.EvalShard)
+	b.gain(t, "AAA", "BBB", cluster.EvalShard)
 
 	// The zombie gets every tick first; its eval ticks are refused with 503.
 	refused := run(t, []*service.Stream{a.stream, b.stream}, evs[half:])
@@ -422,10 +468,9 @@ func TestVoluntaryMoveKeepsAlertsAndOpenCandle(t *testing.T) {
 	want := reference(t, defs, evs)
 
 	db, _, _ := pgtest.Open(t)
-	createLeases(t, db)
 	insertRules(t, db, defs)
 	a, b := startNode(t, db, "a"), startNode(t, db, "b")
-	all := append([]string{service.EvalShard}, liveSymbols...)
+	all := append([]string{cluster.EvalShard}, liveSymbols...)
 	a.gain(t, all...)
 	from, to, done := a, b, 0
 	for _, cut := range []int{150, 400, 401, 700, len(evs)} {
@@ -441,9 +486,67 @@ func TestVoluntaryMoveKeepsAlertsAndOpenCandle(t *testing.T) {
 		if _, err := to.stream.Ingest(context.Background(), probe); !errors.Is(err, apperr.Unavailable) {
 			t.Fatalf("eval ticks before the gained shard was restored: %v, want apperr.Unavailable", err)
 		}
-		to.change(t, service.OwnershipChange{Gained: all})
+		to.change(t, clustersvc.Change{Gained: all})
 		from, to = to, from
 	}
+	flushAll(t, a.stream, b.stream)
+	checkAlerts(t, db, want)
+	sameRows(t, "bars", rows(t, db, barsQuery), rows(t, want, barsQuery))
+	sameRows(t, "last ticks", rows(t, db, ticksQuery), rows(t, want, ticksQuery))
+	sameRows(t, "rule states", rows(t, db, statesQuery), rows(t, want, statesQuery))
+}
+
+// TestRollingJoinWithTheClusterService runs the real cluster service: a owns
+// every shard, b joins mid-stream and the rendezvous hash moves some shards to
+// it. a handles the voluntary Lost (flush under the lease, drop) and calls
+// Done; only then does the cluster delete a's leases and b acquire and restore
+// them. The stored alerts, candles, last ticks and rule states equal one
+// instance's.
+func TestRollingJoinWithTheClusterService(t *testing.T) {
+	defs := clusterRules()
+	evs := events(4, 900, t0.Add(20*time.Second))
+	want := reference(t, defs, evs)
+
+	db, _, _ := pgtest.Open(t)
+	insertRules(t, db, defs)
+	cfg := clustersvc.Config{Heartbeat: 2 * time.Second, LeaseTTL: time.Minute, AdvertiseURL: "http://x", Replicas: 2, Resync: time.Hour}
+	// Leave is registered after the node, so it runs first: the node's Follow
+	// acknowledges the Lost and Leave need not wait for half the TTL.
+	member := func(id string) (*clustersvc.Service, *node) {
+		c := clustersvc.New(cfg, id, clusterpg.NewStore(db))
+		n := startWith(t, db, id, c)
+		t.Cleanup(func() { _ = c.Leave(context.Background()) })
+		return c, n
+	}
+	step := func(c *clustersvc.Service) {
+		t.Helper()
+		if err := c.Step(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ca, a := member("td-alerts-0")
+	step(ca)
+	a.handled(t)
+	if got := len(ca.Owned()); got != 5 {
+		t.Fatalf("a owns %d shards alone, want 5", got)
+	}
+	half := len(evs) / 2
+	run(t, []*service.Stream{a.stream}, evs[:half])
+
+	cb, b := member("td-alerts-1")
+	step(cb) // b is live; a still holds every lease
+	step(ca) // a gives b's share up: Lost, the leases kept until a is done
+	if len(ca.Owned()) == 5 {
+		t.Fatal("no shard moved to b: the test checks nothing")
+	}
+	a.handled(t)
+	step(ca) // Done: a's acknowledged releases are deleted
+	step(cb) // b acquires them: Gained
+	b.handled(t)
+	if len(cb.Owned())+len(ca.Owned()) != 5 {
+		t.Fatalf("a owns %v, b owns %v", ca.Owned(), cb.Owned())
+	}
+	run(t, []*service.Stream{a.stream, b.stream}, evs[half:])
 	flushAll(t, a.stream, b.stream)
 	checkAlerts(t, db, want)
 	sameRows(t, "bars", rows(t, db, barsQuery), rows(t, want, barsQuery))
@@ -456,11 +559,10 @@ func TestVoluntaryMoveKeepsAlertsAndOpenCandle(t *testing.T) {
 func TestCommitWithFenceLeavesOutShardsNotOwned(t *testing.T) {
 	ctx := context.Background()
 	db, _, _ := pgtest.Open(t)
-	createLeases(t, db)
 	insertRules(t, db, []rules.Rule{{ID: "r", UserID: "u1", Symbols: []string{"AAA", "BBB", "EVAL:X"}, Condition: json.RawMessage(`{}`), Class: rules.ClassStream}})
 	setLease(t, db, "me", "AAA")
-	setLease(t, db, "other", service.EvalShard)
-	store := streampg.NewStore(db, streampg.WithFence(fenceFor("me")))
+	setLease(t, db, "other", cluster.EvalShard)
+	store := streampg.NewStore(db, streampg.WithFence(clusterpg.FenceFor("me")))
 	ts := t0
 	step := domain.Step{Evict: []string{"EVAL:Y"}, Forget: []string{"BBB"}}
 	for _, sym := range []string{"AAA", "BBB", "EVAL:X"} {
@@ -474,12 +576,12 @@ func TestCommitWithFenceLeavesOutShardsNotOwned(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := store.Commit(ctx, step)
-	f, ok := errors.AsType[service.ErrFenced](err)
+	f, ok := errors.AsType[cluster.ErrFenced](err)
 	if !ok {
 		t.Fatalf("commit: %v, want ErrFenced", err)
 	}
 	slices.Sort(f.Symbols)
-	if !slices.Equal(f.Symbols, []string{"BBB", service.EvalShard}) {
+	if !slices.Equal(f.Symbols, []string{"BBB", cluster.EvalShard}) {
 		t.Fatalf("fenced %v, want BBB and EVAL", f.Symbols)
 	}
 	for _, q := range []string{`SELECT symbol FROM alerts`, `SELECT symbol FROM rule_state`, `SELECT symbol FROM bars`} {
