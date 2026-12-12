@@ -131,7 +131,7 @@ func (s *Store) each(ctx context.Context, query string, args []any, row func(sca
 // are skipped.
 func (s *Store) Commit(ctx context.Context, c domain.Commit) error {
 	ctx = context.WithoutCancel(ctx)
-	tx, err := s.write.BeginTx(ctx, nil)
+	tx, err := s.write.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("commit daily pass: %w", err)
 	}

@@ -168,7 +168,7 @@ func testCommitSkipsDeletedRule(t *testing.T, e env) {
 }
 
 // The delete holds its lock while the commit writes the rule's rows: the commit waits, then
-// skips them and returns nil (no foreign-key error).
+// skips them, its alert included, and returns nil (no foreign-key error).
 func testCommitRacesDelete(t *testing.T, e env) {
 	ctx := context.Background()
 	e.exec(t, insertRule, "r1", "u1", "n", `["AAPL"]`, `{"news":{}}`, "daily", 0)
@@ -181,7 +181,10 @@ func testCommitRacesDelete(t *testing.T, e env) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- e.store.Commit(ctx, commitOf()) }()
+	c := commitOf()
+	at := time.Date(2026, 12, 12, 15, 0, 0, 0, time.UTC)
+	c.Alerts = []alerts.Alert{{ID: "a1", UserID: "u1", RuleID: "r1", Symbol: "AAPL", TriggeredAt: at, DetectedAt: at}}
+	go func() { done <- e.store.Commit(ctx, c) }()
 	deadline := time.Now().Add(10 * time.Second)
 	for !e.a.Blocked(e.read) {
 		if time.Now().After(deadline) {
@@ -200,7 +203,7 @@ func testCommitRacesDelete(t *testing.T, e env) {
 	if err := <-done; err != nil {
 		t.Fatalf("commit racing a delete: %v", err)
 	}
-	if n := e.count(t, `SELECT count(*) FROM news`); n != 0 {
-		t.Errorf("%d news rows of a deleted rule, want 0", n)
+	if n := e.count(t, `SELECT (SELECT count(*) FROM alerts) + (SELECT count(*) FROM news)`); n != 0 {
+		t.Errorf("%d rows of a deleted rule, want 0", n)
 	}
 }

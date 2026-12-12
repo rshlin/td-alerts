@@ -187,7 +187,7 @@ func testCommitSkipsDeletedRule(t *testing.T, e env) {
 
 // A rule deleted while its commit is in flight, in a fixed order: (1) transaction B deletes the
 // rule; (2) the commit starts and waits on B; (3) B commits; (4) the commit returns nil and leaves
-// no state or cursor of the rule.
+// no alert, state or cursor of the rule.
 func testCommitRacesDelete(t *testing.T, e env) {
 	ctx := context.Background()
 	e.rule(t, "r1", "u1", `["AAPL"]`, `{}`, "daily", 0)
@@ -214,7 +214,7 @@ func testCommitRacesDelete(t *testing.T, e env) {
 	if err := <-done; err != nil {
 		t.Fatalf("commit racing a delete: %v", err)
 	}
-	for _, table := range []string{"rule_state", "daily_cursors"} {
+	for _, table := range []string{"alerts", "rule_state", "daily_cursors"} {
 		if n := e.count(t, table); n != 0 {
 			t.Errorf("%d rows in %s, want 0", n, table)
 		}

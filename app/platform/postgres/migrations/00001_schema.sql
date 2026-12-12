@@ -28,7 +28,7 @@ CREATE TABLE rule_state (
 
 -- Alerts outlive their rule.
 CREATE TABLE alerts (
-	alert_id     TEXT   NOT NULL PRIMARY KEY,
+	alert_id     TEXT   COLLATE "C" NOT NULL PRIMARY KEY, -- bytewise, as SQLite orders it
 	user_id      TEXT   NOT NULL,
 	rule_id      TEXT   NOT NULL,
 	symbol       TEXT   NOT NULL,
