@@ -5,6 +5,11 @@
 // SQLite, Postgres does not serialise writers, so a rule can be deleted while a
 // commit is in flight: the cursor insert guards with WHERE EXISTS (… FOR KEY SHARE),
 // which waits for a concurrent delete and then sees the rule gone.
+//
+// Fencing (several instances): with WithFence, a commit first asks the fence which of its symbols
+// this instance no longer owns, drops every row of those symbols, writes the rest and returns
+// cluster ErrFenced naming them, so a moved symbol's cursor, state and alerts stay as the new owner
+// finds them.
 package postgres
 
 import (
@@ -12,11 +17,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	alerts "td-alerts/app/alerts/domain"
 	alertspg "td-alerts/app/alerts/repository/postgres"
+	clusterdomain "td-alerts/app/cluster/domain"
+	cluster "td-alerts/app/cluster/service"
 	"td-alerts/app/daily/domain"
 	"td-alerts/app/daily/service"
 	rulesdomain "td-alerts/app/rules/domain"
@@ -24,12 +33,28 @@ import (
 )
 
 // Store implements the daily service's LiveStore over the shared database.
-type Store struct{ write, read *sql.DB }
+type Store struct {
+	write, read *sql.DB
+	fence       cluster.Fence[*sql.Tx]
+}
 
 var _ service.LiveStore = (*Store)(nil)
 
+// Option configures the store.
+type Option func(*Store)
+
+// WithFence makes every commit write only the rows of symbols that f reports owned. Without it (nil,
+// a single instance) every row is written.
+func WithFence(f cluster.Fence[*sql.Tx]) Option { return func(s *Store) { s.fence = f } }
+
 // NewStore returns a Store over the write and read pools (the same pool on Postgres).
-func NewStore(write, read *sql.DB) *Store { return &Store{write: write, read: read} }
+func NewStore(write, read *sql.DB, opts ...Option) *Store {
+	s := &Store{write: write, read: read}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
 
 // dateLayout is how daily_cursors.candle_date spells a candle's date.
 const dateLayout = time.DateOnly
@@ -128,7 +153,8 @@ func (s *Store) each(ctx context.Context, query string, args []any, row func(sca
 
 // Commit writes the alerts, rule states and cursors of one pass in one transaction. It is not
 // cancelled with ctx, so a pass that has decided is written whole. Rows of a rule deleted meanwhile
-// are skipped.
+// are skipped. Rows of a symbol the fence reports not owned are skipped too, and the commit then
+// returns cluster ErrFenced naming those symbols.
 func (s *Store) Commit(ctx context.Context, c domain.Commit) error {
 	ctx = context.WithoutCancel(ctx)
 	tx, err := s.write.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -136,6 +162,13 @@ func (s *Store) Commit(ctx context.Context, c domain.Commit) error {
 		return fmt.Errorf("commit daily pass: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	var fenced []string
+	if s.fence != nil {
+		if fenced, err = s.fence(ctx, tx, symbolsOf(c)); err != nil {
+			return fmt.Errorf("commit daily pass: fence: %w", err)
+		}
+		c = without(c, fenced)
+	}
 	if err := alertspg.Insert(ctx, tx, c.Alerts...); err != nil {
 		return fmt.Errorf("commit daily pass: %w", err)
 	}
@@ -155,5 +188,41 @@ func (s *Store) Commit(ctx context.Context, c domain.Commit) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit daily pass: %w", err)
 	}
+	if len(fenced) > 0 {
+		return fmt.Errorf("commit daily pass: %w", clusterdomain.ErrFenced{Symbols: fenced})
+	}
 	return nil
+}
+
+// symbolsOf returns the distinct symbols c writes rows of.
+func symbolsOf(c domain.Commit) []string {
+	var out []string
+	add := func(sym string) {
+		if !slices.Contains(out, sym) {
+			out = append(out, sym)
+		}
+	}
+	for _, a := range c.Alerts {
+		add(a.Symbol)
+	}
+	for _, st := range c.States {
+		add(st.Symbol)
+	}
+	for _, cur := range c.Cursors {
+		add(cur.Symbol)
+	}
+	return out
+}
+
+// without returns c without the rows of the given symbols.
+func without(c domain.Commit, symbols []string) domain.Commit {
+	if len(symbols) == 0 {
+		return c
+	}
+	drop := func(sym string) bool { return slices.Contains(symbols, sym) }
+	return domain.Commit{
+		Alerts:  slices.DeleteFunc(slices.Clone(c.Alerts), func(a alerts.Alert) bool { return drop(a.Symbol) }),
+		States:  slices.DeleteFunc(slices.Clone(c.States), func(st rulesdomain.RuleState) bool { return drop(st.Symbol) }),
+		Cursors: slices.DeleteFunc(slices.Clone(c.Cursors), func(cur domain.Cursor) bool { return drop(cur.Symbol) }),
+	}
 }

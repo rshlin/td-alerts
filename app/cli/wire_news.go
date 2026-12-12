@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	newspg "td-alerts/app/news/repository/postgres"
 	newslite "td-alerts/app/news/repository/sqlite"
 	"td-alerts/app/news/service"
 	newsworker "td-alerts/app/news/worker"
@@ -45,7 +46,13 @@ func wireNews(w *wiring) error {
 // newNewsWorker builds the news worker on the clock now (detected_at and the poll times).
 func newNewsWorker(w *wiring, now func() time.Time) *newsworker.Worker {
 	cfg := w.cfg.News
-	checker := service.NewChecker(w.marketData, w.dailyData, newslite.NewStore(w.db.Write, w.db.Read), w.parser,
+	var store service.Store
+	if w.store.pg {
+		store = newspg.NewStore(w.store.write, w.store.read)
+	} else {
+		store = newslite.NewStore(w.store.write, w.store.read)
+	}
+	checker := service.NewChecker(w.marketData, w.dailyData, store, w.parser,
 		service.Paging{PageSize: cfg.PageSize, MaxPages: cfg.MaxPages}, now, rand.Text)
 	return newsworker.New(checker, cfg.Worker, now, w.logger)
 }
