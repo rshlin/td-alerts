@@ -46,7 +46,7 @@ func (noAlerts) List(_ context.Context, _, since string) ([]alertsdomain.Alert, 
 
 func stubs() Controllers {
 	return Controllers{
-		RulesController:  rules.New(),
+		RulesController:  rules.New(nil),
 		AlertsController: alerts.New(noAlerts{}),
 		DailyController:  daily.New(),
 		StreamController: stream.New(),
@@ -199,19 +199,15 @@ func TestUserIDIsDecodedOnce(t *testing.T) {
 	}
 }
 
-func TestEveryOperationIsAStubOrServed(t *testing.T) {
+func TestUnbuiltOperationsAreStubs(t *testing.T) {
 	h := newTestRouter(t, stubs())
 	valid := map[string]string{
-		"POST /users/u1/rules": `{"symbols": ["AAPL"], "condition": {"left": {"price": {}}, "op": "gt", "right": {"value": 1}}}`,
-		"POST /eval/ticks":     `{"ticks": [{"symbol": "EVAL:A", "price": 1, "timestamp": "2026-12-12T15:00:00.120Z"}]}`,
+		"POST /eval/ticks": `{"ticks": [{"symbol": "EVAL:A", "price": 1, "timestamp": "2026-12-12T15:00:00.120Z"}]}`,
 	}
 	tests := []struct {
 		method, target string
 		status         int
 	}{
-		{http.MethodPost, "/users/u1/rules", http.StatusNotImplemented},
-		{http.MethodGet, "/users/u1/rules", http.StatusNotImplemented},
-		{http.MethodDelete, "/users/u1/rules/r1", http.StatusNotImplemented},
 		{http.MethodGet, "/users/u1/rules/r1/backtest?days=30", http.StatusNotImplemented},
 		{http.MethodPost, "/eval/ticks", http.StatusNotImplemented},
 	}
