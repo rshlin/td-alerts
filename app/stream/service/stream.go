@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	cluster "td-alerts/app/cluster/domain"
 	"td-alerts/app/indicator"
+	"td-alerts/app/platform/apperr"
 	rules "td-alerts/app/rules/domain"
 	"td-alerts/app/stream/domain"
 )
@@ -24,6 +27,13 @@ import (
 //
 // A failed commit leaves memory ahead of the disk: Stream calls fatal, which in
 // production logs and exits, and refuses every later call with the same error.
+// A fenced commit (cluster.ErrFenced: another instance owns some of its shards now) is
+// not a failure: the store wrote the rest, and those shards are dropped from
+// memory (Engine.DropSymbol) and from the pending Steps.
+//
+// With an engine built WithOwnership, ticks and bars of symbols the engine does
+// not accept (Engine.Accepts) are dropped before the engine sees them, and
+// Follow moves shards in and out as the cluster reports.
 type Stream struct {
 	engine   *Engine
 	store    Store
@@ -73,19 +83,32 @@ func (s *Stream) observe(ticks []domain.Tick, step domain.Step) {
 
 // Ingest applies a batch of eval ticks and commits the Step before it returns,
 // so the alerts are readable once it does. It is all or nothing: an *OrderError
-// (apperr.Invalid) applies nothing. accepted is len(ticks) on success.
+// (apperr.Invalid) applies nothing. accepted is len(ticks) on success. A tick
+// of a shard this instance does not own, or a commit fenced off for a tick's
+// shard, is an apperr.Unavailable error (503); the fenced shard is dropped.
 func (s *Stream) Ingest(ctx context.Context, ticks []domain.Tick) (accepted int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
 		return 0, s.err
 	}
+	for _, t := range ticks {
+		if !s.engine.Accepts(t.Symbol) {
+			return 0, apperr.Errorf(apperr.Unavailable, "%s is owned by another instance; retry", t.Symbol)
+		}
+	}
 	step, err := s.apply(ctx, ticks)
 	if err != nil {
 		return 0, err
 	}
-	if err := s.commitNow(ctx, step); err != nil {
+	fenced, err := s.commitNow(ctx, step)
+	if err != nil {
 		return 0, err
+	}
+	for _, t := range ticks {
+		if slices.Contains(fenced, cluster.Shard(t.Symbol)) {
+			return 0, apperr.Errorf(apperr.Unavailable, "%s moved to another instance during the commit; retry", t.Symbol)
+		}
 	}
 	s.observe(ticks, step)
 	return len(ticks), nil
@@ -96,7 +119,7 @@ func (s *Stream) Ingest(ctx context.Context, ticks []domain.Tick) (accepted int,
 // is left for the flush. A live tick is never out of order: one with an older
 // minute is a correction (see Engine.Apply), so the caller passes every tick
 // without filtering by timestamp. It returns ctx.Err() without applying when
-// ctx is done.
+// ctx is done. A tick of a symbol the engine does not accept is dropped.
 func (s *Stream) OnTick(ctx context.Context, tick domain.Tick) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -106,6 +129,9 @@ func (s *Stream) OnTick(ctx context.Context, tick domain.Tick) error {
 	if s.err != nil {
 		return s.err
 	}
+	if !s.engine.Accepts(tick.Symbol) {
+		return nil
+	}
 	step, err := s.apply(ctx, []domain.Tick{tick})
 	if err != nil {
 		return err
@@ -114,7 +140,7 @@ func (s *Stream) OnTick(ctx context.Context, tick domain.Tick) error {
 		s.pending.add(step)
 		return nil
 	}
-	if err := s.commitNow(ctx, step); err != nil {
+	if _, err := s.commitNow(ctx, step); err != nil {
 		return err
 	}
 	s.observe([]domain.Tick{tick}, step)
@@ -122,14 +148,17 @@ func (s *Stream) OnTick(ctx context.Context, tick domain.Tick) error {
 }
 
 // Forget erases the previous tick of symbols (live unsubscribe) in memory and on
-// disk before it returns.
+// disk before it returns. Symbols the engine does not accept are skipped: their
+// stored tick belongs to the instance that owns them now.
 func (s *Stream) Forget(ctx context.Context, symbols []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
 		return s.err
 	}
-	return s.commitNow(ctx, s.engine.Forget(symbols))
+	symbols = slices.DeleteFunc(slices.Clone(symbols), func(n string) bool { return !s.engine.Accepts(n) })
+	_, err := s.commitNow(ctx, s.engine.Forget(symbols))
+	return err
 }
 
 // Change creates or deletes a rule through the engine (persist runs under the
@@ -146,22 +175,31 @@ func (s *Stream) Change(ctx context.Context, change rules.Change, persist func(c
 	if err := s.engine.Change(context.WithoutCancel(ctx), change, persist); err != nil {
 		return err
 	}
-	return s.commitNow(ctx, s.engine.Forget(nil))
+	_, err := s.commitNow(ctx, s.engine.Forget(nil))
+	return err
 }
 
 // Merge ends a warm-up with the API's bars (see Engine.Merge) and commits the
-// rewritten series before it returns.
+// rewritten series before it returns. Bars of a symbol the engine does not
+// accept, or whose commit was fenced off, are MergeStale.
 func (s *Stream) Merge(ctx context.Context, p WarmPair, bars []indicator.Bar, sent time.Time) (MergeResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
 		return 0, s.err
 	}
+	if !s.engine.Accepts(p.Symbol) {
+		return MergeStale, nil
+	}
 	res, step := s.engine.Merge(p, bars, sent)
 	if res != MergeDone {
 		return res, nil
 	}
-	return res, s.commitNow(ctx, step)
+	fenced, err := s.commitNow(ctx, step)
+	if err == nil && slices.Contains(fenced, cluster.Shard(p.Symbol)) {
+		return MergeStale, nil
+	}
+	return res, err
 }
 
 // Resume tells the engine the feed subscribed the symbols again, so a gap
@@ -176,7 +214,8 @@ func (s *Stream) Flush(ctx context.Context) error {
 	if s.err != nil {
 		return s.err
 	}
-	return s.flush(ctx)
+	_, err := s.flush(ctx)
+	return err
 }
 
 // Run flushes every FlushInterval until ctx is done, then flushes once more so a
@@ -211,32 +250,50 @@ func (s *Stream) apply(ctx context.Context, ticks []domain.Tick) (domain.Step, e
 }
 
 // commitNow writes the pending Steps, then step. Each commit is one transaction,
-// so a crash between them still leaves a prefix.
-func (s *Stream) commitNow(ctx context.Context, step domain.Step) error {
-	if err := s.flush(ctx); err != nil {
-		return err
+// so a crash between them still leaves a prefix. fenced lists the shards the
+// commits were fenced off for (see commit).
+func (s *Stream) commitNow(ctx context.Context, step domain.Step) (fenced []string, err error) {
+	if fenced, err = s.flush(ctx); err != nil {
+		return nil, err
 	}
-	return s.commit(ctx, step)
+	more, err := s.commit(ctx, step)
+	return append(fenced, more...), err
 }
 
-func (s *Stream) flush(ctx context.Context) error {
+func (s *Stream) flush(ctx context.Context) (fenced []string, err error) {
 	if s.pending.empty() {
-		return nil
+		return nil, nil
 	}
 	step := s.pending.step
 	s.pending = newPending()
 	return s.commit(ctx, step)
 }
 
-func (s *Stream) commit(ctx context.Context, step domain.Step) error {
+// commit writes step. A commit fenced off for some shards wrote the rest: those
+// shards are dropped and returned, and it is not an error.
+func (s *Stream) commit(ctx context.Context, step domain.Step) (fenced []string, err error) {
 	if empty(step) {
-		return nil
+		return nil, nil
 	}
-	if err := s.store.Commit(context.WithoutCancel(ctx), step); err != nil {
+	err = s.store.Commit(context.WithoutCancel(ctx), step)
+	if f, ok := errors.AsType[cluster.ErrFenced](err); ok {
+		for _, sym := range f.Symbols {
+			s.dropShard(cluster.Shard(sym))
+			fenced = append(fenced, cluster.Shard(sym))
+		}
+		return fenced, nil
+	}
+	if err != nil {
 		s.fail(fmt.Errorf("stream commit failed, memory is ahead of the disk: %w", err))
-		return s.err
+		return nil, s.err
 	}
-	return nil
+	return nil, nil
+}
+
+// dropShard forgets a shard in memory: in the engine and in the pending Steps.
+func (s *Stream) dropShard(shard string) {
+	s.engine.DropSymbol(shard)
+	s.pending.drop(shard)
 }
 
 // fail records err, refusing every later call, and reports it to fatal.
@@ -282,6 +339,16 @@ func newPending() pending {
 }
 
 func (p *pending) empty() bool { return empty(p.step) }
+
+// drop removes the shard's last ticks and candles.
+func (p *pending) drop(shard string) {
+	old := p.step
+	*p = newPending()
+	p.add(domain.Step{
+		Symbols: slices.DeleteFunc(old.Symbols, func(st domain.SymbolState) bool { return cluster.Shard(st.Symbol) == shard }),
+		Bars:    slices.DeleteFunc(old.Bars, func(c domain.Candle) bool { return cluster.Shard(c.Symbol) == shard }),
+	})
+}
 
 func (p *pending) add(step domain.Step) {
 	for _, st := range step.Symbols {

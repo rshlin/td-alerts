@@ -5,24 +5,48 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 
+	alerts "td-alerts/app/alerts/domain"
 	alertspg "td-alerts/app/alerts/repository/postgres"
+	cluster "td-alerts/app/cluster/domain"
+	clustersvc "td-alerts/app/cluster/service"
+	rules "td-alerts/app/rules/domain"
 	rulespg "td-alerts/app/rules/repository/postgres"
 	"td-alerts/app/stream/domain"
 )
 
 // Store implements the stream service's Store port.
 type Store struct {
-	db *sql.DB
+	db    *sql.DB
+	fence clustersvc.Fence[*sql.Tx]
 }
 
+// Option configures a Store.
+type Option func(*Store)
+
+// WithFence makes every commit fenced through f (the cluster repository's
+// FenceFor), which checks inside the transaction which shards (cluster.Shard)
+// this instance no longer holds and locks the others' leases: the alerts, rule states, last ticks,
+// bars, evictions and forgets of shards not owned are left out, the rest is
+// committed, and Commit returns cluster.ErrFenced with those shards. nil (the
+// default) commits everything: a single instance owns every symbol.
+func WithFence(f clustersvc.Fence[*sql.Tx]) Option { return func(s *Store) { s.fence = f } }
+
 // NewStore returns a store that writes through db, the pool.
-func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+func NewStore(db *sql.DB, opts ...Option) *Store {
+	s := &Store{db: db}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
+}
 
 // Commit writes step in one transaction, in the order the Step documents, and
 // trims the stored bars of every series that closed a bar. It is not cancelled
 // with ctx: memory is already ahead of the disk, and a half-done step must not
-// depend on a client.
+// depend on a client. With WithFence, the shards not owned are left out and
+// reported as cluster.ErrFenced after the rest is committed.
 func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 	ctx = context.WithoutCancel(ctx)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -30,6 +54,27 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 		return fmt.Errorf("commit step: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	var fenced []string
+	if shards := shardsOf(step); s.fence != nil && len(shards) > 0 {
+		if fenced, err = s.fence(ctx, tx, shards); err != nil {
+			return fmt.Errorf("commit step: fence: %w", err)
+		}
+		step = without(step, fenced)
+	}
+	if err := write(ctx, tx, step); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit step: %w", err)
+	}
+	if len(fenced) > 0 {
+		return cluster.ErrFenced{Symbols: fenced}
+	}
+	return nil
+}
+
+// write writes step in tx, in the order the Step documents.
+func write(ctx context.Context, tx *sql.Tx, step domain.Step) error {
 	for _, sym := range step.Evict {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM symbol_state WHERE symbol = $1`, sym); err != nil {
 			return fmt.Errorf("commit step: evict %s: %w", sym, err)
@@ -77,10 +122,59 @@ func (s *Store) Commit(ctx context.Context, step domain.Step) error {
 			return fmt.Errorf("commit step: forget %s: %w", sym, err)
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit step: %w", err)
-	}
 	return nil
+}
+
+// shardsOf lists the shards step writes, in first-seen order.
+func shardsOf(step domain.Step) []string {
+	var out []string
+	add := func(symbol string) {
+		if k := cluster.Shard(symbol); !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	for _, n := range step.Evict {
+		add(n)
+	}
+	for _, k := range step.Rewrite {
+		add(k.Symbol)
+	}
+	for _, a := range step.Alerts {
+		add(a.Symbol)
+	}
+	for _, st := range step.RuleStates {
+		add(st.Symbol)
+	}
+	for _, st := range step.Symbols {
+		add(st.Symbol)
+	}
+	for _, c := range step.Bars {
+		add(c.Symbol)
+	}
+	for _, n := range step.Forget {
+		add(n)
+	}
+	return out
+}
+
+// without returns step without anything of the shards.
+func without(step domain.Step, shards []string) domain.Step {
+	if len(shards) == 0 {
+		return step
+	}
+	out := func(symbol string) bool { return slices.Contains(shards, cluster.Shard(symbol)) }
+	keep := func(names []string) []string {
+		return slices.DeleteFunc(slices.Clone(names), out)
+	}
+	return domain.Step{
+		Evict:      keep(step.Evict),
+		Rewrite:    slices.DeleteFunc(slices.Clone(step.Rewrite), func(k domain.SeriesKey) bool { return out(k.Symbol) }),
+		Alerts:     slices.DeleteFunc(slices.Clone(step.Alerts), func(a alerts.Alert) bool { return out(a.Symbol) }),
+		RuleStates: slices.DeleteFunc(slices.Clone(step.RuleStates), func(st rules.RuleState) bool { return out(st.Symbol) }),
+		Symbols:    slices.DeleteFunc(slices.Clone(step.Symbols), func(st domain.SymbolState) bool { return out(st.Symbol) }),
+		Bars:       slices.DeleteFunc(slices.Clone(step.Bars), func(c domain.Candle) bool { return out(c.Symbol) }),
+		Forget:     keep(step.Forget),
+	}
 }
 
 // trim bounds the stored closed bars of every series that closed a bar in the

@@ -80,6 +80,12 @@ type Engine struct {
 	settle  time.Duration
 	// evict holds symbols evicted since the last Step; the next Step carries them.
 	evict []string
+	// own is the cluster's ownership, nil when this instance owns every symbol.
+	// owned holds the shards restored since they were gained (RestoreSymbol)
+	// and not dropped since (DropSymbol); only their symbols get rule pairs.
+	own     Ownership
+	owned   map[string]bool
+	ruleSeq uint64
 }
 
 type pairKey struct{ symbol, interval string }
@@ -94,6 +100,8 @@ type operand struct {
 }
 
 type rule struct {
+	// seq orders the rules by creation, the order Restore adds them in.
+	seq   uint64
 	def   rules.Rule
 	cond  *condition.Condition
 	ops   []operand
@@ -132,8 +140,8 @@ type symState struct {
 }
 
 // New returns an empty engine. parser must use the same catalog the rules were
-// validated with.
-func New(cfg Config, parser *condition.Parser, deps Deps) *Engine {
+// validated with. Without WithOwnership the engine owns every symbol.
+func New(cfg Config, parser *condition.Parser, deps Deps, opts ...Option) *Engine {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
@@ -146,7 +154,7 @@ func New(cfg Config, parser *condition.Parser, deps Deps) *Engine {
 	if cfg.WarmupSettle <= 0 {
 		cfg.WarmupSettle = DefaultConfig().WarmupSettle
 	}
-	return &Engine{
+	e := &Engine{
 		parser:  parser,
 		now:     deps.Now,
 		newID:   deps.NewID,
@@ -158,6 +166,10 @@ func New(cfg Config, parser *condition.Parser, deps Deps) *Engine {
 		warmCh:  make(chan struct{}, 1),
 		settle:  cfg.WarmupSettle,
 	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e
 }
 
 func randomID() string {
@@ -485,19 +497,28 @@ func (e *Engine) compile(def rules.Rule) (*rule, error) {
 // add indexes a compiled rule on its symbols. A symbol that has a previous tick
 // gets the rule's operands on it, so the rule's first tick compares against it.
 func (e *Engine) add(r *rule) {
+	e.ruleSeq++
+	r.seq = e.ruleSeq
 	e.rules[r.def.ID] = r
 	for _, name := range r.def.Symbols {
-		s := e.symbol(name, true, time.Time{})
-		r.pairs[name] = &pairState{}
-		s.rules = append(s.rules, r)
-		for _, op := range r.ops {
-			e.use(s, op)
+		if e.mine(name) {
+			e.addPair(r, name)
 		}
-		if s.prev != nil {
-			for _, op := range r.ops {
-				if _, ok := s.prev[op.key]; !ok {
-					s.prev[op.key] = e.value(s, op)
-				}
+	}
+}
+
+// addPair indexes the rule on one symbol it names.
+func (e *Engine) addPair(r *rule, name string) {
+	s := e.symbol(name, true, time.Time{})
+	r.pairs[name] = &pairState{}
+	s.rules = append(s.rules, r)
+	for _, op := range r.ops {
+		e.use(s, op)
+	}
+	if s.prev != nil {
+		for _, op := range r.ops {
+			if _, ok := s.prev[op.key]; !ok {
+				s.prev[op.key] = e.value(s, op)
 			}
 		}
 	}
@@ -507,7 +528,7 @@ func (e *Engine) remove(r *rule) {
 	delete(e.rules, r.def.ID)
 	for _, name := range r.def.Symbols {
 		s, ok := e.syms[name]
-		if !ok {
+		if _, paired := r.pairs[name]; !ok || !paired {
 			continue
 		}
 		s.rules = slices.DeleteFunc(s.rules, func(x *rule) bool { return x == r })
