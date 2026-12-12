@@ -1,0 +1,147 @@
+version: "2"
+
+# Default linters plus depguard, which holds the layer boundaries of
+# docs/superpowers/specs/2026-12-12-td-alerts-task-design.md ("Архитектура").
+# depguard entries are import-path prefixes, so per-module packages are listed by
+# module: a new module adds its name to the lists marked "modules".
+# An import must pass every rule whose files match.
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        core-indicator:
+          files: ["**/app/indicator/{**/,}*.go", "!$test"]
+          list-mode: strict
+          allow: [$gostd, td-alerts/app/indicator]
+        core-condition:
+          files: ["**/app/condition/{**/,}*.go", "!$test"]
+          list-mode: strict
+          allow: [$gostd, td-alerts/app/condition, td-alerts/app/indicator]
+        no-io:
+          # $gostd allows the whole standard library, so I/O is denied in a lax list.
+          files: ["**/app/condition/{**/,}*.go", "**/app/indicator/{**/,}*.go", "**/app/*/domain/{**/,}*.go", "!$test"]
+          list-mode: lax
+          deny:
+            - pkg: database/sql
+              desc: "the core and domains do no SQL"
+            - pkg: net
+              desc: "the core and domains do no network I/O"
+            - pkg: os
+              desc: "the core and domains do no I/O"
+            - pkg: syscall
+              desc: "the core and domains do no I/O"
+        domain:
+          files: ["**/app/*/domain/{**/,}*.go", "!$test"]
+          list-mode: strict
+          allow:
+            - $gostd
+            - td-alerts/app/condition
+            - td-alerts/app/indicator
+            - td-alerts/app/platform/apperr
+            # modules
+            - td-alerts/app/alerts/domain
+            - td-alerts/app/daily/domain
+            - td-alerts/app/marketdata/domain
+            - td-alerts/app/news/domain
+            - td-alerts/app/rules/domain
+            - td-alerts/app/stream/domain
+        service:
+          files: ["**/app/*/service/{**/,}*.go", "!$test"]
+          list-mode: lax
+          deny:
+            - pkg: github.com/gin-gonic
+              desc: "services do not know HTTP; controllers do"
+            - pkg: database/sql
+              desc: "services reach storage through their ports"
+            - pkg: github.com/ncruces
+              desc: "services reach storage through their ports"
+            - pkg: github.com/prometheus
+              desc: "declare a small metrics interface; app/platform/metrics implements it"
+            - pkg: td-alerts/app/api
+              desc: "generated web types belong to controllers"
+            - pkg: td-alerts/app/platform/sqlite
+              desc: "services reach storage through their ports"
+            - pkg: td-alerts/app/marketdata/client
+              desc: "an adapter: declare a port in the service"
+            - pkg: github.com/coder/websocket
+              desc: "the feed is a worker; declare a port in the service"
+            - pkg: td-alerts/app/server
+              desc: "services do not know the web server"
+            - pkg: td-alerts/app/cli
+              desc: "app/cli assembles services, not the other way round"
+            - pkg: td-alerts/app/platform/metrics
+              desc: "declare a small metrics interface; app/platform/metrics implements it"
+            # modules
+            - pkg: td-alerts/app/alerts/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/alerts/repository
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/alerts/worker
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/daily/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/daily/repository
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/daily/worker
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/marketdata/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/marketdata/repository
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/marketdata/worker
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/news/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/news/repository
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/news/worker
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/rules/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/rules/repository
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/rules/worker
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/stream/controller
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/stream/repository
+              desc: "an adapter: declare a port in the service"
+            - pkg: td-alerts/app/stream/worker
+              desc: "an adapter: declare a port in the service"
+        platform:
+          files: ["**/app/platform/**/*.go"]
+          list-mode: lax
+          allow: [td-alerts/app/platform/]
+          deny:
+            - pkg: td-alerts/app/
+              desc: "platform packages never import modules"
+        shared-repositories:
+          # Insert and SaveState join other modules' transactions; only these use them.
+          files:
+            - "**/app/**/*.go"
+            - "!**/app/alerts/repository/{**/,}*.go"
+            - "!**/app/rules/repository/{**/,}*.go"
+            - "!**/app/stream/repository/{**/,}*.go"
+            - "!**/app/daily/repository/{**/,}*.go"
+            - "!**/app/news/repository/{**/,}*.go"
+            - "!**/app/cli/{**/,}*.go"
+          list-mode: lax
+          deny:
+            - pkg: td-alerts/app/alerts/repository
+              desc: "only the stream, daily and news repositories and app/cli use it"
+            - pkg: td-alerts/app/rules/repository
+              desc: "only the stream, daily and news repositories and app/cli use it"
+        app-no-stub:
+          files: ["**/app/**/*.go", "!$test"]
+          list-mode: lax
+          deny:
+            - pkg: td-alerts/internal/tdstub
+              desc: "the Twelve Data stub is for tests and local runs only"
+        stub-no-app:
+          files: ["**/internal/tdstub/{**/,}*.go"]
+          list-mode: lax
+          deny:
+            - pkg: td-alerts/app
+              desc: "the stub stands alone: it must not reuse the code it tests"
