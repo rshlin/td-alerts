@@ -253,6 +253,48 @@ func TestBusyStreamEndsWithItsRequest(t *testing.T) {
 	}
 }
 
+func TestStreamEndsWhenItHasDeliveredACompleteJournal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		complete, finish := context.WithCancel(t.Context())
+		f := newFeed()
+		d := streamDeps(f)
+		d.Complete = complete
+		var want strings.Builder
+		burst := func() { // more than one write
+			f.append("u1", slices.Repeat([]int64{1}, 4000)...)
+			for seq := f.seq - 3999; seq <= f.seq; seq++ {
+				want.WriteString(frameOf(seq, "u1"))
+			}
+		}
+		flushes := 0
+		d.RecordLatency = func([]int64, int64) {
+			if flushes++; flushes == 1 { // the busy stream is behind when the journal ends
+				burst()
+				finish()
+			}
+		}
+		h := New(d)
+		// The second stream is idle when the journal ends, the third one starts later.
+		busy, idle, late := httptest.NewRecorder(), httptest.NewRecorder(), httptest.NewRecorder()
+		get := func(query string) *http.Request {
+			return httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/alerts/stream"+query, http.NoBody)
+		}
+		ended := make(chan struct{})
+		go func() { h.ServeHTTP(idle, get("?owner=u2")); close(ended) }()
+		synctest.Wait()
+		burst()
+		h.ServeHTTP(busy, get("?last_event_id=0"))
+		<-ended
+		h.ServeHTTP(late, get("?last_event_id=0"))
+		if busy.Body.String() != want.String() || late.Body.String() != want.String() {
+			t.Errorf("busy stream got %d bytes, late one %d, want %d", busy.Body.Len(), late.Body.Len(), want.Len())
+		}
+		if idle.Body.Len() != 0 {
+			t.Errorf("idle stream got %q", idle.Body)
+		}
+	})
+}
+
 func TestStreamRejections(t *testing.T) {
 	f := newFeed()
 	d := streamDeps(f)

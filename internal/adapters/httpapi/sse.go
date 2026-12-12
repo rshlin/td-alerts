@@ -37,7 +37,7 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	cursor := a.Journal.Open(owner, last, hasLast)
 	defer cursor.Close()
-	_ = newStream(w, cursor, a.RecordLatency).run(r.Context())
+	_ = newStream(w, cursor, a.RecordLatency).run(r.Context(), a.Complete)
 }
 
 // lastEventID prefers the header: EventSource sends it on a reconnect to a URL
@@ -88,23 +88,35 @@ func newStream(w http.ResponseWriter, c ports.Cursor, record func([]int64, int64
 	}
 }
 
-// run returns when ctx is done or a write fails.
-func (s *stream) run(ctx context.Context) error {
+// run returns when ctx is done, when a write fails, or at the end of a complete
+// journal.
+func (s *stream) run(ctx, complete context.Context) error {
 	if err := s.flush(); err != nil {
 		return err
 	}
 	for {
+		// If complete ends while Next waits, Next may miss an append just before it.
+		// So the stream ends only after a round that started later.
+		last := complete.Err() != nil
 		// One timeout serves all calls of Next until it expires, which keeps it off
 		// the firing path. A busy stream can so get a heartbeat in its first pause.
 		idle, cancel := context.WithTimeout(ctx, heartbeat)
+		unhook := context.AfterFunc(complete, cancel)
 		var err error
 		// Next ignores ctx while it has data, so a busy stream must check it here.
 		for err == nil && ctx.Err() == nil {
 			err = s.deliver(idle)
 		}
+		unhook()
 		cancel()
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) {
+			if last {
+				return nil
+			}
+			continue
 		}
 		if !errors.Is(err, context.DeadlineExceeded) {
 			return err

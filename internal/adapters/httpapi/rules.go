@@ -69,6 +69,14 @@ type ackJSON struct {
 	SymbolN  map[string]uint64 `json:"symbol_n,omitempty"`
 }
 
+func encodeAck(ack *domain.RuleAck) ackJSON {
+	out := ackJSON{ID: ack.RuleID, N: ack.N, SymbolN: ack.SymbolN}
+	if ack.HasBaseline {
+		out.Baseline = &ack.Baseline
+	}
+	return out
+}
+
 func (a *api) createRules(w http.ResponseWriter, r *http.Request) {
 	rules, err := decodeRules(http.MaxBytesReader(w, r.Body, maxRulesBody), a.TSResolution)
 	if err != nil {
@@ -100,16 +108,12 @@ func (a *api) createRules(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := make([]ackJSON, len(rules))
 	for i, rule := range rules {
-		reply[i].ID = rule.ID
 		ack := byID[rule.ID]
 		if ack == nil {
 			writeError(w, http.StatusInternalServerError, fmt.Errorf("rule %d: no ack for %s", i, rule.ID))
 			return
 		}
-		reply[i].N, reply[i].SymbolN = ack.N, ack.SymbolN
-		if ack.HasBaseline {
-			reply[i].Baseline = &ack.Baseline
-		}
+		reply[i] = encodeAck(ack)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rules": reply})
 }
@@ -135,14 +139,15 @@ func (a *api) deleteRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err)
 		return
 	}
+	var ack domain.RuleAck
 	if err == nil {
-		err = a.Rules.DeleteRule(ctx, owner, id)
+		ack, err = a.Rules.DeleteRule(ctx, owner, id)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, map[string]any{"rules": []ackJSON{encodeAck(&ack)}})
 }
 
 // decodeRules reads one rule or an array of rules. Errors name the index of the
