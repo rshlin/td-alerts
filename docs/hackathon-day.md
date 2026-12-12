@@ -13,12 +13,14 @@ can rely on in [rule-api.md](rule-api.md).
 | handle repeated or late ticks | [5. Duplicates and disorder](#5-duplicates-and-disorder) |
 | show it | [6. The demo](#6-the-demo) |
 | freeze | [7. The last hour](#7-the-last-hour) |
-| copy code for TCP, UDP, a file, POST, CSV | [8. Snippets](#8-snippets) |
+| copy code for TCP, UDP, a file, POST, a JSON envelope, CSV | [8. Snippets](#8-snippets) |
 
 **Eight traps**
 
 1. Use `127.0.0.1:8080`, never `localhost:8080`: Caddy listens there over IPv6 and answers
-   404. For other machines use a free port: `HTTP_ADDR=0.0.0.0:8090`. `:8080` does not start.
+   404. For other machines use a free port: `HTTP_ADDR=0.0.0.0:8095`. `:8080` does not start.
+   Not 8090: OrbStack has it on 127.0.0.1, so the engine starts, but local requests get
+   OrbStack's 404. Before you take a port, `lsof -nP -iTCP:8095 -sTCP:LISTEN` must be empty.
 2. Rules stay in `var/rules.db`. A test with 100,000 rules comes back at the next start.
    Use one file per purpose: `RULES_DB=var/demo.db`. A new file name is a clean start.
 3. Latency in `/stats` counts from receipt to flush, **since the start**. Alerts that were
@@ -28,11 +30,12 @@ can rely on in [rule-api.md](rule-api.md).
 4. After one `cmd/flood` run, restart the engine before the next run. The second run sends
    the same old timestamps, so windows and cooldowns stand still.
 5. Time is the time **in the ticks**, not the clock. Nothing happens without a tick.
-6. The oracle needs the tick number `n`, which only our flood sends. On the live feed, rely
-   on `journal.fire_no_errors` = 0 and on rules you can check by eye.
+6. The tick number `n` comes from the feed, and only our flood sends it. Without it, `n` is 0
+   in every reply and every alert. Rules still start between two ticks, but the oracle cannot
+   check them: rely on `journal.fire_no_errors` = 0 and on rules you can check by eye.
 7. 12.12.2026 is a Saturday. Stock and forex markets are closed, so a live feed may send
    only crypto. Test with `BTC/USD` before you look for a bug.
-8. `go run` builds each time. Use `go build -o bin ./cmd/...` and `bin/td-alerts`.
+8. `go run` builds each time. Use `go build -o bin/ ./cmd/...` and `bin/td-alerts`.
 
 ## 1. The first 30 minutes
 
@@ -70,16 +73,21 @@ afterwards: `sed -n 's/^data: //p' var/feed.sse > var/feed.ndjson`. TCP:
 ```sh
 head -3 var/feed.ndjson
 # number of messages, values of event, all keys, number of symbols
-jq -cn '[inputs | if type=="array" then .[] else . end] | {messages: length,
+jq -Rcn '[inputs | fromjson? | if type=="array" then .[] else . end] | {messages: length,
   events: (group_by(.event) | map({(.[0].event|tostring): length}) | add),
   keys: (map(keys[]) | unique), symbols: (map(.symbol) | unique | length)}' var/feed.ndjson
 # per symbol, against the tick before: late, repeated, day_volume that fell
-jq -n '[inputs | if type=="array" then .[] else . end | select(.price)] | group_by(.symbol)
-  | map([range(1;length) as $i | [.[$i-1], .[$i]]]) | add
-  | {late: (map(select(.[1].timestamp < .[0].timestamp)) | length),
+jq -Rn '[inputs | fromjson? | if type=="array" then .[] else . end | select(.price)] | group_by(.symbol)
+  | map([range(1;length) as $i | [.[$i-1], .[$i]]]) | add // []
+  | {compared: length, late: (map(select(.[1].timestamp < .[0].timestamp)) | length),
      repeated: (map(select((.[0]|del(.n)) == (.[1]|del(.n)))) | length),
      volume_fell: (map(select(.[1].day_volume < .[0].day_volume)) | length)}' var/feed.ndjson
 ```
+
+Both skip lines that are not JSON, such as a last one that Ctrl-C has cut. `compared: 0` means
+that the names are others: change `.price`, `.symbol`, `.timestamp` and `.day_volume` in the
+second command, `.event` and `.symbol` in the first. If the ticks are inside an envelope,
+write `fromjson? | .data? |` for `fromjson? |`, with the name of its key.
 
 **Then answer these:**
 
@@ -93,6 +101,7 @@ jq -n '[inputs | if type=="array" then .[] else . end | select(.price)] | group_
 | Numbers as strings, `null`? | Strings work. `null` means absent, so `null` as `price` is malformed | |
 | Several ticks in one array? | Works, if the array is one message. **One bad element drops the whole array** | Watch `malformed` in `/stats` |
 | JSON over several lines, or objects without a line end? | Works in WebSocket, not in an HTTP stream | New framing, see section 2 |
+| Ticks inside an envelope, `{"type":"trade","data":[{"s":…}]}`? | Malformed, with `keys=["type" "data"]` in the log | Snippet [JSON envelope](#json-envelope) |
 | Other key names? | Malformed: `symbol`, `price`, `timestamp` are required | Section 3, "A decoder" |
 | `event` has another value than `price`? | No tick; `other_messages` grows | `interpret` in `scan.go`, `appendTick` in `stdjson.go` |
 | Symbol format? | Any text. Upper and lower case are the same. Rules must use the same spelling | |
@@ -121,7 +130,7 @@ program [`var/why/main.go`](#why-is-a-message-refused) from section 8, then
 ## 2. What they give us
 
 The engine takes a feed as `transport -> framing -> decoder`. Build first:
-`go build -o bin ./cmd/...`.
+`go build -o bin/ ./cmd/...`.
 
 | They give us | Transport, framing, decoder | Command |
 |---|---|---|
@@ -187,6 +196,7 @@ The interfaces are in `internal/ports/ports.go`. "Wire" means: `LoadSettings` in
 | they POST ticks to us | [snippet](#http-post-ingest) | a handler in `cmd/internal/service/service.go` that writes into one pipe | One pipe keeps the order. Do not call `Engine.Ingest` per request: that costs megabytes each time |
 | they connect to us by WebSocket | `serveWS` in `cmd/flood/server.go` for the handshake | a handler in `service.go`: hijack, then `Engine.Ingest(ctx, rw, framing)` | Read from the buffered reader that `Hijack` returns. `framing.WebSocket()` masks its replies, which only a client may do: add a variant that passes `false` to `AppendFrame` in `wsFramer.send`, or clients fail on a ping |
 | length prefix, or JSON without line ends | `internal/adapters/framing/ndjson.go` | `ports.Framing`, `ports.Framer`; wire | Keep state between calls; `advance == 0` means "more bytes". Add it to `TestFramersAgreeAtAnySplit` |
+| JSON with the ticks inside an envelope | [snippet](#json-envelope) | `ports.Decoder`; wire as for CSV | Change the names in one place. It also takes other key names |
 | CSV or another layout | [snippet](#csv) | `ports.Decoder`; wire in `newDecoder` in `service.go` and in the values of `DECODER` | Never keep `msg`, and never quote it in an error: errors are logged. `TS` is in **nanoseconds**. Set `FlagVolume`, `FlagBid`, `FlagAsk` for the fields that came |
 
 ## 3. Where to add
@@ -218,7 +228,8 @@ cheapest change, because the oracle uses the same code.
 10. `docs/semantics.md`, rule 4.
 
 If you forget step 2 or the `RegisterSeries` of step 3, `TestEveryConstantIsNamedAndImplemented`
-fails and `POST /rules` answers 400. Nothing tells you of a forgotten step 6.
+fails and `POST /rules` answers 400. Nothing tells you of a forgotten step 6. Without the name
+of step 9 the bench panics, not the engine.
 
 Proof: the oracle shares the series, so it **cannot** find a wrong formula. Add a slow,
 obvious version to `recompute` and the spec to the list in `TestWindowsMatchRecompute`
@@ -285,6 +296,7 @@ Proof: add a path to `cmd/flood/server.go` and a row to `TestFeedMatchesOracle`
   example `case "price", "p":`. That is all for `scan`. It then leaves its fast path, which
   knows only the documented keys. In `stdjson.go` change the names in `appendTick` too, or
   the fuzz test fails.
+- **Ticks inside an envelope:** a new package, see [JSON envelope](#json-envelope).
 - **Another layout:** a new package, see [CSV](#csv).
 
 Proof: a recorded message as a row in `TestDecodedValues`
@@ -346,7 +358,7 @@ Counters are totals since the start: look at the change, not at the value.
 | Subscription refused | log: `the feed reports a problem` | Symbol not in the plan, or wrong spelling | The log names the symbols. Change `FEED_SUBSCRIBE`, restart |
 | `malformed` grows a little | `malformed` | One odd message type, or one bad element in an array | The log line as above; for an array, record and run `why`. Other messages are not affected |
 | An alert is missing | `GET /rules?owner=X` | No such rule, or other spelling of symbol or owner. Owners are case-sensitive | Names of all symbols: `symbol_n` in the reply to `POST /rules?symbol_n=1` with a `*` rule. Without `?symbol_n=1` the reply has only their number, `symbols` |
-| An alert is missing | reply of `POST /rules` | `baseline` `null`: the series has no value yet. Otherwise the value was already past the level, and `crosses_up` needs to come from below | Use `is_above`, or wait |
+| An alert is missing | reply of `POST /rules` | `baseline` `null`: the series has no value yet; with `last` that means no tick of the symbol. `n` 0 says nothing if the feed sends no `n` (trap 6). Otherwise the value was already past the level, and `crosses_up` needs to come from below | Use `is_above`, or wait |
 | An alert is missing | `firings` grows, the client gets nothing | Stream without `owner` starts at the present; or another `owner` | `?owner=X` |
 | An alert is missing | `tick_ts` does not move | Cooldown and windows use feed time | Trap 5 |
 | An alert is missing | `wildcard_overflow` > 0 | More symbols on a shard than `MAX_SYMBOLS` | Raise it |
@@ -407,7 +419,7 @@ latency. The place would be the router, `internal/app/router.go`.
 - [ ] No sleep: `caffeinate -dims` in a spare terminal. Notifications off.
 - [ ] Terminal font large. Browser at `http://127.0.0.1:8080/`.
 - [ ] Nothing left from tests: `lsof -nP -iTCP:8080 -iTCP:9100 -sTCP:LISTEN` may show only Caddy.
-- [ ] `go build -o bin ./cmd/...`, and one full rehearsal with a clock.
+- [ ] `go build -o bin/ ./cmd/...`, and one full rehearsal with a clock.
 
 Choose the rate from [bench.md](bench.md), well below the maximum. The commands were tried with
 20,000 ticks/s. Four terminals, all in the repository. Type nothing by hand.
@@ -430,11 +442,17 @@ curl -sN 'http://127.0.0.1:8080/alerts/stream?owner=demo' > var/all.sse
 small log makes the last part quick.
 
 **0:45 Rules in the middle of the flood.** Terminal D. "The reply names the exact tick
-after which the rule is live. Nothing stopped." Alerts and latency appear on the page. Make
-one more rule in the form on the page, for example `S0000` crosses 125.
+after which the rule is live, `n`, and the price there, `baseline`. Nothing stopped."
 
 ```sh
-scripts/rules.sh demo | head -c 300
+scripts/rules.sh add demo S0000 crosses 125
+```
+
+Then two rules on all symbols; their reply has only the number of symbols. Alerts and latency
+appear on the page. Make one more rule in the form on the page, for example `S0001` crosses 125.
+
+```sh
+scripts/rules.sh demo
 ```
 
 Speak about the latency now or after the next step, which does not change it (trap 3). The
@@ -506,7 +524,7 @@ If something fails: the oracle run alone is a full demo and needs neither flood 
 2. **18:25** Commit. Make a known good point, and keep its programs:
 
    ```sh
-   go build -o bin ./cmd/... && git tag good-1 && mkdir -p var/good && cp bin/td-alerts bin/flood bin/bench var/good/
+   go build -o bin/ ./cmd/... && git tag good-1 && mkdir -p var/good && cp bin/td-alerts bin/flood bin/bench var/good/
    ```
 
 3. **18:30 Profile-guided build.** Start the flood and the engine as on the day, with rules and
@@ -514,7 +532,7 @@ If something fails: the oracle run alone is a full demo and needs neither flood 
 
    ```sh
    curl -s -o cmd/td-alerts/default.pgo 'http://127.0.0.1:8080/debug/pprof/profile?seconds=30'
-   go build -o bin ./cmd/td-alerts               # uses the file by itself; about 15 s
+   go build -o bin/ ./cmd/td-alerts               # uses the file by itself; about 15 s
    go version -m bin/td-alerts | grep pgo        # must show the file
    ```
 
@@ -702,6 +720,74 @@ feed.Go(func() { _ = s.Engine.Ingest(ctx, s.pushed, framing.NDJSON()) })
 ```
 
 The body is one message per line. 202 means that the engine has read it, not that it was valid.
+
+### JSON envelope
+
+`internal/adapters/decoder/envelope/envelope.go`, for `{"type":"trade","data":[{"s":"A","p":1.5,"t":1797084000123}]}`,
+also with one object as `data`:
+
+```go
+// Package envelope decodes ticks that are inside another JSON object.
+package envelope
+
+import (
+	"encoding/json"
+	"errors"
+
+	"td-alerts/internal/adapters/decoder"
+	"td-alerts/internal/adapters/decoder/scan"
+	"td-alerts/internal/domain"
+	"td-alerts/internal/ports"
+)
+
+var errLayout = errors.New("envelope: not an object, or its data is not one or more objects")
+
+// object is a map because struct fields would match "t" and "T" alike.
+type object = map[string]json.RawMessage
+
+type envelope struct{ ticks ports.Decoder }
+
+// New returns a decoder for one goroutine.
+func New(opts decoder.Options) ports.Decoder { return envelope{scan.New(opts)} }
+
+func (e envelope) Decode(dst *domain.Batch, msg []byte) error {
+	var outer object
+	if json.Unmarshal(msg, &outer) != nil {
+		return errLayout
+	}
+	data := outer["data"]
+	if len(data) == 0 || string(data) == "null" { // a heartbeat or a status
+		return nil
+	}
+	if data[0] != '[' {
+		data = append(append([]byte("["), data...), ']')
+	}
+	var theirs []object
+	if json.Unmarshal(data, &theirs) != nil {
+		return errLayout
+	}
+	ours := make([]object, len(theirs))
+	for i, t := range theirs {
+		// Our name on the left, theirs on the right. Also possible: exchange, bid, ask,
+		// day_volume (cumulative), n.
+		ours[i] = object{"symbol": t["s"], "price": t["p"], "timestamp": t["t"]}
+	}
+	plain, err := json.Marshal(ours)
+	if err != nil {
+		return errLayout
+	}
+	return e.ticks.Decode(dst, plain)
+}
+```
+
+`scan` then reads the values, so all forms of numbers and timestamps work. If the symbol is
+outside, write `outer["symbol"]` for `t["s"]`. If other messages have `data` too, return `nil`
+for them: `if string(outer["type"]) != "\"trade\"" { return nil }`.
+
+In `service.go`, at the top of `newDecoder` after `opts`:
+`if s.Decoder == "envelope" { return func() ports.Decoder { return envelope.New(opts) } }`.
+In `settings.go`: `env.oneOf("DECODER", "scan", "stdjson", "envelope")`. Start with `DECODER=envelope`.
+One message with one tick takes about 3 µs, so a connection can take some 300,000 a second at most.
 
 ### CSV
 

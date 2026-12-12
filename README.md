@@ -62,7 +62,8 @@ ratio of two series (`pair`) and extra conditions (`all`).
 - **Order.** The alerts of one symbol come in the order of its ticks. There is no defined
   order between symbols, or between different rules on one tick (20).
 - **Rules change at an exact tick.** The reply to `POST /rules` names the last tick before
-  the rule; the next one can fire it (9, 11).
+  the rule; the next one can fire it (9, 11). The number `n` of a tick comes from the feed: if
+  the feed sends none, `n` is 0 in all replies and alerts, and rules still start between two ticks.
 - **A stuck client cannot stop the engine for long.** A client that does not take a write
   (up to 256 KiB) within 5 s is disconnected (25).
 
@@ -94,7 +95,8 @@ The last line must be `CLEAN`.
 ## API by example
 
 ```sh
-# Create a rule. The reply has its id, the present value and the tick number n.
+# Create a rule. The reply has its id, the present value and the tick number n,
+# which is 0 if the feed does not number its ticks.
 curl -X POST 127.0.0.1:8080/rules -H 'Idempotency-Key: my-1' -d '{
   "owner": "u1", "symbol": "S0000", "series": {"kind": "last"},
   "mode": "crosses", "level": 125, "rearm": "every"}'

@@ -5,7 +5,8 @@ firings a rule produces is defined in [semantics.md](semantics.md).
 
 - **200** means that the change is stored and in effect on every shard. `rules` has one
   ack per rule, in the order of the request, with the tick from which on the change is in
-  effect: [semantics.md](semantics.md), rules 11, 18 and 30. For a rule on `*` the ack
+  effect: [semantics.md](semantics.md), rules 11, 18 and 30. The feed numbers the ticks: if it
+  does not, `n` is 0 everywhere. For a rule on `*` the ack
   has the number of `symbols` that the rule evaluates so far. With `?symbol_n=1` it also
   has `symbol_n`, the `n` of each of them: this can be many megabytes.
 - **400** means that the request is wrong and nothing was changed. It names the rule and
