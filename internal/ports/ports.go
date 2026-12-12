@@ -61,7 +61,21 @@ type Journal interface {
 	// Open starts a cursor; owner "" means all owners. docs/semantics.md, rules 22
 	// and 23, defines the start position.
 	Open(owner string, lastEventID uint64, hasLast bool) Cursor
+	// OpenLossy starts a cursor over all owners at the current head. It never holds
+	// the log: when it falls behind it skips to the newest firings without a resync.
+	OpenLossy() (Cursor, error)
 	// Owner interns name. Only the first call for a name registers the owner's
 	// cursor, at the current head.
 	Owner(name string) uint32
+	// Stats may be called by anyone at any time.
+	Stats() JournalStats
+}
+
+// JournalStats is a snapshot of a Journal's state and counters.
+type JournalStats struct {
+	LogBytes     int64  // memory held by the log
+	Evicted      uint64 // firings no longer in the log
+	Resyncs      uint64 // resync events handed to cursors
+	BlockedNs    int64  // how long Append has waited for cursors
+	GraceHolders int    // owners without a connection and stalled cursors, within their grace period
 }
