@@ -1,34 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore, type PointerEvent } from 'react';
 
-import { httpApi } from './api/client';
+import type { DeskStore } from './desk/store';
+import { Desk } from './ui/Desk';
+import { Enter } from './ui/Enter';
 
-const api = httpApi();
+const RELEASES = ['pointerup', 'pointercancel', 'contextmenu', 'blur'];
 
-function statusText(reason: string | null) {
-  if (reason === null) return 'Connecting';
-  return reason ? `Not live: ${reason}` : 'Live';
-}
+export function App({ store }: { store: DeskStore }) {
+  const desk = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const unseen = desk.fresh.size;
 
-export function App() {
-  const [reason, setReason] = useState<string | null>(null);
+  useEffect(() => store.start(), [store]);
 
   useEffect(() => {
-    let current = true;
-    void api
-      .ready()
-      .catch(() => 'the engine does not answer')
-      .then((next) => {
-        if (current) setReason(next);
-      });
+    document.title = unseen ? `(${unseen}) Alerts` : 'Alerts';
+  }, [unseen]);
+
+  useEffect(() => {
+    for (const name of RELEASES) window.addEventListener(name, store.press.up);
     return () => {
-      current = false;
+      for (const name of RELEASES) window.removeEventListener(name, store.press.up);
     };
-  }, []);
+  }, [store]);
+
+  function press(e: PointerEvent) {
+    if (e.button === 0 && !e.ctrlKey) store.press.down();
+  }
 
   return (
-    <main>
-      <h1 className="page-title">Alerts</h1>
-      <p role="status">{statusText(reason)}</p>
-    </main>
+    <div className="td" onPointerDown={press}>
+      {desk.user ? (
+        <Desk key={desk.user} desk={desk} store={store} />
+      ) : (
+        <Enter onEnter={store.enter} />
+      )}
+    </div>
   );
 }

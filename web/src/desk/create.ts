@@ -24,6 +24,7 @@ export function createCreate(desk: DeskState, api: DeskApi) {
     const status = statusOf(error);
     const message = messageOf(error);
     if (status === 400) return { kind: 'refused', message };
+    if (status >= 500) desk.watchRules();
     if (status) return { kind: 'failed', message, pending: status < 500 ? null : pending };
     // why: no answer does not mean "not done", so the rules are read before anything is said
     const rules = await api.listRules(desk.live.user).catch(() => null);
@@ -34,19 +35,19 @@ export function createCreate(desk: DeskState, api: DeskApi) {
     return { kind: rules ? 'missing' : 'unknown', pending };
   }
 
-  async function create(rule: RuleInput, earlier: Pending | null): Promise<Created> {
+  function afterFailedLook(error: unknown, pending: Pending): Created {
+    desk.watchRules();
+    // invariant: only an answer to the create itself may clear `pending`
+    return statusOf(error)
+      ? { kind: 'failed', message: messageOf(error), pending }
+      : { kind: 'unknown', pending };
+  }
+
+  async function send(rule: RuleInput, before: Set<string>): Promise<Created> {
     const here = desk.guard();
     const { user } = desk.live;
-    let known = desk.live.rules;
-    let pending = earlier ?? { before: new Set<string>(), rule };
+    const pending = { before, rule };
     try {
-      if (earlier) {
-        known = await api.listRules(user);
-        if (!here()) return STALE;
-        const id = desk.settle(earlier, known);
-        if (id) return settledAs(earlier, rule, id);
-      }
-      pending = { before: earlier?.before ?? new Set(known.map((r) => r.rule_id)), rule };
       const { rule_id: id } = await api.createRule(user, rule);
       const made = { name: '', ...rule, rule_id: id };
       const rules = await api.listRules(user).catch(() => [...desk.live.rules, made]);
@@ -56,6 +57,20 @@ export function createCreate(desk: DeskState, api: DeskApi) {
     } catch (error) {
       return here() ? afterFailure(error, pending, rule) : STALE;
     }
+  }
+
+  async function create(rule: RuleInput, earlier: Pending | null): Promise<Created> {
+    if (!earlier) return send(rule, new Set(desk.live.rules.map((r) => r.rule_id)));
+    const here = desk.guard();
+    try {
+      const known = await api.listRules(desk.live.user);
+      if (!here()) return STALE;
+      const id = desk.settle(earlier, known);
+      if (id) return settledAs(earlier, rule, id);
+    } catch (error) {
+      return here() ? afterFailedLook(error, earlier) : STALE;
+    }
+    return send(rule, earlier.before);
   }
 
   return create;

@@ -32,3 +32,7 @@ export const day = (iso: string) =>
     ...LONG,
     timeZone: 'UTC',
   });
+
+/** To the minute, for "Not live since …". */
+export const since = (iso: string, now: Date) =>
+  sameDay(iso, now) ? clock(iso).slice(0, 5) : when(iso, now);

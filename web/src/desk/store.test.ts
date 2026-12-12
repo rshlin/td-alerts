@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
+import { ApiError } from '../api/client';
 import { alertAt, fakeEngine, noAnswer, ruleInput } from '../testing/fake-engine';
 import { memoryStorage, type Storage2 } from './storage';
 import { createDeskStore } from './store';
@@ -117,6 +118,22 @@ test('a create without an answer, sent again, makes one rule', async () => {
   engine.trouble.listRules = {};
   expect(await store.create(ruleInput(1), first.pending)).toEqual({ kind: 'created', id: 'r1' });
   expect(engine.rules.anna).toHaveLength(1);
+});
+
+test('a failed look at the rules before a retry keeps the create that got no answer', async () => {
+  const engine = fakeEngine();
+  const { store, stop } = openDesk(engine);
+  await wait(0);
+  stop();
+  engine.trouble.createRule = { lost: true };
+  engine.trouble.listRules = { fail: noAnswer() };
+  const first = await store.create(ruleInput(1), null);
+  if (first.kind !== 'unknown') throw new Error(first.kind);
+
+  engine.trouble.listRules = { fail: new ApiError(400, 'no') };
+  const { pending } = first;
+  expect(await store.create(ruleInput(1), pending)).toMatchObject({ kind: 'failed', pending });
+  expect(engine.count('createRule')).toBe(1);
 });
 
 test.each([

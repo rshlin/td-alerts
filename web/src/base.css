@@ -1,6 +1,38 @@
+html,
+body,
+#root {
+  height: 100%;
+}
+
 body {
   margin: 0;
   background: rgb(var(--background));
   color: rgb(var(--foreground));
   font-family: var(--font-sans);
+}
+
+.td-bone {
+  width: var(--w);
+}
+
+.td-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: rgb(var(--background));
+}
+
+.td .td-to-top {
+  padding: 0 0.625rem;
+  font-size: 0.75rem;
+}
+
+.td-drawer-body > p {
+  overflow-wrap: anywhere;
+}
+
+/* Beside the page and over it: as scroll anchors they would let the rows move. */
+.td-head,
+.app-nav {
+  overflow-anchor: none;
 }

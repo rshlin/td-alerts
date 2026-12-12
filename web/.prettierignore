@@ -2,3 +2,4 @@ package-lock.json
 src/api/schema.d.ts
 dist/
 coverage/
+test-results/
