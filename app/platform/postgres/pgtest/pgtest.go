@@ -43,6 +43,11 @@ func Main(m *testing.M) {
 }
 
 func run(m *testing.M) int {
+	// The image is public: an empty auth config keeps testcontainers away from the
+	// credential helpers of ~/.docker/config.json, which can prompt or stall.
+	if _, ok := os.LookupEnv("DOCKER_AUTH_CONFIG"); !ok {
+		_ = os.Setenv("DOCKER_AUTH_CONFIG", "{}")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	ctr, err := tcpostgres.Run(ctx, image,
 		tcpostgres.WithDatabase("tdalerts"),
@@ -104,7 +109,7 @@ func Open(t *testing.T) (write, read *sql.DB, reopen func() (write, read *sql.DB
 	open := func() (*sql.DB, *sql.DB) {
 		t.Helper()
 		var err error
-		db, err = pgplatform.Open(context.Background(), dsn, maxConns)
+		db, err = pgplatform.Open(t.Context(), dsn, maxConns)
 		if err != nil {
 			t.Fatalf("pgtest: %v", err)
 		}
