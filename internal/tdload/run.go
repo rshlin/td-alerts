@@ -90,7 +90,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) error {
 		return err
 	}
 	logf := func(format string, a ...any) {
-		fmt.Fprintf(out, "%s "+format+"\n", append([]any{time.Now().Format(time.TimeOnly)}, a...)...)
+		_, _ = fmt.Fprintf(out, "%s "+format+"\n", append([]any{time.Now().Format(time.TimeOnly)}, a...)...)
 	}
 	stub, err := StartStub(cfg.Samples, cfg.StubAddr, cfg.Credits, cfg.Live)
 	if err != nil {
@@ -248,7 +248,7 @@ func Run(ctx context.Context, cfg Config, out io.Writer) error {
 	rep.CPUTop = pprofTop(filepath.Join(dir, "cpu.pprof"))
 	rep.HeapTop = pprofTop(filepath.Join(dir, "heap.pprof"))
 	text := rep.Text()
-	fmt.Fprint(out, text)
+	_, _ = fmt.Fprint(out, text)
 	if err := os.WriteFile(filepath.Join(dir, "report.txt"), []byte(text), 0o644); err != nil {
 		return err
 	}

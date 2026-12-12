@@ -90,10 +90,3 @@ func (d *evalDriver) fail(msg string) {
 	d.lastErr = msg
 	d.mu.Unlock()
 }
-
-// snapshot returns the ticks accepted so far.
-func (d *evalDriver) accepted() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.ticks
-}

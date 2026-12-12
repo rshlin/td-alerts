@@ -88,8 +88,8 @@ func (p *process) stop(timeout time.Duration) error {
 		return err
 	case <-time.After(timeout):
 		_ = p.cmd.Process.Kill()
-		<-p.done
-		return fmt.Errorf("server did not stop within %s; killed", timeout)
+		killed := <-p.done
+		return fmt.Errorf("server did not stop within %s; killed: %v", timeout, killed)
 	}
 }
 
