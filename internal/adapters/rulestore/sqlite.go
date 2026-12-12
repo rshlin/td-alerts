@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -40,10 +41,11 @@ CREATE INDEX IF NOT EXISTS rules_by_owner ON rules (owner);`
 // there needs another upgrade here.
 const upgrade = `
 ALTER TABLE rules ADD COLUMN pair TEXT;
+ALTER TABLE rules ADD COLUMN conditions TEXT;
 PRAGMA user_version = 1;`
 
 const columns = `id, owner, version, symbol, series_kind, series_base, series_n,
-	series_window_ns, mode, level, rearm, cooldown_ns, pair`
+	series_window_ns, mode, level, rearm, cooldown_ns, pair, conditions`
 
 // Store implements ports.RuleStore.
 type Store struct{ db *sql.DB }
@@ -100,21 +102,22 @@ func (s *Store) Put(ctx context.Context, rules []*domain.Rule) error {
 		return fmt.Errorf("rule store: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	insert, err := tx.PrepareContext(ctx, `INSERT INTO rules (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO rules (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("rule store: %w", err)
 	}
 	defer func() { _ = insert.Close() }()
 	for _, r := range rules {
-		var pair *string
-		if r.Pair != nil {
-			pair, err = encode(r.Pair)
-			if err != nil {
-				return fmt.Errorf("rule store: put %s: %w", r.ID, err)
-			}
+		pair, err := encode(r.Pair, r.Pair != nil)
+		if err != nil {
+			return fmt.Errorf("rule store: put %s: %w", r.ID, err)
+		}
+		conditions, err := encode(r.All, len(r.All) > 0)
+		if err != nil {
+			return fmt.Errorf("rule store: put %s: %w", r.ID, err)
 		}
 		if _, err := insert.ExecContext(ctx, r.ID, r.Owner, r.Version, r.Symbol, r.Series.Kind, r.Series.Base, r.Series.N,
-			r.Series.Window, r.Mode, r.Level, r.Rearm, r.Cooldown, pair); err != nil {
+			r.Series.Window, r.Mode, r.Level, r.Rearm, r.Cooldown, pair, conditions); err != nil {
 			return fmt.Errorf("rule store: put %s: %w", r.ID, err)
 		}
 	}
@@ -124,10 +127,20 @@ func (s *Store) Put(ctx context.Context, rules []*domain.Rule) error {
 	return nil
 }
 
-func encode(v any) (*string, error) {
+// encode returns the value of a JSON column, NULL if the rule has none.
+func encode(v any, has bool) (column sql.NullString, err error) {
+	if !has {
+		return column, nil
+	}
 	b, err := json.Marshal(v)
-	s := string(b)
-	return &s, err
+	return sql.NullString{String: string(b), Valid: true}, err
+}
+
+func decode(column sql.NullString, v any) error {
+	if !column.Valid {
+		return nil
+	}
+	return json.Unmarshal([]byte(column.String), v)
 }
 
 // Delete implements ports.RuleStore.
@@ -161,15 +174,13 @@ func (s *Store) List(ctx context.Context, owner string) ([]*domain.Rule, error) 
 	var rules []*domain.Rule
 	for rows.Next() {
 		r := &domain.Rule{}
-		var pair []byte
+		var pair, conditions sql.NullString
 		if err := rows.Scan(&r.ID, &r.Owner, &r.Version, &r.Symbol, &r.Series.Kind, &r.Series.Base, &r.Series.N,
-			&r.Series.Window, &r.Mode, &r.Level, &r.Rearm, &r.Cooldown, &pair); err != nil {
+			&r.Series.Window, &r.Mode, &r.Level, &r.Rearm, &r.Cooldown, &pair, &conditions); err != nil {
 			return nil, fmt.Errorf("rule store: list: %w", err)
 		}
-		if pair != nil {
-			if err := json.Unmarshal(pair, &r.Pair); err != nil {
-				return nil, fmt.Errorf("rule store: list %s: %w", r.ID, err)
-			}
+		if err := errors.Join(decode(pair, &r.Pair), decode(conditions, &r.All)); err != nil {
+			return nil, fmt.Errorf("rule store: list %s: %w", r.ID, err)
 		}
 		rules = append(rules, r)
 	}

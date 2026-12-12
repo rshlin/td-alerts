@@ -41,6 +41,12 @@ func TestValidateRejectsUnevaluableRules(t *testing.T) {
 		{"pair with an sma of nothing", "pair.series.n", func(r *Rule) {
 			r.Pair = &PairSpec{OtherSymbol: "AAPL", Other: SeriesSpec{Kind: KindSMA}}
 		}},
+		{"most conditions", "", func(r *Rule) { r.All = make([]Condition, 8) }},
+		{"too many conditions", "all", func(r *Rule) { r.All = make([]Condition, 9) }},
+		{"condition with a NaN level", "all[1].level", func(r *Rule) { r.All = []Condition{{}, {Level: math.NaN()}} }},
+		{"condition on an ema of nothing", "all[0].series.n", func(r *Rule) {
+			r.All = []Condition{{Series: SeriesSpec{Kind: KindEMA}}}
+		}},
 		{"cooldown", "cooldown", func(r *Rule) { r.Rearm, r.Cooldown = Cooldown, resolution-1 }},
 	}
 	for _, tt := range tests {

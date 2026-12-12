@@ -33,7 +33,7 @@ type series struct {
 	sym     *symbol
 	values  Series
 	index   LevelIndex
-	users   int     // slots of live rules, finished ones included, and pairs
+	users   int     // slots of live rules, finished ones included, their conditions and pairs
 	pending []Entry // placed but not yet in the index
 }
 
@@ -98,12 +98,20 @@ func (s *Shard) rank(sym *symbol) {
 	s.insertPlaced()
 }
 
-// seriesOf returns the running series of sym with this spec or starts one.
-func (s *Shard) seriesOf(sym *symbol, spec SeriesSpec) *series {
+// find returns the running series with this spec, nil if there is none.
+func (sym *symbol) find(spec SeriesSpec) *series {
 	for _, ser := range sym.series {
 		if ser.spec == spec {
 			return ser
 		}
+	}
+	return nil
+}
+
+// seriesOf returns the running series of sym with this spec or starts one.
+func (s *Shard) seriesOf(sym *symbol, spec SeriesSpec) *series {
+	if ser := sym.find(spec); ser != nil {
+		return ser
 	}
 	values, err := NewSeries(spec)
 	if err != nil {

@@ -56,6 +56,8 @@ type Shard struct {
 
 	// finished collects `once` slots while a result of LevelIndex.Move is in use.
 	finished []uint32
+	// deferred holds conditional slots until all series have the latest tick.
+	deferred []deferredOffer
 	clocked  Tick   // a late tick with TS set to the symbol clock
 	tail     []byte // TickTail of the current event, empty until its first firing
 	scratch  []byte
@@ -90,6 +92,8 @@ type slot struct {
 	owner  uint32
 	mode   Mode
 	rearm  Rearm
+	// conditional says that rule.All is not empty.
+	conditional bool
 }
 
 const slotChunk = 4096
@@ -134,6 +138,12 @@ type event struct {
 	hasValue bool
 	up       bool
 	baseline bool
+	partial  bool // some series of the symbol may not have the tick yet
+}
+
+type deferredOffer struct {
+	slot uint32
+	event
 }
 
 // fires says whether m selects a value on the given side: a change to that side,
@@ -222,6 +232,9 @@ func (s *Shard) evaluate(sym *symbol) {
 			s.advance(ser, v, sym)
 		}
 	}
+	if len(s.deferred) > 0 {
+		s.offerDeferred()
+	}
 	if len(sym.pairs)+len(sym.pairedBy) > 0 {
 		s.evaluatePairs(sym)
 	}
@@ -248,6 +261,7 @@ func (s *Shard) offerAll(ser *series, crossed []uint32, v float64, up, baseline 
 	ev := event{
 		tick: &from.last, now: ser.clock(), recv: from.last.Recv,
 		value: v, hasValue: !ser.isPrice(), up: up, baseline: baseline,
+		partial: ser.pair == nil,
 	}
 	if from != ser.sym {
 		ev.by = from.name
@@ -257,14 +271,45 @@ func (s *Shard) offerAll(ser *series, crossed []uint32, v float64, up, baseline 
 			s.offer(id, &ev)
 		}
 	}
-	s.dropFinished(ser)
+	s.dropFinished()
 }
 
-// offer fires the slot if its mode and its rearm policy let it.
+func (s *Shard) offerDeferred() {
+	for i := range s.deferred {
+		d := &s.deferred[i]
+		d.partial = false
+		s.offer(d.slot, &d.event)
+	}
+	s.deferred = s.deferred[:0]
+	s.dropFinished()
+}
+
+// holds reports whether the conditions of the slot's rule are met by the latest values.
+func (sl *slot) holds() bool {
+	for i := range sl.rule.All {
+		c := &sl.rule.All[i]
+		v, ok := sl.series.sym.find(c.Series).index.Value()
+		if !ok || (v >= c.Level) != c.Above {
+			return false
+		}
+	}
+	return true
+}
+
+// offer fires the slot if its mode, its rearm policy and its conditions let it.
 func (s *Shard) offer(id uint32, ev *event) {
 	sl := s.slots.at(id)
 	if ev.now < sl.until || !sl.mode.fires(ev.up, ev.baseline) {
 		return
+	}
+	if sl.conditional {
+		if ev.partial {
+			s.deferred = append(s.deferred, deferredOffer{id, *ev})
+			return
+		}
+		if !sl.holds() {
+			return
+		}
 	}
 	switch sl.rearm {
 	case Once:
@@ -300,10 +345,11 @@ func (s *Shard) offer(id uint32, ev *event) {
 	}
 }
 
-// dropFinished takes the finished slots, all of them on ser, out of its index.
-func (s *Shard) dropFinished(ser *series) {
+// dropFinished takes the finished slots out of their indexes.
+func (s *Shard) dropFinished() {
 	for _, id := range s.finished {
-		ser.index.Remove(id, s.slots.at(id).rule.Level)
+		sl := s.slots.at(id)
+		sl.series.index.Remove(id, sl.rule.Level)
 	}
 	s.finished = s.finished[:0]
 }

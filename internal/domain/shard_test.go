@@ -206,6 +206,9 @@ func (e *naive) settle() {
 	for _, r := range e.rules {
 		for _, name := range e.evaluated(r) {
 			series[e.running(name, r.Series)] = true
+			for _, c := range r.All {
+				series[e.running(name, c.Series)] = true
+			}
 			if e.slots[[2]string{r.ID, name}] == nil {
 				e.slots[[2]string{r.ID, name}] = &naiveSlot{}
 			}
@@ -261,6 +264,10 @@ func (e *naive) step(r *domain.Rule, name, by string, recv int64) []string {
 		selected = (changed || baseline) && above
 	case domain.IsBelow:
 		selected = (changed || baseline) && !above
+	}
+	for _, c := range r.All {
+		s := e.symbols[name].series[c.Series]
+		selected = selected && s.produced && (s.value >= c.Level) == c.Above
 	}
 	switch {
 	case !selected,
@@ -483,6 +490,9 @@ func TestShardMatchesNaive(t *testing.T) {
 					r.Symbol = "*"
 				}
 				symbols[r.ID] = r.Symbol
+			}
+			for range rng.IntN(6) - 3 {
+				r.All = append(r.All, domain.Condition{Series: randomSeries(), Above: rng.IntN(2) == 0, Level: float64(rng.IntN(5))})
 			}
 			if r.Symbol != "*" && rng.IntN(2) == 0 {
 				r.Pair = &domain.PairSpec{
@@ -836,6 +846,10 @@ func TestApplyDoesNotAllocate(t *testing.T) {
 			const historyTicks = 64
 			shard, sink := newCountedShard(historyTicks)
 			rules := append(ladder("AAPL", 500, domain.Every), ladder("*", 500, domain.Every)...)
+			mean := domain.SeriesSpec{Kind: domain.KindSMA, N: 2}
+			for _, r := range rules[:250] {
+				r.All = []domain.Condition{{Series: mean, Above: true, Level: 100}}
+			}
 			rules = append(rules, &domain.Rule{
 				ID: "pair", Owner: "u1", Symbol: "MSFT", Pair: &domain.PairSpec{OtherSymbol: "AAPL"}, Level: -500, Rearm: domain.Every,
 			})

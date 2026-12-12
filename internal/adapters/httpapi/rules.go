@@ -38,6 +38,7 @@ var (
 		domain.IsAbove: "is_above", domain.IsBelow: "is_below",
 	}
 	opNames    = []string{domain.Diff: "diff", domain.Ratio: "ratio"}
+	sideNames  = []string{"below", "above"} // indexed by domain.Condition.Above
 	rearmNames = []string{domain.Once: "once", domain.Every: "every", domain.Cooldown: "cooldown"}
 )
 
@@ -55,15 +56,22 @@ type pairJSON struct {
 	Pair   json.RawMessage `json:"pair,omitempty"` // only to refuse it
 }
 
+type conditionJSON struct {
+	Series seriesJSON `json:"series"`
+	Mode   string     `json:"mode"`
+	Level  *float64   `json:"level"` // nil = missing
+}
+
 type ruleJSON struct {
-	Owner      string     `json:"owner"`
-	Symbol     string     `json:"symbol"`
-	Series     seriesJSON `json:"series"`
-	Pair       *pairJSON  `json:"pair,omitempty"`
-	Mode       string     `json:"mode"`
-	Level      *float64   `json:"level"` // nil = missing
-	Rearm      string     `json:"rearm"`
-	CooldownMS int64      `json:"cooldown_ms,omitempty"`
+	Owner      string          `json:"owner"`
+	Symbol     string          `json:"symbol"`
+	Series     seriesJSON      `json:"series"`
+	Pair       *pairJSON       `json:"pair,omitempty"`
+	Mode       string          `json:"mode"`
+	Level      *float64        `json:"level"` // nil = missing
+	Rearm      string          `json:"rearm"`
+	CooldownMS int64           `json:"cooldown_ms,omitempty"`
+	All        []conditionJSON `json:"all,omitempty"`
 }
 
 type storedRuleJSON struct {
@@ -232,6 +240,16 @@ func (j *ruleJSON) decode(tsResolution int64) (*domain.Rule, error) {
 		return nil, errors.New("level: must be given")
 	}
 	r.Level = *j.Level
+	if len(j.All) > domain.MaxConditions { // before a large array is decoded
+		return nil, fmt.Errorf("all: more than %d conditions", domain.MaxConditions)
+	}
+	for i := range j.All {
+		c, err := j.All[i].decode(fmt.Sprintf("all[%d]", i))
+		if err != nil {
+			return nil, err
+		}
+		r.All = append(r.All, c)
+	}
 	if r.Rearm != domain.Cooldown && cooldown != 0 {
 		return nil, fmt.Errorf("cooldown_ms: not used by rearm %q", j.Rearm)
 	}
@@ -261,6 +279,21 @@ func (j *pairJSON) decode() (*domain.PairSpec, error) {
 		return nil, err
 	}
 	return &domain.PairSpec{Op: domain.PairOp(op), OtherSymbol: upperASCII(j.Symbol), Other: other}, nil
+}
+
+func (j *conditionJSON) decode(field string) (c domain.Condition, err error) {
+	if c.Series, err = j.Series.decode(field + ".series"); err != nil {
+		return c, err
+	}
+	side, err := parseName(field+".mode", sideNames, j.Mode)
+	if err != nil {
+		return c, err
+	}
+	if j.Level == nil {
+		return c, fmt.Errorf("%s.level: must be given", field)
+	}
+	c.Above, c.Level = side == 1, *j.Level
+	return c, nil
 }
 
 // decode names the series field in its errors.
@@ -301,6 +334,14 @@ func encodeRule(r *domain.Rule) storedRuleJSON {
 	}}
 	if p := r.Pair; p != nil {
 		out.Pair = &pairJSON{Op: opNames[p.Op], Symbol: p.OtherSymbol, Series: encodeSeries(p.Other)}
+	}
+	for i := range r.All {
+		c := &r.All[i]
+		side := sideNames[0]
+		if c.Above {
+			side = sideNames[1]
+		}
+		out.All = append(out.All, conditionJSON{Series: encodeSeries(c.Series), Mode: side, Level: &c.Level})
 	}
 	return out
 }

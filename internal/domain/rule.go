@@ -43,6 +43,16 @@ type PairSpec struct {
 	Other       SeriesSpec
 }
 
+// Condition must hold at the moment a rule would fire.
+type Condition struct {
+	Series SeriesSpec // on the symbol that the rule is evaluated on
+	Above  bool       // the side of Level, see docs/semantics.md, rule 5
+	Level  float64
+}
+
+// MaxConditions limits Rule.All.
+const MaxConditions = 8
+
 // Rule is immutable once it has been sent to a shard.
 type Rule struct {
 	ID, Owner string
@@ -55,12 +65,20 @@ type Rule struct {
 	Level     float64
 	Rearm     Rearm
 	Cooldown  int64 // ns of event time, for Rearm == Cooldown
+	All       []Condition
 }
 
 // AllSeries yields the specs of all series that r needs.
 func (r *Rule) AllSeries() iter.Seq[SeriesSpec] {
 	return func(yield func(SeriesSpec) bool) {
-		_ = yield(r.Series) && r.Pair != nil && yield(r.Pair.Other)
+		if !yield(r.Series) || r.Pair != nil && !yield(r.Pair.Other) {
+			return
+		}
+		for i := range r.All {
+			if !yield(r.All[i].Series) {
+				return
+			}
+		}
 	}
 }
 
@@ -83,18 +101,32 @@ func (r *Rule) Validate(tsResolution int64) error {
 	if err := r.Series.validate("series", shortest); err != nil {
 		return err
 	}
-	if r.Pair == nil {
-		return nil
+	if r.Pair != nil {
+		switch {
+		case r.Symbol == anySymbol:
+			return errors.New("symbol: a pair needs one symbol, not a wildcard")
+		case r.Pair.OtherSymbol == "":
+			return errors.New("pair.symbol: must not be empty")
+		case r.Pair.OtherSymbol == anySymbol:
+			return errors.New("pair.symbol: a pair needs one symbol, not a wildcard")
+		}
+		if err := r.Pair.Other.validate("pair.series", shortest); err != nil {
+			return err
+		}
 	}
-	switch {
-	case r.Symbol == anySymbol:
-		return errors.New("symbol: a pair needs one symbol, not a wildcard")
-	case r.Pair.OtherSymbol == "":
-		return errors.New("pair.symbol: must not be empty")
-	case r.Pair.OtherSymbol == anySymbol:
-		return errors.New("pair.symbol: a pair needs one symbol, not a wildcard")
+	if len(r.All) > MaxConditions {
+		return fmt.Errorf("all: more than %d conditions", MaxConditions)
 	}
-	return r.Pair.Other.validate("pair.series", shortest)
+	for i := range r.All {
+		c := &r.All[i]
+		if math.IsNaN(c.Level) || math.IsInf(c.Level, 0) {
+			return fmt.Errorf("all[%d].level: must be finite", i)
+		}
+		if err := c.Series.validate(fmt.Sprintf("all[%d].series", i), shortest); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *SeriesSpec) validate(field string, shortest int64) error {

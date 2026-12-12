@@ -114,6 +114,7 @@ func TestRuleLifecycle(t *testing.T) {
 		{"owner":"u1","symbol":"X","series":{"kind":"ema","n":5},"mode":"is_above","level":-1,"rearm":"once"},
 		{"owner":"u1","symbol":"X","series":{"kind":"volume_sum","window_ms":1000},"mode":"is_below","level":9,"rearm":"once"},
 		{"owner":"u1","symbol":"X","series":{"kind":"last"},"pair":{"op":"ratio","symbol":"MSFT","series":{"kind":"sma","n":3}},
+			"all":[{"series":{"kind":"volume_sum","window_ms":1000},"mode":"above","level":500},{"series":{"kind":"last"},"mode":"below","level":0}],
 			"mode":"crosses","level":2,"rearm":"once"}]`
 	status, reply := call(t, http.MethodPost, url+"/rules", strings.NewReplacer("AAPL", "aapl", "MSFT", "msft").Replace(body))
 	if status != http.StatusOK {
@@ -143,6 +144,8 @@ func TestRuleLifecycle(t *testing.T) {
 		{Owner: "u1", Symbol: "X", Mode: domain.IsBelow, Level: 9, Series: domain.SeriesSpec{Kind: domain.KindVolumeSum, Window: second}},
 		{Owner: "u1", Symbol: "X", Level: 2, Pair: &domain.PairSpec{
 			Op: domain.Ratio, OtherSymbol: "MSFT", Other: domain.SeriesSpec{Kind: domain.KindSMA, N: 3},
+		}, All: []domain.Condition{
+			{Series: domain.SeriesSpec{Kind: domain.KindVolumeSum, Window: second}, Above: true, Level: 500}, {},
 		}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -187,6 +190,7 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 		valid = `{"owner":"u1","symbol":"A","series":{"kind":"last"},"mode":"crosses","level":1,"rearm":"once"}`
 		sma   = `{"owner":"u1","symbol":"A","series":{"kind":"sma","n":3},"mode":"crosses","level":1,"rearm":"once"}`
 		pair  = `{"owner":"u1","symbol":"A","series":{"kind":"last"},"pair":{"op":"diff","symbol":"B","series":{"kind":"sma","n":3}},"mode":"crosses","level":1,"rearm":"once"}`
+		all   = `{"owner":"u1","symbol":"A","series":{"kind":"last"},"all":[{"series":{"kind":"sma","n":3},"mode":"above","level":5}],"mode":"crosses","level":1,"rearm":"once"}`
 		pct   = `{"owner":"u1","symbol":"A","series":{"kind":"pct_change","window_ms":1000,"base":"min"},"mode":"crosses","level":1,"rearm":"once"}`
 	)
 	for _, c := range []struct{ rule, old, broken, field string }{
@@ -213,6 +217,11 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 		{pair, `"n":3`, `"n":0`, "pair.series.n"},
 		{pair, `"kind":"sma","n":3`, `"kind":"volume_sum","window_ms":999`, "pair.series.window_ms"},
 		{pair, `"n":3}`, `"n":3},"pair":{}`, "a pair of a pair"},
+		{all, `"mode":"above"`, `"mode":"crosses"`, "all[0].mode"},
+		{all, `,"level":5`, ``, "all[0].level"},
+		{all, `"n":3`, `"n":0`, "all[0].series.n"},
+		{all, `"kind":"sma","n":3`, `"kind":"volume_sum","window_ms":999`, "all[0].series.window_ms"},
+		{all, `"all":[`, `"all":[` + strings.Repeat(`{"series":{"kind":"last"},"mode":"below","level":1},`, 8), "all: more than 8"},
 	} {
 		broken := strings.Replace(c.rule, c.old, c.broken, 1)
 		status, reply := call(t, http.MethodPost, url+"/rules", "["+valid+","+broken+","+valid+"]")

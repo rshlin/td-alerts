@@ -263,3 +263,15 @@ log of firings lives in memory: it and its ids do not survive a restart.
     observer can predict only pairs that were added before the first tick of both symbols.
     *Example: AAPL is 100 and MSFT 90, in another shard, when `is_above` at L=5 is added on
     their `diff`. It fires on the next tick of MSFT, or at once in an engine with one shard.*
+31. **Conditions.** Each condition in `all` is a series of the symbol that the slot is on,
+    for a pair rule the primary one, with a level L and a side: `above` holds if the
+    latest value of the series is >= L, `below` if it is < L. Without a value neither
+    holds. At the moment the rule would fire, after the tick has reached all series of its
+    symbol, every condition must hold; otherwise the firing **does not happen**: it has no
+    `fire_no`, leaves a `once` unspent and starts no cooldown. Like a crossing inside a
+    cooldown (rule 16) it is not remembered: a condition that comes to hold later fires
+    nothing. The same goes for insertion firings.
+    *Example: `once`, `crosses_up` at L=100 with the condition `sma(2)` `above` 99, on
+    90, 100, 101, 95, 104: the crossing on the second tick is suppressed, as the mean is
+    95; nothing happens on the third, where the mean is 100.5; the rule fires on the fifth,
+    where it is 99.5, with `fire_no` 1.*

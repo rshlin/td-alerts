@@ -160,13 +160,16 @@ func (s *Shard) place(live *liveRule, i int, sym *symbol) *series {
 		ser = s.seriesOf(sym, r.Series)
 	}
 	ser.users++
+	for i := range r.All {
+		s.seriesOf(sym, r.All[i].Series).users++
+	}
 	if len(ser.pending) == 0 {
 		s.touched = append(s.touched, ser)
 	}
 	ser.pending = append(ser.pending, Entry{Level: r.Level, Slot: id})
 	*sl = slot{
 		rule: r, series: ser, fireNo: sl.fireNo, until: math.MinInt64,
-		owner: r.OwnerIdx, mode: r.Mode, rearm: r.Rearm,
+		owner: r.OwnerIdx, mode: r.Mode, rearm: r.Rearm, conditional: len(r.All) > 0,
 	}
 	return ser
 }
@@ -176,6 +179,9 @@ func (s *Shard) withdraw(id uint32) {
 	sl := s.slots.at(id)
 	sl.series.index.Remove(id, sl.rule.Level)
 	s.released = append(s.released, sl.series)
+	for i := range sl.rule.All {
+		s.released = append(s.released, sl.series.sym.find(sl.rule.All[i].Series))
+	}
 }
 
 // insertPlaced puts the placed slots into their indexes, with one Insert per index,
@@ -195,7 +201,7 @@ func (s *Shard) insertPlaced() {
 				ev.up = v >= e.Level
 				s.offer(e.Slot, &ev)
 			}
-			s.dropFinished(ser)
+			s.dropFinished()
 		}
 		ser.pending = nil
 	}

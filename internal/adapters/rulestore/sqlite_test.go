@@ -67,6 +67,10 @@ func TestStoreRoundTrip(t *testing.T) {
 		Op: domain.Ratio, OtherSymbol: "a \"B\" é",
 		Other: domain.SeriesSpec{Kind: domain.KindPctChange, Base: domain.BaseExact, Window: math.MaxInt64},
 	}
+	pair.All = []domain.Condition{
+		{Series: domain.SeriesSpec{Kind: domain.KindSMA, N: 3}, Above: true, Level: 0.1},
+		{Level: -math.MaxFloat64},
+	}
 	all = append(all, &pair)
 	// The directory does not exist, and the name has characters special in a URI.
 	path := filepath.Join(t.TempDir(), "var", "a?b%20#.db")
