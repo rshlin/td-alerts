@@ -26,21 +26,26 @@ func NewBook(maxIdle int) *Book {
 // zero) when it is new, and marks it as touched. Creating may evict symbols
 // without rules; their names are returned.
 func (b *Book) Get(name string, last time.Time) (*Symbol, []string) {
+	return b.get(name, last, 0)
+}
+
+// Pin marks one more rule on the symbol, creating the symbol when needed. A new
+// symbol is pinned before the bound is checked, so it never counts as idle.
+// Creating may evict symbols without rules; their names are returned.
+func (b *Book) Pin(name string, last time.Time) (*Symbol, []string) {
+	return b.get(name, last, 1)
+}
+
+func (b *Book) get(name string, last time.Time, pins int) (*Symbol, []string) {
 	b.seq++
 	if e, ok := b.items[name]; ok {
 		e.touched = b.seq
+		e.pins += pins
 		return e.sym, nil
 	}
-	e := &entry{sym: NewSymbol(name, last), touched: b.seq}
+	e := &entry{sym: NewSymbol(name, last), pins: pins, touched: b.seq}
 	b.items[name] = e
 	return e.sym, b.evict(name)
-}
-
-// Pin marks one more rule on the symbol, creating the symbol when needed.
-func (b *Book) Pin(name string, last time.Time) *Symbol {
-	sym, _ := b.Get(name, last)
-	b.items[name].pins++
-	return sym
 }
 
 // Unpin removes one rule from the symbol. The symbol may be evicted at once when

@@ -320,7 +320,7 @@ func TestBookNeverEvictsPinned(t *testing.T) {
 
 func TestBookKeepsStateOfPinnedSymbolAcrossGets(t *testing.T) {
 	b := NewBook(1)
-	s := b.Pin("P", time.Time{})
+	s, _ := b.Pin("P", time.Time{})
 	s.Track(Min1)
 	for i := range 20 {
 		b.Get(string(rune('a'+i)), time.Time{})
@@ -341,4 +341,116 @@ func apply(t *testing.T, sym *Symbol, tk Tick) []Candle {
 		t.Fatal(err)
 	}
 	return c
+}
+
+func TestRestoreKeepsBarsForLargerPeriodThanDefault(t *testing.T) {
+	rng := rand.New(rand.NewSource(3))
+	live := NewSymbol("BTC/USD", time.Time{})
+	ls := live.Track(Min1)
+	lf := &fakeSMA{n: 200}
+	ls.Attach("sma", lf, 200) // retention 2000
+	ts := t0
+	for range 2600 {
+		ts = ts.Add(time.Minute)
+		apply(t, live, Tick{Symbol: "BTC/USD", Price: rng.Float64() * 100, TS: ts})
+	}
+	stored := ls.Bars()
+	if len(stored) != 2000 {
+		t.Fatalf("stored %d bars, want 2000", len(stored))
+	}
+	restored := NewSeries("BTC/USD", Min1)
+	restored.Restore(stored)
+	if n := len(restored.Bars()); n != 2000 {
+		t.Fatalf("Restore kept %d bars, want 2000", n)
+	}
+	rf := &fakeSMA{n: 200}
+	restored.Attach("sma", rf, 200)
+	lv, _ := lf.Value("sma")
+	if rv, ok := rf.Value("sma"); !ok || rv != lv {
+		t.Errorf("restored sma = %v,%v, live %v", rv, ok, lv)
+	}
+	// More than the hard cap is cut to it.
+	big := NewSeries("BTC/USD", Min1)
+	big.Restore(make([]indicator.Bar, MaxRetention+10))
+	if n := len(big.Bars()); n != MaxRetention {
+		t.Errorf("kept %d, want %d", n, MaxRetention)
+	}
+}
+
+func TestRestartMidIntervalContinuesOpenCandle(t *testing.T) {
+	rng := rand.New(rand.NewSource(5))
+	var ticks []Tick
+	ts := t0
+	for range 400 {
+		ts = ts.Add(time.Duration(rng.Intn(25)) * time.Second)
+		ticks = append(ticks, Tick{Symbol: "BTC/USD", Price: math.Round(rng.Float64()*10000) / 100, TS: ts})
+	}
+	for _, cut := range []int{50, 123, 399} {
+		before := NewSymbol("BTC/USD", time.Time{})
+		bs := before.Track(Min1)
+		for _, tk := range ticks[:cut] {
+			apply(t, before, tk)
+		}
+		open, ok := bs.Open()
+		if !ok {
+			t.Fatal("no open candle")
+		}
+		// Restart: restore closed bars and the open candle, then keep ticking.
+		after := NewSymbol("BTC/USD", ticks[cut-1].TS)
+		as := after.Track(Min1)
+		as.Restore(bs.Bars())
+		as.RestoreOpen(open)
+		f := &fakeSMA{n: 3}
+		as.Attach("sma", f, 3)
+		var got []indicator.Bar
+		got = append(got, bs.Bars()...)
+		for _, tk := range ticks[cut:] {
+			for _, c := range apply(t, after, tk) {
+				got = append(got, c.Bar)
+			}
+		}
+		if want := naiveBars(ticks, Min1); !slices.Equal(got, want) {
+			t.Fatalf("cut %d: bars after restart differ from recomputation (%d vs %d)", cut, len(got), len(want))
+		}
+		want := &fakeSMA{n: 3}
+		for _, b := range naiveBars(ticks, Min1) {
+			want.Update(b)
+		}
+		wv, _ := want.Value("sma")
+		if gv, _ := f.Value("sma"); gv != wv {
+			t.Errorf("cut %d: sma %v, want %v", cut, gv, wv)
+		}
+	}
+}
+
+func TestPinOnFullBookEvictsNobodyNeedlessly(t *testing.T) {
+	b := NewBook(1)
+	b.Get("A", time.Time{}) // one idle: at the bound
+	_, ev := b.Pin("P", time.Time{})
+	if len(ev) != 0 || b.Len() != 2 {
+		t.Fatalf("pin of a new symbol evicted %v, len %d", ev, b.Len())
+	}
+	if _, ok := b.items["A"]; !ok {
+		t.Fatal("idle A was evicted by a pin")
+	}
+}
+
+func TestUnpinReturnsEvictedNames(t *testing.T) {
+	b := NewBook(0)
+	b.Pin("P", time.Time{})
+	b.Get("A", time.Time{}) // spared as the newest
+	if ev := b.Unpin("P"); !slices.Equal(ev, []string{"P", "A"}) {
+		t.Fatalf("Unpin evicted %v, want [P A]", ev)
+	}
+}
+
+func TestIntervalOffsetShiftsGrid(t *testing.T) {
+	iv := Interval{Name: "1h", Dur: time.Hour, Offset: 30 * time.Minute}
+	ts := time.Date(2026, 12, 12, 9, 10, 0, 0, time.UTC)
+	if got, want := iv.Start(ts), time.Date(2026, 12, 12, 8, 30, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("start = %v, want %v", got, want)
+	}
+	if got, want := iv.Start(ts.Add(30*time.Minute)), time.Date(2026, 12, 12, 9, 30, 0, 0, time.UTC); !got.Equal(want) {
+		t.Errorf("start = %v, want %v", got, want)
+	}
 }

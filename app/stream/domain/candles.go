@@ -9,17 +9,19 @@ import (
 )
 
 // Interval is a candle length. Candles are aligned to UTC, so 1h starts on the
-// hour.
+// hour, unless Offset shifts the grid (warm-up sets it from the API bars).
 type Interval struct {
 	Name string
 	Dur  time.Duration
+	// Offset shifts the grid; zero means aligned to UTC.
+	Offset time.Duration
 }
 
 // The intervals the stream builds.
 var (
-	Min1  = Interval{"1min", time.Minute}
-	Min5  = Interval{"5min", 5 * time.Minute}
-	Hour1 = Interval{"1h", time.Hour}
+	Min1  = Interval{Name: "1min", Dur: time.Minute}
+	Min5  = Interval{Name: "5min", Dur: 5 * time.Minute}
+	Hour1 = Interval{Name: "1h", Dur: time.Hour}
 )
 
 // Intervals lists every supported interval.
@@ -36,7 +38,9 @@ func ParseInterval(name string) (Interval, bool) {
 }
 
 // Start returns the beginning, in UTC, of the interval that contains ts.
-func (iv Interval) Start(ts time.Time) time.Time { return ts.UTC().Truncate(iv.Dur) }
+func (iv Interval) Start(ts time.Time) time.Time {
+	return ts.UTC().Add(-iv.Offset).Truncate(iv.Dur).Add(iv.Offset)
+}
 
 // Retention bounds, in closed bars per series.
 const (
@@ -76,11 +80,22 @@ func NewSeries(symbol string, iv Interval) *Series {
 	return &Series{symbol: symbol, iv: iv, inds: map[string]attached{}}
 }
 
-// Restore loads stored closed bars, oldest first, into an empty series. The
-// attached indicators are not touched; attach them afterwards.
+// Restore replaces the closed bars with stored ones, oldest first. Call it on a
+// new series, before Attach; the attached indicators are not touched and a
+// candle already open is kept. Only MaxRetention is applied here, because the
+// retention of the indicators to come is not known yet; the next close trims to
+// the real one.
 func (s *Series) Restore(bars []indicator.Bar) {
 	s.bars = slices.Clone(bars)
-	s.trim()
+	if extra := len(s.bars) - MaxRetention; extra > 0 {
+		s.bars = slices.Delete(s.bars, 0, extra)
+	}
+}
+
+// RestoreOpen sets the candle that was open when the engine stopped, so ticks
+// of the same interval continue it. Call it after Restore.
+func (s *Series) RestoreOpen(bar indicator.Bar) {
+	s.open, s.hasOpen = bar, true
 }
 
 // Attach registers an indicator under key and replays the retained bars into it,
@@ -158,16 +173,16 @@ func (s *Series) begin(start time.Time, price float64) {
 
 // Symbol holds the tracked series of one symbol and the order of its ticks.
 type Symbol struct {
-	name   string
-	last   time.Time
-	hasLas bool
-	series map[string]*Series
+	name    string
+	last    time.Time
+	hasLast bool
+	series  map[string]*Series
 }
 
 // NewSymbol returns a symbol with no series. last, when not zero, is the
 // timestamp of the last known tick, restored from storage.
 func NewSymbol(name string, last time.Time) *Symbol {
-	return &Symbol{name: name, last: last, hasLas: !last.IsZero(), series: map[string]*Series{}}
+	return &Symbol{name: name, last: last, hasLast: !last.IsZero(), series: map[string]*Series{}}
 }
 
 // Name returns the symbol.
@@ -197,10 +212,10 @@ func (y *Symbol) Untrack(iv Interval) { delete(y.series, iv.Name) }
 // indicators. The caller then checks the rules. Closed candles are ordered by
 // interval length.
 func (y *Symbol) Apply(t Tick) ([]Candle, error) {
-	if y.hasLas && t.TS.Before(y.last) {
+	if y.hasLast && t.TS.Before(y.last) {
 		return nil, ErrOutOfOrder
 	}
-	y.last, y.hasLas = t.TS, true
+	y.last, y.hasLast = t.TS, true
 	var closed []Candle
 	for _, iv := range Intervals() {
 		if s, ok := y.series[iv.Name]; ok {
