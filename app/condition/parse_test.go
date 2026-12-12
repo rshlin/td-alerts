@@ -52,6 +52,8 @@ func TestParseErrorsNamePathAndFix(t *testing.T) {
 			`condition.left.indicator.series_type: "median" is not supported; use open, high, low or close`},
 		{`{"left":{"indicator":{"name":"macd","interval":"1day","output":"signal"}},"op":"gt","right":{"value":1}}`,
 			`condition.left.indicator.output: "signal" is not an output of macd; use macd, macd_hist or macd_signal`},
+		{`{"left":{"indicator":{"name":"bbands","interval":"1day","output":"mid"}},"op":"gt","right":{"value":1}}`,
+			`condition.left.indicator.output: "mid" is not an output of bbands; use lower_band, middle_band or upper_band`},
 		{`{"left":{"indicator":{"name":"stoch","interval":"1day"}},"op":"gt","right":{"value":1}}`,
 			`condition.left.indicator.output: missing; stoch has several outputs, use slow_d or slow_k`},
 		{`{"left":{"indicator":{"name":"bbands","interval":"5min","ma_type":"ema"}},"op":"gt","right":{"value":1}}`,
@@ -113,8 +115,10 @@ func TestClassAndOperands(t *testing.T) {
 			condition.ClassDaily, []condition.OperandKey{"statistics.valuations_metrics.trailing_pe"}},
 		{`{"any":[{"news":{}},{"news":{"max_age_hours":6}},{"left":{"price":{}},"op":"gt","right":{"value":500}}]}`,
 			condition.ClassDaily, []condition.OperandKey{"news", "news(max_age_hours=6)", "price"}},
+		{`{"left":{"price":{}},"op":"gt","right":{"indicator":{"name":"bbands","interval":"1day","output":"middle_band"}}}`,
+			condition.ClassDaily, []condition.OperandKey{"price", "bbands.middle_band(1day,ma_type=SMA,sd=2,series_type=close,time_period=20)"}},
 		{`{"left":{"price":{}},"op":"gt","right":{"indicator":{"name":"bbands","interval":"1day","ma_type":"ema"}}}`,
-			condition.ClassDaily, []condition.OperandKey{"price", "bbands.middle_band(1day,ma_type=EMA,sd=2,series_type=close,time_period=20)"}},
+			condition.ClassDaily, []condition.OperandKey{"price", "bbands.upper_band(1day,ma_type=EMA,sd=2,series_type=close,time_period=20)"}},
 	}
 	for _, c := range cases {
 		cond, err := p.Parse(json.RawMessage(c.in))

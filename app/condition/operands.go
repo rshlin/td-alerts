@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"td-alerts/app/indicator"
 )
 
 // operand is one parsed side of a comparison (or a news leaf).
@@ -142,9 +144,6 @@ var localVariants = map[string]map[string]string{
 	"bbands": {"ma_type": "SMA"},
 }
 
-// defaultOutputs names the output read when a multi-output indicator has none.
-var defaultOutputs = map[string]string{"macd": "macd", "bbands": "middle_band"}
-
 // indicatorKeys are the keys of an indicator operand that are not parameters.
 var indicatorKeys = []string{"name", "interval", "output"}
 
@@ -240,10 +239,8 @@ func resolveOutput(path, name string, outputs []string, raw json.RawMessage) (st
 		switch {
 		case len(outputs) == 1:
 			return outputs[0], nil
-		case defaultOutputs[name] != "":
-			return defaultOutputs[name], nil
-		case slices.Contains(outputs, name):
-			return name, nil
+		case slices.Contains(outputs, indicator.DefaultOutput(name)):
+			return indicator.DefaultOutput(name), nil
 		}
 		return "", errorf(path, "missing; %s has several outputs, use %s", name, oneOf(outputs))
 	}

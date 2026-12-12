@@ -404,8 +404,10 @@ components:
         output:
           type: string
           description: |
-            Output of a multi-output indicator, named as in the API (for example `macd_signal`,
-            `upper_band`). Defaults to `macd` for `macd` and `middle_band` for `bbands`.
+            An indicator with several lines picks one with `output`, the line's key in the API response
+            `values`: `macd`, `macd_signal`, `macd_hist` for `macd`; `upper_band`, `middle_band`,
+            `lower_band` for `bbands`. Without `output` the rule uses the first line: `macd` and
+            `upper_band`. An unknown `output` is rejected with `400` and a reason.
       additionalProperties:
         description: An indicator parameter.
         anyOf:

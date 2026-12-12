@@ -260,7 +260,7 @@ func TestSeriesTypeAndDefaults(t *testing.T) {
 	if _, ok := ind.Value("other"); ok {
 		t.Error("unknown output has a value")
 	}
-	for name, want := range map[string]string{"macd": "macd", "bbands": "middle_band", "rsi": "rsi"} {
+	for name, want := range map[string]string{"macd": "macd", "bbands": "upper_band", "rsi": "rsi"} {
 		if got := DefaultOutput(name); got != want {
 			t.Errorf("DefaultOutput(%s) = %s, want %s", name, got, want)
 		}
@@ -396,6 +396,22 @@ func TestIncrementalEqualsRecomputation(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestBbandsDefaultIsUpperBand(t *testing.T) {
+	ind, err := New("bbands", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		ind.Update(Bar{Close: 100 + float64(i%7)})
+	}
+	def, ok := ind.Value("")
+	up, _ := ind.Value("upper_band")
+	mid, _ := ind.Value("middle_band")
+	if !ok || def != up || def == mid {
+		t.Errorf("default = %v, upper = %v, middle = %v; want the default to be upper_band", def, up, mid)
 	}
 }
 
