@@ -13,7 +13,10 @@ stated requirement. `Agreed: proposed` stays until the owner agrees the card.
 (C-numbers) are local notes, `docs/superpowers/specs/2026-12-12-td-alerts-task-{design,triage}.md`. Cards describe
 the intended product. The engine runs rules on the stream, on daily candles and on news, and serves no pages: the UI
 (level 9) is outside its scope by the owner's decision. Cards UC1 to UC4 and UC6 to UC10 are met by [web/](../web/README.md),
-a separate page over the engine's API. UC5 (news) and UC11 (Replace) have only the mockups in [design/](../design/README.md).
+a separate page over the engine's API, except groups inside a group in the form (UC3, 1a), the search of other indicators and
+of fundamentals (UC4, 1a and step 2), browser notifications (UC8, 1a) and Replace (UC9, step 2). UC5 (news) is met in part:
+news alerts and news rules made over the API are shown, but the form has no News. UC11 (Replace) has only the mockups
+in [design/](../design/README.md).
 
 **Screens.** The desk is one page with two panels, alerts and rules. `desk` is `alerts-list` and `rules-list` together,
 with the rows UC7 and UC9 describe: one frame, not three. An alert's detail, a rule's page and the rule form open over

@@ -190,18 +190,21 @@ interface BacktestProps {
   rule: Rule;
   // Runs as soon as it is shown.
   atOnce: boolean;
+  covered: boolean;
 }
 
-export function Backtest({ store, rule, atOnce }: BacktestProps) {
+export function Backtest({ store, rule, atOnce, covered }: BacktestProps) {
   const why = whyNoTest(rule);
   const { test, pick, run } = useBacktest(store, rule.rule_id, atOnce && !why);
   const box = useRef<HTMLElement>(null);
 
-  useEffect(() => {
+  const showTest = useEffectEvent(() => {
+    if (covered) return;
     if (test.state === 'running') box.current?.scrollIntoView({ block: 'nearest' });
     if (test.state === 'done')
       box.current?.querySelector('tbody tr')?.scrollIntoView({ block: 'nearest' });
-  }, [test]);
+  });
+  useEffect(() => showTest(), [test]);
 
   function runFromButton() {
     // why: the pressed button goes away

@@ -99,11 +99,11 @@ test('another window runs again, and the late answer of the old one is dropped',
 
 test('back from an alert the rule is as it was left', async ({ page }) => {
   engine.backtested = firings(12);
-  engine.alerts = [alertOf('a1', 'r1')];
+  engine.alerts = Array.from({ length: 8 }, (_, i) => alertOf(`a${i}`, 'r1'));
   await openRule(page);
   await button(page, 'Backtest').click();
   await button(page, 'Show all 12').click();
-  const row = rulePage(page).locator('.td-alert');
+  const row = rulePage(page).locator('.td-alert').last();
   await row.click();
   const scrolled = () => page.locator('.td-drawer[data-wide]').evaluate((n) => n.scrollTop);
   const before = await scrolled();
@@ -113,6 +113,20 @@ test('back from an alert the rule is as it was left', async ({ page }) => {
   await expect(results(page)).toHaveCount(12);
   await expect(row).toBeFocused();
   expect(await scrolled()).toBe(before);
+
+  engine.alerts.push(alertOf('late', 'r1'));
+  await expect(button(page, 'Show 1 earlier')).toBeVisible();
+  await expect(row).toBeFocused();
+
+  await page.setViewportSize({ width: 1440, height: 400 });
+  engine.delays.backtest = 1000;
+  await days(page, 365).click();
+  await row.click();
+  const last = page.locator('.td-drawer[data-wide] .td-alert').last();
+  const place = () => last.evaluate((n) => n.getBoundingClientRect().top);
+  const left = await place();
+  await expect(page.locator('.td-drawer tbody tr')).toHaveCount(8);
+  expect(Math.abs((await place()) - left)).toBeLessThan(1);
 });
 
 test('a deleted rule leaves its alerts', async ({ page }) => {

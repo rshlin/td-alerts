@@ -34,7 +34,8 @@ npm run e2e:live  # one run through the built page, the real engine binary and i
 
 Both e2e runs need an installed Chrome and stay out of `check`. `e2e:live` also needs Go, Python 3 and the recorded
 samples, in `testdata/twelvedata/` or where `TDALERTS_SAMPLES` points. It starts and stops the engine itself, on
-port 18837 with a fresh database.
+port 18837 with a fresh database, through `scripts/run.sh`. That script rebuilds `bin/td-alerts` and replaces
+`var/td-alerts.pid`, so do not run `e2e:live` in a checkout where an engine is in use.
 
 ## Layers
 

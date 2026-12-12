@@ -1,4 +1,4 @@
-export interface Storage2 {
+export interface KeyValueStore {
   get(key: string): unknown;
   set(key: string, value: unknown): void;
 }
@@ -6,7 +6,7 @@ export interface Storage2 {
 const PREFIX = 'td-alerts:';
 
 /** Where the browser keeps nothing, the desk works and only forgets. */
-export const browserStorage = (): Storage2 => ({
+export const browserStorage = (): KeyValueStore => ({
   get(key) {
     try {
       return JSON.parse(localStorage.getItem(PREFIX + key) ?? 'null');
@@ -23,7 +23,7 @@ export const browserStorage = (): Storage2 => ({
   },
 });
 
-export function memoryStorage(): Storage2 {
+export function memoryStorage(): KeyValueStore {
   const values = new Map<string, unknown>();
   return {
     get: (key) => values.get(key) ?? null,

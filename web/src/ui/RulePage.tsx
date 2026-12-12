@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
 import type { DeskSnapshot, DeskStore } from '../desk/store';
@@ -38,12 +38,19 @@ function firesWhen(condition: Condition) {
 
 function Symbols({ rule }: { rule: Rule }) {
   const [all, setAll] = useState(false);
+  const line = useRef<HTMLDivElement>(null);
+
+  function showAll() {
+    setAll(true);
+    line.current?.focus({ preventScroll: true });
+  }
+
   return (
-    <div className="td-line">
+    <div ref={line} className="td-line" tabIndex={-1}>
       <Tickers symbols={rule.symbols} max={all ? Infinity : FIRST_SYMBOLS} />
       <RuleBadge rule={rule} />
       {rule.symbols.length > FIRST_SYMBOLS && !all && (
-        <LinkButton onClick={() => setAll(true)}>Show all symbols</LinkButton>
+        <LinkButton onClick={showAll}>Show all symbols</LinkButton>
       )}
     </div>
   );
@@ -59,7 +66,16 @@ function Fired({ desk, rule, onOpen }: FiredProps) {
   const [all, setAll] = useState(false);
   const [opened, setOpened] = useState('');
   const list = useRef<HTMLUListElement>(null);
+  const focused = useRef<HTMLElement>(null);
   const fired = desk.alerts.filter((a) => a.rule_id === rule.rule_id);
+
+  useLayoutEffect(() => {
+    if (!focused.current || focused.current.isConnected) return;
+    focused.current = null;
+    list.current
+      ?.querySelector<HTMLElement>('li:last-child button')
+      ?.focus({ preventScroll: true });
+  });
 
   function showAll() {
     flushSync(() => setAll(true));
@@ -73,7 +89,16 @@ function Fired({ desk, rule, onOpen }: FiredProps) {
         {fired.length > 0 && <span className="td-dim td-zone">{`Times in ${zone(desk.now)}`}</span>}
       </div>
       {fired.length > 0 ? (
-        <ul ref={list} className="td-list">
+        <ul
+          ref={list}
+          className="td-list"
+          onFocus={(e) => {
+            focused.current = e.target;
+          }}
+          onBlur={() => {
+            focused.current = null;
+          }}
+        >
           {fired.slice(0, all ? undefined : FIRST_ALERTS).map((a) => (
             <li key={a.alert_id}>
               <button
@@ -165,7 +190,7 @@ export function RulePage(props: RulePageProps) {
           <h2 className="page-title">{rowTitle(rule)}</h2>
           <ConditionTree condition={rule.condition} />
           <p className="td-dim">{firesWhen(rule.condition)}</p>
-          <Backtest store={store} rule={rule} atOnce={backtest} />
+          <Backtest store={store} rule={rule} atOnce={backtest} covered={covered} />
           <Fired desk={desk} rule={rule} onOpen={onOpenAlert} />
           <div className="td-sec">
             <Button data-tone="danger" onClick={() => setAsking(true)}>

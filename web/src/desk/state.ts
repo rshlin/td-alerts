@@ -3,7 +3,7 @@ import { rowTitle } from '../domain/rule-text';
 import type { Alert, Rule } from '../domain/types';
 import { madeBy, type Pending } from './pending';
 import { freshIn, joinSeen, readSeen, saveSeen, seenBut, type Seen } from './seen';
-import type { Storage2 } from './storage';
+import type { KeyValueStore } from './storage';
 
 export interface DeskSnapshot {
   user: string;
@@ -32,12 +32,12 @@ export interface DeskSnapshot {
 // After a create without an answer the rules are read on every poll for about a minute.
 const WATCHED_POLLS = 40;
 
-function namesOf(storage: Storage2, user: string) {
+function namesOf(storage: KeyValueStore, user: string) {
   const names = storage.get(`${user}:names`);
   return names && typeof names === 'object' ? (names as Record<string, string>) : {};
 }
 
-const emptyDesk = (storage: Storage2, user: string): DeskSnapshot => ({
+const emptyDesk = (storage: KeyValueStore, user: string): DeskSnapshot => ({
   user,
   loaded: false,
   down: null,
@@ -68,7 +68,7 @@ export class DeskState {
   private seen: Seen;
   private readonly listeners = new Set<() => void>();
 
-  constructor(private readonly storage: Storage2) {
+  constructor(private readonly storage: KeyValueStore) {
     const user = storage.get('user');
     this.live = emptyDesk(storage, typeof user === 'string' ? user : '');
     this.shown = this.live;

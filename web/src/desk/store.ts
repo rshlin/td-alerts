@@ -6,7 +6,7 @@ import type { Pending } from './pending';
 import { Poll } from './poll';
 import { createPress, type Press } from './press';
 import { DeskState, type DeskSnapshot } from './state';
-import type { Storage2 } from './storage';
+import type { KeyValueStore } from './storage';
 import { workerTicker, type Ticker } from './ticker';
 
 export type { Created, DeskSnapshot, Pending };
@@ -30,7 +30,7 @@ export interface DeskStore {
 
 export interface DeskOptions {
   api: DeskApi;
-  storage: Storage2;
+  storage: KeyValueStore;
   pollMs?: number;
   overlapMs?: number;
   ticker?: Ticker;

@@ -1,5 +1,5 @@
 import type { Alert } from '../domain/types';
-import type { Storage2 } from './storage';
+import type { KeyValueStore } from './storage';
 
 /** Everything up to `at` is seen, and of what came later the alerts in `ids`. */
 export interface Seen {
@@ -7,7 +7,7 @@ export interface Seen {
   ids: ReadonlySet<string>;
 }
 
-export function readSeen(storage: Storage2, user: string): Seen {
+export function readSeen(storage: KeyValueStore, user: string): Seen {
   const at = storage.get(`${user}:seen`);
   const ids = storage.get(`${user}:seenIds`);
   return {
@@ -16,7 +16,7 @@ export function readSeen(storage: Storage2, user: string): Seen {
   };
 }
 
-export function saveSeen(storage: Storage2, user: string, seen: Seen) {
+export function saveSeen(storage: KeyValueStore, user: string, seen: Seen) {
   storage.set(`${user}:seen`, seen.at);
   storage.set(`${user}:seenIds`, [...seen.ids]);
 }

@@ -13,7 +13,7 @@ const MESSAGES = {
   'no-narration':
     'Comment narrates the change. Git holds history: delete it, or say why the code is so.',
   'no-commented-code': 'Commented-out code. Delete it: git keeps the old version.',
-  'todo-needs-link': 'TODO without a link. Add an issue URL or an docs/ path, or do it now.',
+  'todo-needs-link': 'TODO without a link. Add an issue URL or a docs/ path, or do it now.',
   density:
     'Comments, doc comments included, are {{pct}}% of code lines, over 15%. Delete what the code says; prefer better names.',
   'restates-code': 'Comment repeats the code it sits on. Delete it, or say why instead of what.',

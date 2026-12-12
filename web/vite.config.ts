@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy: { '/users': engine, '/readyz': engine, '/healthz': engine },
-    // The tokens and styles live in ../design until the screens are built here.
+    // The tokens and styles live in ../design.
     fs: { allow: ['.', '../design/src'] },
   },
   test: {

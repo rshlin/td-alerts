@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
 import { ApiError } from '../api/client';
 import { alertAt, fakeEngine, noAnswer, ruleInput } from '../testing/fake-engine';
-import { memoryStorage, type Storage2 } from './storage';
+import { memoryStorage, type KeyValueStore } from './storage';
 import { createDeskStore } from './store';
 
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -10,7 +10,7 @@ const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 beforeEach(() => void vi.useFakeTimers({ now: new Date('2026-12-12T12:00:00Z') }));
 afterEach(() => void vi.useRealTimers());
 
-function openDesk(engine: ReturnType<typeof fakeEngine>, storage: Storage2 = memoryStorage()) {
+function openDesk(engine: ReturnType<typeof fakeEngine>, storage: KeyValueStore = memoryStorage()) {
   storage.set('user', 'anna');
   const store = createDeskStore({ api: engine.api, storage });
   return {

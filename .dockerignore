@@ -10,6 +10,7 @@ deploy
 design
 docs
 scripts
+web
 *.md
 *.pprof
 *.test
