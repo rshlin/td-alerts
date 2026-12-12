@@ -2,6 +2,8 @@
 // once. The engine runs in this process and reads the feed from memory, but its rules
 // and its alerts go over HTTP on the loopback interface. The environment variables of
 // cmd/td-alerts apply, except for those of the feed, the address and the rule store.
+// With -flood-url the feed comes from a cmd/flood process instead, which must have been
+// started with -runs 0 and decides about the ticks.
 // The exit code is 1 if anything is wrong.
 package main
 
@@ -38,7 +40,9 @@ type options struct {
 	logBytes             int
 	grace, writeDeadline time.Duration
 
-	seed       uint64
+	seed           uint64
+	floodURL, feed string
+
 	cpuProfile string
 	json       bool
 }
@@ -70,6 +74,8 @@ func parseOptions() (options, error) {
 	flag.DurationVar(&o.grace, "grace", 0, "run with this GRACE")
 	flag.DurationVar(&o.writeDeadline, "write-deadline", 0, "run with this WRITE_DEADLINE")
 	flag.Uint64Var(&o.seed, "seed", 1, "seed of the flood, the rules and the cuts")
+	flag.StringVar(&o.floodURL, "flood-url", "", "read the feed of the cmd/flood at this http:// URL; its flags replace -ticks, -symbols, -rate, -connections, -skew, -late and -duplicates, and due to receipt is not measured")
+	flag.StringVar(&o.feed, "feed", "ws", "format of the feed from -flood-url: ws, ndjson or sse")
 	flag.StringVar(&o.cpuProfile, "cpuprofile", "", "write a CPU profile of the flood to this file")
 	flag.BoolVar(&o.json, "json", false, "print the report as JSON")
 	flag.Parse()

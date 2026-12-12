@@ -15,9 +15,10 @@ const cacheLine = 128
 type Stats struct {
 	Ticks            uint64    `json:"ticks"` // without foreign ones, with those that DROP_* dropped
 	ForeignTicks     uint64    `json:"foreign_ticks"`
-	Stale            uint64    `json:"stale"`      // ticks older than the symbol's latest time
-	Duplicates       uint64    `json:"duplicates"` // ticks that repeat the symbol's previous one
-	Malformed        uint64    `json:"malformed"`  // messages skipped because they did not decode
+	Stale            uint64    `json:"stale"`          // ticks older than the symbol's latest time
+	Duplicates       uint64    `json:"duplicates"`     // ticks that repeat the symbol's previous one
+	Malformed        uint64    `json:"malformed"`      // messages skipped because they did not decode
+	OtherMessages    uint64    `json:"other_messages"` // valid ones without a tick, such as heartbeats
 	Firings          uint64    `json:"firings"`
 	Symbols          int       `json:"symbols"`
 	Slots            int       `json:"slots"`
@@ -25,6 +26,10 @@ type Stats struct {
 	HistoryCapped    int       `json:"history_capped"`    // symbols that retain less because of HISTORY_BUDGET
 	QueueDepth       []int     `json:"queue_depth"`       // batches and commands waiting, by shard
 	IngestBlockedNS  int64     `json:"ingest_blocked_ns"` // total over all connections
+	FeedConnected    int       `json:"feed_connected"`    // open connections
+	FeedFailures     uint64    `json:"feed_failures"`     // connections that ended or did not open
+	FeedReadBuffer   int       `json:"feed_read_buffer"`  // the kernel's, in bytes, of the latest connection
+	FeedSilentNS     []int64   `json:"feed_silent_ns"`    // by connection, see feedActivity
 	FeedDelayNS      Quantiles `json:"feed_delay_ns"`     // receive time - tick timestamp
 	TickToFlushNS    Quantiles `json:"tick_to_flush_ns"`  // see RecordLatency
 	Rules            int       `json:"rules"`
@@ -67,7 +72,12 @@ func (c *shardCounters) publish(s domain.ShardStats) {
 func (e *Engine) Stats() Stats {
 	s := Stats{
 		Malformed:       e.malformed.Load(),
+		OtherMessages:   e.other.Load(),
 		IngestBlockedNS: e.blockedNS.Load(),
+		FeedConnected:   int(e.feed.connected.Load()),
+		FeedFailures:    e.feed.failures.Load(),
+		FeedReadBuffer:  int(e.feed.readBuffer.Load()),
+		FeedSilentNS:    e.feed.silentNS(),
 		Journal:         e.journal.Stats(),
 	}
 	e.mu.Lock()

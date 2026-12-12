@@ -13,8 +13,9 @@
 //
 // Anything else is an error: invalid JSON anywhere in the message, a value of the
 // wrong type, a number out of range, a symbol that is empty or too long for
-// domain.Batch. A message that fails adds nothing to the batch, even if it is an
-// array with valid elements. Decoders leave Tick.Recv to the caller.
+// domain.Batch. The exchange of a price is interpreted only with KeyExchange; without
+// it any JSON value will do. A message that fails adds nothing to the batch, even if
+// it is an array with valid elements. Decoders leave Tick.Recv to the caller.
 package decoder
 
 // Options configures a decoder.

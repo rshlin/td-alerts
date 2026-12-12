@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"td-alerts/internal/adapters/decoder"
@@ -22,14 +23,21 @@ import (
 	"td-alerts/internal/ports"
 )
 
-// drainTimeout bounds how long open streams may take to deliver the rest of the
-// journal at shutdown.
-const drainTimeout = 5 * time.Second
+const (
+	// drainTimeout bounds how long open streams may take to deliver the rest of the
+	// journal at shutdown.
+	drainTimeout = 5 * time.Second
+	// changesTimeout bounds how long rule changes may then take to finish their store
+	// writes. It is separate because the streams may have used up all of drainTimeout.
+	changesTimeout = 2 * time.Second
+)
 
 // Service must be run to release what New has opened.
 type Service struct {
 	Engine *app.Engine
 
+	feed     bool
+	api      *httpapi.Handler
 	store    *rulestore.Store
 	journal  *firelog.Log
 	listener net.Listener
@@ -54,7 +62,7 @@ func New(s app.Settings) (*Service, error) {
 	complete, finish := context.WithCancel(context.Background())
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", web.Page)
-	mux.Handle("/", httpapi.New(httpapi.Deps{
+	api := httpapi.New(httpapi.Deps{
 		Rules: engine, Store: store, Journal: journal,
 		Stats: func(clients int) any {
 			stats := engine.Stats()
@@ -65,9 +73,14 @@ func New(s app.Settings) (*Service, error) {
 		TSResolution:  int64(s.TSResolution),
 		WriteDeadline: s.WriteDeadline,
 		Complete:      complete,
-	}))
+		AckTimeout:    s.AckTimeout,
+		MaxPending:    s.MaxPending,
+	})
+	mux.Handle("/", api)
 	return &Service{
 		Engine:   engine,
+		feed:     s.Feed != "none",
+		api:      api,
 		store:    store,
 		journal:  journal,
 		listener: listener,
@@ -79,8 +92,9 @@ func New(s app.Settings) (*Service, error) {
 // Addr returns the address that is being listened on.
 func (s *Service) Addr() string { return s.listener.Addr().String() }
 
-// Run serves until ctx is done. Before it returns, connected clients get every firing
-// of the ticks that were received, unless one of them takes longer than drainTimeout.
+// Run serves, and reads the feed of the settings, until ctx is done. Before it returns,
+// connected clients get every firing of the ticks that were received, unless one of them
+// takes longer than drainTimeout.
 func (s *Service) Run(ctx context.Context) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -90,13 +104,24 @@ func (s *Service) Run(ctx context.Context) error {
 		stop()
 	}()
 
+	var feed sync.WaitGroup
+	if s.feed {
+		feed.Go(func() { s.Engine.RunFeed(ctx) })
+	}
+
 	err := s.Engine.Run(ctx)
+	feed.Wait()
 	s.complete()
 	closing, cancel := context.WithTimeout(context.Background(), drainTimeout)
 	defer cancel()
 	if s.server.Shutdown(closing) != nil {
 		slog.Warn("connections cut off at shutdown", "after", drainTimeout)
 		_ = s.server.Close()
+	}
+	draining, cancelDrain := context.WithTimeout(context.Background(), changesTimeout)
+	defer cancelDrain()
+	if s.api.Drain(draining) != nil {
+		slog.Warn("rule changes cut off at shutdown", "after", changesTimeout)
 	}
 	if serveErr := <-serving; !errors.Is(serveErr, http.ErrServerClosed) {
 		err = errors.Join(err, serveErr)

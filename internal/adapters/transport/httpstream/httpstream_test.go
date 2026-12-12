@@ -50,6 +50,7 @@ func TestStreamOutlivesTheOpenContextUntilClose(t *testing.T) {
 		_, err := conn.Read(got)
 		blocked <- err
 	}()
+	time.Sleep(50 * time.Millisecond) // until Read blocks
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +95,27 @@ func TestOpenFailsWithoutLeakingTheQuery(t *testing.T) {
 				t.Fatalf("the error holds the API key: %v", err)
 			}
 		})
+	}
+}
+
+func TestReadErrorDoesNotLeakTheQuery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n"+r.URL.RequestURI()+"\r\n\r\n")
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	conn, err := New(Config{URL: srv.URL + query}).Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.ReadAll(conn); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Fatalf("got %v, want an error without the API key", err)
 	}
 }
 

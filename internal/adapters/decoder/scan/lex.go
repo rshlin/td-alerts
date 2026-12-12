@@ -15,7 +15,15 @@ import (
 // The functions below take the position of a token in b and return the position
 // after it, or -1 if the token is malformed or its value is out of range.
 
+// skipSpace is split so that the usual case, no space, is inlined.
 func skipSpace(b []byte, i int) int {
+	if i < len(b) && b[i] <= ' ' {
+		return spaceEnd(b, i)
+	}
+	return i
+}
+
+func spaceEnd(b []byte, i int) int {
 	for i < len(b) && (b[i] == ' ' || b[i] == '\n' || b[i] == '\r' || b[i] == '\t') {
 		i++
 	}

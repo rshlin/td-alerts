@@ -30,7 +30,7 @@ import (
 )
 
 func testSettings() Settings {
-	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000}
+	return Settings{Shards: 4, BatchTicks: 256, FiringCap: 256, ReadBuffer: 64 << 10, MaxSymbols: 1000, MaxPending: 1024}
 }
 
 // storedRules is a RuleStore that can only be listed.
@@ -451,7 +451,7 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 	if _, err := e.CreateRules(t.Context(), nil); err != nil { // the engine is up
 		t.Fatal(err)
 	}
-	c := e.newConnection()
+	c := e.newConnection(new(notices))
 	framer := framing.NDJSON().NewFramer(io.Discard)
 	once := func() {
 		if _, err := c.consume(framer, feed, 1); err != nil {

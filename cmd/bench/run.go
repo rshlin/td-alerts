@@ -34,6 +34,7 @@ type bench struct {
 	stuck       *subscriber // nil = none; it is not one of subscribers, which must get everything
 	schedule    *schedule
 	feeds       []*feed
+	remote      *external      // nil = the feeds are in this process
 	callers     sync.WaitGroup // the goroutines that create and delete rules
 
 	start, evaluated atomic.Int64 // when the flood began and when its last tick was evaluated, ns
@@ -60,6 +61,7 @@ func run(o options) (*report, error) {
 		return nil, err
 	}
 	settings.HTTPAddr, settings.RulesDB = "127.0.0.1:0", filepath.Join(dir, "rules.db")
+	settings.Feed = "none"
 	settings.DropStale = settings.DropStale || o.dropStale
 	settings.DropDuplicates = settings.DropDuplicates || o.dropDuplicates
 
@@ -80,9 +82,18 @@ func run(o options) (*report, error) {
 		Seed: o.seed, Symbols: o.symbols, Ticks: o.ticks, Rate: o.rate,
 		Skew: o.skew, GapProb: gapProb, TSStep: tsStep, Late: o.late, Duplicate: o.duplicates,
 	}
+	var remote *external
+	if o.floodURL != "" {
+		if remote, err = connectTo(o.floodURL, o.feed, &settings); err != nil {
+			return nil, err
+		}
+		cfg = remote.config
+		// The schedule of the flood is not known here, so there is no rate to measure by.
+		o.ticks, o.symbols, o.rate, o.connections, o.skew = cfg.Ticks, cfg.Symbols, 0, cfg.Parts, cfg.Skew
+	}
 	generator := flood.New(cfg)
 	b := &bench{
-		options: o, rules: planRules(o, generator.Symbols()), logLimit: int64(settings.LogBytes),
+		options: o, remote: remote, rules: planRules(o, generator.Symbols()), logLimit: int64(settings.LogBytes),
 		policies: oracle.Policies{DropStale: settings.DropStale, DropDuplicates: settings.DropDuplicates},
 	}
 
@@ -113,8 +124,10 @@ func run(o options) (*report, error) {
 	}
 	sortOps(ops)
 	b.schedule = newSchedule(ops)
-	if b.feeds, err = newFeeds(cfg, o.connections, b.schedule); err != nil {
-		return nil, err
+	if remote == nil {
+		if b.feeds, err = newFeeds(cfg, o.connections, b.schedule); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := b.run(); err != nil {
@@ -291,6 +304,9 @@ func (b *bench) flood(ctx context.Context, spawn func(*sync.WaitGroup, func() er
 			}
 			return b.service.Engine.Ingest(ctx, conn, framing.NDJSON())
 		})
+	}
+	if b.remote != nil {
+		spawn(&feeds, func() error { return b.remote.run(ctx, b.api, b.schedule) })
 	}
 	feeds.Wait()
 	b.api.feedEnded.Store(true)
