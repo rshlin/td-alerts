@@ -60,6 +60,7 @@ func New(s app.Settings) (*Service, error) {
 			RecordLatency: engine.RecordLatency,
 			TSResolution:  int64(s.TSResolution),
 			Complete:      complete,
+			AckTimeout:    s.AckTimeout,
 		})),
 		complete: finish,
 	}, nil

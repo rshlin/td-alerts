@@ -25,8 +25,15 @@ func (a *api) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := r.URL.Query().Get("owner")
 	if !a.admitOwner(owner) {
-		writeError(w, http.StatusServiceUnavailable, errors.New("too many distinct owners"))
-		return
+		rules, err := a.Store.List(r.Context(), owner)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if len(rules) == 0 {
+			writeError(w, http.StatusServiceUnavailable, errors.New("too many distinct owners"))
+			return
+		}
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")

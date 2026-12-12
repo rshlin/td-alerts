@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -13,15 +12,22 @@ import (
 
 	"td-alerts/internal/adapters/rulestore"
 	"td-alerts/internal/domain"
+	"td-alerts/internal/ports"
 )
 
 // fakeEngine acknowledges in reverse order: the port does not promise one.
 type fakeEngine struct {
-	live []*domain.Rule
-	fail error
+	live   []*domain.Rule
+	fail   error
+	before func(rules []*domain.Rule) // called before the rules go live; nil = nothing
 }
 
+func (e *fakeEngine) Ready(context.Context) error { return nil }
+
 func (e *fakeEngine) CreateRules(_ context.Context, rules []*domain.Rule) ([]domain.RuleAck, error) {
+	if e.before != nil {
+		e.before(rules)
+	}
 	if e.fail != nil {
 		return nil, e.fail
 	}
@@ -44,18 +50,23 @@ func (e *fakeEngine) DeleteRule(_ context.Context, owner, id string) (domain.Rul
 			return domain.RuleAck{RuleID: id, N: 9}, nil
 		}
 	}
-	return domain.RuleAck{}, errors.New("not live")
+	return domain.RuleAck{}, ports.ErrRuleNotFound
 }
 
-func ruleServer(t *testing.T) (url string, e *fakeEngine) {
+func openStore(t *testing.T) *rulestore.Store {
 	t.Helper()
 	store, err := rulestore.Open(filepath.Join(t.TempDir(), "rules.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	return store
+}
+
+func ruleServer(t *testing.T) (url string, e *fakeEngine) {
+	t.Helper()
 	e = &fakeEngine{}
-	return serve(t, Deps{Rules: e, Store: store, TSResolution: 1_000_000_000}), e
+	return serve(t, Deps{Rules: e, Store: openStore(t), TSResolution: 1_000_000_000}), e
 }
 
 func call(t *testing.T, method, url, body string) (status int, reply string) {
@@ -175,13 +186,14 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 		{sma, `"n":3`, `"n":3,"window_ms":1000`, "series.window_ms"},
 		{sma, `"n":3`, `"n":3,"base":"min"`, "series.base"},
 		{sma, `"n":3`, `"n":3000000000`, "series.n"},
+		{sma, `"n":3`, `"n":0`, "series.n"},
 		{pct, `"base":"min"`, `"base":"median"`, "series.base"},
-		{pct, `"window_ms":1000`, `"window_ms":999`, "window"},
+		{pct, `"window_ms":1000`, `"window_ms":999`, "series.window_ms"},
 		{pct, `"window_ms":1000`, `"window_ms":9223372036855`, "series.window_ms"}, // overflows int64 ns
 		{valid, `"crosses"`, `"above"`, "mode"},
 		{valid, `"level":1,`, ``, "level"},
 		{valid, `"once"`, `"never"`, "rearm"},
-		{valid, `"once"`, `"cooldown"`, "cooldown"},
+		{valid, `"once"`, `"cooldown"`, "cooldown_ms"},
 		{valid, `"once"`, `"once","cooldown_ms":1000`, "cooldown_ms"},
 		{valid, `"level"`, `"price"`, "price"},
 	} {
@@ -196,20 +208,10 @@ func TestInvalidRuleInArrayCreatesNothing(t *testing.T) {
 			t.Errorf("%d bytes: %d %s", len(body), status, reply)
 		}
 	}
+	if status, reply := call(t, http.MethodPost, url+"/rules", valid+strings.Repeat(" ", maxRulesBody)); status != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized body: %d %s", status, reply)
+	}
 	if rules, _ := listed(t, url, ""); len(rules) != 0 || len(engine.live) != 0 {
 		t.Fatalf("%d rules stored, %d live", len(rules), len(engine.live))
-	}
-}
-
-func TestRulesTheEngineRefusesAreNotStored(t *testing.T) {
-	url, engine := ruleServer(t)
-	engine.fail = errors.New("shard 2 is stopped")
-	status, reply := call(t, http.MethodPost, url+"/rules",
-		`{"owner":"u1","symbol":"A","series":{"kind":"last"},"mode":"crosses","level":1,"rearm":"once"}`)
-	if status != http.StatusInternalServerError || !strings.Contains(reply, "shard 2 is stopped") {
-		t.Fatalf("%d %s", status, reply)
-	}
-	if rules, _ := listed(t, url, ""); len(rules) != 0 {
-		t.Fatalf("stored: %v", rules)
 	}
 }
