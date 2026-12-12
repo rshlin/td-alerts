@@ -59,6 +59,10 @@ func (b *Book) Unpin(name string) []string {
 	return b.evict("")
 }
 
+// Drop removes the symbol whatever its rules, for example when another
+// instance takes it over. It evicts nothing else.
+func (b *Book) Drop(name string) { delete(b.items, name) }
+
 // evict removes unpinned symbols, oldest touched first, until at most maxIdle
 // remain. keep is never removed.
 func (b *Book) evict(keep string) []string {

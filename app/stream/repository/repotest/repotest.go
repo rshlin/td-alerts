@@ -26,6 +26,7 @@ type Opener func(t *testing.T) (write, read *sql.DB, reopen func() (write, read 
 type Store interface {
 	Commit(ctx context.Context, step domain.Step) error
 	Load(ctx context.Context) (service.Snapshot, error)
+	LoadSymbol(ctx context.Context, symbol string) (service.Snapshot, error)
 }
 
 // Adapter is the adapter under test.
@@ -39,6 +40,7 @@ type Adapter struct {
 func Run(t *testing.T, open Opener, a Adapter) {
 	t.Run("CommitForgetSurvivesRestart", func(t *testing.T) { testCommitForgetSurvivesRestart(t, open, a) })
 	t.Run("LoadReturnsWhatCommitWrote", func(t *testing.T) { testLoadReturnsWhatCommitWrote(t, open, a) })
+	t.Run("LoadSymbolReadsOneShard", func(t *testing.T) { testLoadSymbolReadsOneShard(t, open, a) })
 	t.Run("CommitTrimsBarsOfClosingSeries", func(t *testing.T) { testCommitTrimsBarsOfClosingSeries(t, open, a) })
 	t.Run("CommitRewriteReplacesTheSeries", func(t *testing.T) { testCommitRewriteReplacesTheSeries(t, open, a) })
 	t.Run("TrimKeepsNewestN", func(t *testing.T) { testTrimKeepsNewestN(t, open, a) })
@@ -182,6 +184,60 @@ func testLoadReturnsWhatCommitWrote(t *testing.T, open Opener, a Adapter) {
 	}
 	if want := []string{"EVAL:A 1min 0", "EVAL:A 1min 1", "EVAL:A 1min 2", "EVAL:A 5min 0"}; !slices.Equal(got, want) {
 		t.Fatalf("bars %v, want %v", got, want)
+	}
+}
+
+// testLoadSymbolReadsOneShard reads the states, last ticks and bars of one
+// live symbol, or of every EVAL: symbol for the EVAL shard, and nothing else.
+func testLoadSymbolReadsOneShard(t *testing.T, open Opener, a Adapter) {
+	ctx := context.Background()
+	write, _, _ := open(t)
+	if _, err := write.Exec(`INSERT INTO rules (id, user_id, name, symbols, condition, class, created_at) VALUES
+		('s1', 'u1', 'n', '["EVAL:A","EVAL:B","BTC/USD","ETH/USD"]', '{}', 'stream', 1),
+		('d1', 'u1', 'n', '["BTC/USD"]', '{}', 'daily', 2)`); err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 12, 12, 15, 0, 30, 0, time.UTC)
+	syms := []string{"EVAL:A", "EVAL:B", "BTC/USD", "ETH/USD", "XEVAL:C"}
+	step := domain.Step{RuleStates: []rules.RuleState{{RuleID: "d1", Symbol: "BTC/USD", Active: true}}}
+	for i, sym := range syms {
+		step.Symbols = append(step.Symbols, domain.SymbolState{Symbol: sym, LastTick: ts, LastPrice: float64(i)})
+		step.Bars = append(step.Bars, domain.Candle{Symbol: sym, Interval: "1min", Bar: indicator.Bar{Start: ts.Truncate(time.Minute), Close: float64(i)}})
+		if sym != "XEVAL:C" {
+			step.RuleStates = append(step.RuleStates, rules.RuleState{RuleID: "s1", Symbol: sym, Active: i%2 == 0})
+		}
+	}
+	store := a.NewStore(write)
+	if err := store.Commit(ctx, step); err != nil {
+		t.Fatal(err)
+	}
+	describe := func(snap service.Snapshot) string {
+		var parts []string
+		for _, st := range snap.States {
+			parts = append(parts, fmt.Sprintf("state %s@%s %v", st.RuleID, st.Symbol, st.Active))
+		}
+		for _, st := range snap.Symbols {
+			parts = append(parts, fmt.Sprintf("tick %s %v", st.Symbol, st.LastPrice))
+		}
+		for _, c := range snap.Bars {
+			parts = append(parts, fmt.Sprintf("bar %s %v", c.Symbol, c.Bar.Close))
+		}
+		slices.Sort(parts)
+		return fmt.Sprint(parts, len(snap.Rules))
+	}
+	for _, c := range []struct{ shard, want string }{
+		{"BTC/USD", "[bar BTC/USD 2 state s1@BTC/USD true tick BTC/USD 2] 0"},
+		{service.EvalShard, "[bar EVAL:A 0 bar EVAL:B 1 state s1@EVAL:A true state s1@EVAL:B false tick EVAL:A 0 tick EVAL:B 1] 0"},
+		{"EVAL:B", "[bar EVAL:A 0 bar EVAL:B 1 state s1@EVAL:A true state s1@EVAL:B false tick EVAL:A 0 tick EVAL:B 1] 0"},
+		{"SOL/USD", "[] 0"},
+	} {
+		snap, err := store.LoadSymbol(ctx, c.shard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := describe(snap); got != c.want {
+			t.Errorf("LoadSymbol(%s) = %s, want %s", c.shard, got, c.want)
+		}
 	}
 }
 
