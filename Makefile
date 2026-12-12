@@ -1,7 +1,7 @@
 GOLANGCI_VERSION := v2.16.0
 GOLANGCI := $(CURDIR)/bin/golangci-lint
 
-.PHONY: tools fmt lint test check
+.PHONY: tools fmt lint test check load
 
 # The linter must be built with the module's Go version or newer, otherwise it refuses to run.
 tools:
@@ -27,3 +27,9 @@ check:
 	test -z "$$(gofmt -l $$(git ls-files '*.go'))"
 	$(GOLANGCI) run
 	go test -race ./...
+
+# The load test on the stub (docs/load.md): about 11 minutes, so it is not part of check.
+# Flags go in LOAD_ARGS, e.g. LOAD_ARGS="-duration 2m"; the run's files land in var/load/<time>/.
+load:
+	go build -o bin/tdload ./cmd/tdload
+	bin/tdload $(LOAD_ARGS)
