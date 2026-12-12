@@ -9,11 +9,9 @@ import (
 	"td-alerts/app/condition"
 	"td-alerts/app/daily/domain"
 	mddomain "td-alerts/app/marketdata/domain"
+	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/platform/apperr"
 )
-
-// dailyInterval is the only indicator interval a backtest can compute.
-const dailyInterval = "1day"
 
 // Backtester answers what a rule would have fired over the last trading days.
 type Backtester struct {
@@ -83,10 +81,10 @@ func dailyKeys(parser *condition.Parser, cond *condition.Condition) ([]condition
 		switch {
 		case op.Kind == condition.KindNews:
 			continue
-		case op.Kind == condition.KindIndicator && op.Indicator.Interval != dailyInterval:
+		case op.Kind == condition.KindIndicator && op.Indicator.Interval != marketdata.DailyInterval:
 			return nil, apperr.Errorf(apperr.Invalid,
 				"rule: indicator %s on %s cannot be backtested; backtest uses closed daily candles only, so use interval %s",
-				op.Indicator.Name, op.Indicator.Interval, dailyInterval)
+				op.Indicator.Name, op.Indicator.Interval, marketdata.DailyInterval)
 		}
 		keys = append(keys, k)
 	}

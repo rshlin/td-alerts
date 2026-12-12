@@ -557,3 +557,24 @@ func firstDiff(got, want []string) string {
 	}
 	return "equal"
 }
+
+// Restore with more stored idle symbols than MaxIdleSymbols allows keeps the
+// newest ones: the bars of a symbol the symbols loop evicted do not bring it back
+// (which would evict the kept one and lose its last tick).
+func TestRestoreDropsBarsOfEvictedIdleSymbols(t *testing.T) {
+	var snap service.Snapshot
+	for i, name := range []string{"EVAL:I1", "EVAL:I2", "EVAL:I3"} {
+		ts := t0.Add(time.Duration(i) * time.Second)
+		snap.Symbols = append(snap.Symbols, domain.SymbolState{Symbol: name, LastTick: ts, LastPrice: 10})
+		snap.Bars = append(snap.Bars, domain.Candle{Symbol: name, Interval: "1min",
+			Bar: indicator.Bar{Start: t0, Open: 10, High: 10, Low: 10, Close: 10}})
+	}
+	e := newEngine(t, service.Config{MaxIdleSymbols: 1})
+	if skipped := e.Restore(snap); len(skipped) != 0 {
+		t.Fatal(skipped)
+	}
+	step := apply(t, e, tk("EVAL:I3", 5, 11))
+	if !slices.Equal(step.Evict, []string{"EVAL:I1", "EVAL:I2"}) {
+		t.Fatalf("evict %v, want EVAL:I1 and EVAL:I2 only", step.Evict)
+	}
+}

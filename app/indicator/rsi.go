@@ -56,5 +56,3 @@ func (i *rsi) Value(output string) (float64, bool) {
 	}
 	return i.val, true
 }
-
-func (i *rsi) Ready() bool { return i.hasVal }

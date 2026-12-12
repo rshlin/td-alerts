@@ -108,19 +108,9 @@ func historySize(days, period int) int {
 // roundUp rounds an outputsize up to a hundred, capped at what the API returns in one call.
 func roundUp(n int) int { return min((n+99)/100*100, maxOutputsize) }
 
-// DailySeries returns the last days closed daily candles of symbol, oldest first. The open bar of today
-// is never included. A symbol the API does not know has no candles.
-func (d *Daily) DailySeries(ctx context.Context, symbol string, days int, prio domain.Priority) ([]indicator.Bar, error) {
-	bars, _, err := d.series(ctx, symbol, days, 0, prio)
-	if err != nil {
-		return nil, err
-	}
-	return bars[max(0, len(bars)-days):], nil
-}
-
 // series returns every closed bar of the cached daily series of symbol and its meta.type.
 func (d *Daily) series(ctx context.Context, symbol string, days, period int, prio domain.Priority) ([]indicator.Bar, string, error) {
-	t, err := d.dailyTable(ctx, prio, symbol, "time_series", nil, historySize(days, period))
+	t, err := d.dailyTable(ctx, prio, symbol, "time_series", nil, historySize(days, period), time.Time{})
 	if err != nil {
 		return nil, "", err
 	}
@@ -146,26 +136,6 @@ func (d *Daily) series(ctx context.Context, symbol string, days, period int, pri
 func (d *Daily) Frames(ctx context.Context, symbol string, keys []condition.OperandKey, days int, prio domain.Priority) ([]DailyFrame, error) {
 	frames, _, err := d.frames(ctx, symbol, keys, days, prio)
 	return frames, err
-}
-
-// Load returns the values of keys at the close of the latest closed candle of symbol dated on or before
-// asOf (the zero asOf means the latest closed candle), at the daily priority. When there is no such candle,
-// price and indicators are absent and fields still carry their value.
-func (d *Daily) Load(ctx context.Context, symbol string, keys []condition.OperandKey, asOf time.Time) (condition.Frame, error) {
-	days := 1
-	if !asOf.IsZero() {
-		days = max(1, int(d.now().Sub(asOf)/(24*time.Hour))+2)
-	}
-	frames, empty, err := d.frames(ctx, symbol, keys, days, domain.Daily)
-	if err != nil {
-		return nil, err
-	}
-	for i := len(frames) - 1; i >= 0; i-- {
-		if asOf.IsZero() || !frames[i].Date.After(asOf) {
-			return frames[i].Frame, nil
-		}
-	}
-	return empty, nil
 }
 
 // frames builds the frames and also the frame of a step without a candle: bar values absent, fields set.
@@ -250,8 +220,8 @@ func (d *Daily) remoteValues(ctx context.Context, prio domain.Priority, symbol s
 	if len(frames) == 0 {
 		return nil
 	}
-	// The API answer includes the open bar; one more row is spare.
-	t, err := d.dailyTable(ctx, prio, symbol, op.Indicator.Name, op.apiParams(), roundUp(days+2))
+	// The API answer includes the open bar; one more row is spare. It must reach the series' last candle.
+	t, err := d.dailyTable(ctx, prio, symbol, op.Indicator.Name, op.apiParams(), roundUp(days+2), frames[len(frames)-1].Date)
 	if err != nil {
 		return err
 	}

@@ -473,28 +473,13 @@ func (e *Engine) compile(def rules.Rule) (*rule, error) {
 			if _, err := indicator.New(desc.Indicator.Name, desc.Indicator.Params); err != nil {
 				return nil, apperr.Errorf(apperr.Invalid, "rule %s: %w", def.ID, err)
 			}
-			op.ind, op.iv, op.period = desc.Indicator, iv, period(desc.Indicator)
+			op.ind, op.iv, op.period = desc.Indicator, iv, indicator.Lookback(desc.Indicator.Name, desc.Indicator.Params)
 		default:
 			return nil, apperr.Errorf(apperr.Invalid, "rule %s: %s is not a stream operand", def.ID, key)
 		}
 		r.ops = append(r.ops, op)
 	}
 	return r, nil
-}
-
-// period is the largest look-back of an indicator, which sizes the retention.
-func period(ind condition.Indicator) int {
-	num := func(k string) int { f, _ := ind.Params[k].(float64); return int(f) }
-	p := 0
-	for k := range ind.Params {
-		if strings.HasSuffix(k, "_period") {
-			p = max(p, num(k))
-		}
-	}
-	if ind.Name == "macd" {
-		p = max(p, num("slow_period")+num("signal_period"))
-	}
-	return p
 }
 
 // add indexes a compiled rule on its symbols. A symbol that has a previous tick
@@ -543,12 +528,20 @@ func (e *Engine) use(s *symState, op operand) {
 		return
 	}
 	s.keys[op.key] = &keyUse{op: op, n: 1}
-	if s.ivs[op.iv.Name]++; s.ivs[op.iv.Name] == 1 && !s.eval {
+	ser := s.sym.Track(op.iv)
+	s.ivs[op.iv.Name]++
+	switch {
+	case s.eval:
+	case s.ivs[op.iv.Name] == 1:
 		// A live pair has no history yet (new rule) or a gap since the stored
 		// bars (restart): it is unknown until warm-up merges the API's bars.
 		e.startWarming(pairKey{s.name, op.iv.Name})
+	case ser.Len() < op.period:
+		// A warm live pair with less history than the new indicator needs
+		// fetches it, rather than waiting for period candles to close.
+		e.startWarming(pairKey{s.name, op.iv.Name})
 	}
-	e.attach(s.sym.Track(op.iv), op)
+	e.attach(ser, op)
 }
 
 func (e *Engine) attach(ser *domain.Series, op operand) {
@@ -646,23 +639,6 @@ func unique(names []string) []string {
 		}
 	}
 	return out
-}
-
-// SetWarming marks a (symbol, interval) pair as warming up, or as warm again.
-// While a pair warms up its indicators are unknown: rules on them neither fire
-// nor rearm and hold their last complete step. A live pair starts warming when a
-// rule first needs it (Change or Restore) and after a gap (see Resume); Merge
-// ends it. EVAL: symbols never warm up. Marking a pair that already warms up
-// keeps its warm-up.
-func (e *Engine) SetWarming(symbol, interval string, warming bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	k := pairKey{symbol, interval}
-	if warming {
-		e.startWarming(k)
-	} else {
-		e.stopWarming(k)
-	}
 }
 
 // Wanted returns the live (not EVAL:) symbols that have stream rules, with the

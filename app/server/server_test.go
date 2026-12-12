@@ -149,6 +149,7 @@ func TestErrorsAreJSON(t *testing.T) {
 		{"wrong method", http.MethodPut, "/users/u1/rules", "", http.StatusMethodNotAllowed, "not allowed"},
 		{"broken JSON", http.MethodPost, "/users/u1/rules", `{"name": `, http.StatusBadRequest, "not valid JSON"},
 		{"empty body", http.MethodPost, "/users/u1/rules", ``, http.StatusBadRequest, "not valid JSON"},
+		{"data after the object", http.MethodPost, "/users/u1/rules", `{"name": "a"} x`, http.StatusBadRequest, "after top-level value"},
 		{"JSON syntax", http.MethodPost, "/eval/ticks", `{"ticks": [}`, http.StatusBadRequest, "at byte"},
 		{"wrong JSON type", http.MethodPost, "/users/u1/rules", `{"symbols": "AAPL"}`, http.StatusBadRequest, "symbols: must be an array"},
 		{"body too large", http.MethodPost, "/users/u1/rules", `{"name": "` + strings.Repeat("x", 2000) + `"}`, http.StatusRequestEntityTooLarge, "larger than 1024 bytes"},

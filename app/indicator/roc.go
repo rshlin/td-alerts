@@ -29,5 +29,3 @@ func (i *roc) Value(output string) (float64, bool) {
 	}
 	return i.val, true
 }
-
-func (i *roc) Ready() bool { return i.hasVal }

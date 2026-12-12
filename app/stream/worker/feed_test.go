@@ -2,7 +2,6 @@ package worker
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -66,22 +65,16 @@ type feedMetrics struct {
 	fakeMetrics
 	mu      sync.Mutex
 	applied int
-	dropped map[string]int
 	age     time.Duration
 }
 
-func (m *feedMetrics) TickApplied() { m.mu.Lock(); m.applied++; m.mu.Unlock() }
-func (m *feedMetrics) TickDropped(reason string) {
-	m.mu.Lock()
-	m.dropped[reason]++
-	m.mu.Unlock()
-}
+func (m *feedMetrics) TickApplied()            { m.mu.Lock(); m.applied++; m.mu.Unlock() }
 func (m *feedMetrics) DataAge(d time.Duration) { m.mu.Lock(); m.age = d; m.mu.Unlock() }
 
-func (m *feedMetrics) counts() (applied int, dropped map[string]int, age time.Duration) {
+func (m *feedMetrics) counts() (applied int, age time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.applied, maps.Clone(m.dropped), m.age
+	return m.applied, m.age
 }
 
 // wantedSet is a changeable engine Wanted.
@@ -131,7 +124,7 @@ func subscribed(f *fakeServer, symbol string) func() bool {
 func TestFeedPassesEveryTickWhateverItsTimestamp(t *testing.T) {
 	srv := newFake(t, 500, allKnown)
 	st := &fakeStream{}
-	met := &feedMetrics{dropped: map[string]int{}}
+	met := &feedMetrics{}
 	now := time.Date(2026, 12, 12, 15, 2, 3, 0, time.UTC)
 	f := NewFeed(fastConfig(srv.url()), secret.Secret("key"), st, func() map[string]int { return set("BTC/USD") },
 		FeedDeps{Now: func() time.Time { return now }, Metrics: met})
@@ -150,32 +143,9 @@ func TestFeedPassesEveryTickWhateverItsTimestamp(t *testing.T) {
 			t.Errorf("tick %d = %+v, want ts %d price %d received %s", i, ticks[i], want, i+1, now)
 		}
 	}
-	applied, dropped, age := met.counts()
-	if applied != 3 || len(dropped) != 0 || age != 3*time.Second {
-		t.Errorf("applied %d dropped %v age %v, want 3, none, 3s", applied, dropped, age)
-	}
-}
-
-// TestFeedCountsATickTheEngineRejects: the stream refuses an out-of-order tick
-// (EVAL: rules, or an engine before corrections); the feed counts and goes on.
-func TestFeedCountsATickTheEngineRejects(t *testing.T) {
-	srv := newFake(t, 500, allKnown)
-	st := &fakeStream{onTick: func(tk domain.Tick) error {
-		if tk.Price < 0 {
-			return fmt.Errorf("wrapped: %w", domain.ErrOutOfOrder)
-		}
-		return nil
-	}}
-	met := &feedMetrics{dropped: map[string]int{}}
-	f := NewFeed(fastConfig(srv.url()), secret.Secret("key"), st, func() map[string]int { return set("BTC/USD") }, FeedDeps{Metrics: met})
-	runFeed(t, f)
-	waitFor(t, "subscribe", time.Second, func() bool { return slices.Contains(f.client.Subscribed(), "BTC/USD") })
-	srv.push(0, "BTC/USD", -1, 1)
-	srv.push(0, "BTC/USD", 1, 2)
-	waitFor(t, "two ticks", time.Second, func() bool { ticks, _ := st.got(); return len(ticks) == 2 })
-	applied, dropped, _ := met.counts()
-	if applied != 1 || dropped["out_of_order"] != 1 {
-		t.Errorf("applied %d dropped %v, want 1 and out_of_order 1", applied, dropped)
+	applied, age := met.counts()
+	if applied != 3 || age != 3*time.Second {
+		t.Errorf("applied %d age %v, want 3, 3s", applied, age)
 	}
 }
 
