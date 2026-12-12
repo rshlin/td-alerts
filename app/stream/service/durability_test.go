@@ -59,8 +59,8 @@ func openDurable(t testing.TB, path string, cfg service.Config, gen int) *durabl
 		Now:   func() time.Time { return detected },
 		NewID: func() string { n++; return fmt.Sprintf("g%d-a%d", gen, n) },
 	})
-	if err := e.Restore(snap); err != nil {
-		t.Fatal(err)
+	if skipped := e.Restore(snap); len(skipped) != 0 {
+		t.Fatal(skipped)
 	}
 	s := service.NewStream(cfg, e, store, func(err error) { panic(err) })
 	return &durable{db: db, engine: e, stream: s}

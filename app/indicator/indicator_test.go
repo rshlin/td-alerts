@@ -1,6 +1,7 @@
 package indicator
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -260,7 +261,7 @@ func TestSeriesTypeAndDefaults(t *testing.T) {
 	if _, ok := ind.Value("other"); ok {
 		t.Error("unknown output has a value")
 	}
-	for name, want := range map[string]string{"macd": "macd", "bbands": "middle_band", "rsi": "rsi"} {
+	for name, want := range map[string]string{"macd": "macd", "bbands": "upper_band", "rsi": "rsi"} {
 		if got := DefaultOutput(name); got != want {
 			t.Errorf("DefaultOutput(%s) = %s, want %s", name, got, want)
 		}
@@ -399,6 +400,22 @@ func TestIncrementalEqualsRecomputation(t *testing.T) {
 	}
 }
 
+func TestBbandsDefaultIsUpperBand(t *testing.T) {
+	ind, err := New("bbands", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 40 {
+		ind.Update(Bar{Close: 100 + float64(i%7)})
+	}
+	def, ok := ind.Value("")
+	up, _ := ind.Value("upper_band")
+	mid, _ := ind.Value("middle_band")
+	if !ok || def != up || def == mid {
+		t.Errorf("default = %v, upper = %v, middle = %v; want the default to be upper_band", def, up, mid)
+	}
+}
+
 func TestBoundedMemory(t *testing.T) {
 	ind, _ := New("bbands", nil)
 	b := ind.(*bbands)
@@ -410,5 +427,52 @@ func TestBoundedMemory(t *testing.T) {
 	}
 	if v, _ := ind.Value("upper_band"); v != 100 {
 		t.Errorf("flat series upper band = %v (%s)", v, fmt.Sprint(v))
+	}
+}
+
+// firstKey is the first key of the first row of an answer's values, other than datetime, in document order.
+func firstKey(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Values []json.RawMessage `json:"values"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Values) == 0 {
+		t.Fatalf("%s: %v", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc.Values[0]))
+	_, _ = dec.Token()
+	for dec.More() {
+		tok, _ := dec.Token()
+		if k := tok.(string); k != "datetime" {
+			return k
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatalf("%s: no output key", path)
+	return ""
+}
+
+// The default line of the local multi-line indicators is the first key the API answers with.
+func TestDefaultOutputIsTheAPIsFirstKey(t *testing.T) {
+	dir := samplesDir(t)
+	for _, name := range []string{"macd", "bbands"} {
+		for _, p := range []string{
+			filepath.Join(dir, "daily", "AAPL", name+".json"),
+			filepath.Join(dir, "first_bars", name+".json"),
+		} {
+			if _, err := os.Stat(p); err != nil {
+				continue
+			}
+			if got, want := DefaultOutput(name), firstKey(t, p); got != want {
+				t.Errorf("DefaultOutput(%s) = %s, first key of %s is %s", name, got, p, want)
+			}
+		}
 	}
 }

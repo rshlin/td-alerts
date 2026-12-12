@@ -4,8 +4,6 @@ import (
 	"crypto/rand"
 	"time"
 
-	"td-alerts/app/condition"
-	"td-alerts/app/indicator"
 	rules "td-alerts/app/rules/controller"
 	"td-alerts/app/rules/repository"
 	"td-alerts/app/rules/service"
@@ -24,12 +22,8 @@ func ruleChanged(w *wiring) {
 // wireRules builds the rules service over the stream (wireStream runs first): create and delete
 // take the engine lock, write SQLite, then change the engine's index.
 func wireRules(w *wiring) error {
-	catalog, err := indicator.LoadCatalog()
-	if err != nil {
-		return err
-	}
-	svc := service.New(repository.NewStore(w.db.Write, w.db.Read), condition.NewParser(catalog),
+	w.rules = service.New(repository.NewStore(w.db.Write, w.db.Read), w.parser,
 		w.stream, func() { ruleChanged(w) }, time.Now, rand.Text)
-	w.controllers.RulesController = rules.New(svc)
+	w.controllers.RulesController = rules.New(w.rules)
 	return nil
 }

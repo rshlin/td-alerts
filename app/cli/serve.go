@@ -12,9 +12,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cobra"
 
+	"td-alerts/app/condition"
 	marketdata "td-alerts/app/marketdata/service"
 	"td-alerts/app/platform/metrics"
 	"td-alerts/app/platform/sqlite"
+	rulesservice "td-alerts/app/rules/service"
 	"td-alerts/app/server"
 	streamservice "td-alerts/app/stream/service"
 )
@@ -57,6 +59,10 @@ type wiring struct {
 	marketData *marketdata.Service
 	// dailyData is the daily candle and fundamentals cache over marketData, for daily rules and backtests.
 	dailyData *marketdata.Daily
+	// parser reads conditions against the one indicator catalog; wireStream builds it first, the others share it.
+	parser *condition.Parser
+	// rules is the rules service; wireRules builds it, the daily backtest reads rules through it.
+	rules *rulesservice.Service
 	// engine is the stream engine, restored from the database by wireStream before anything serves;
 	// rules create and delete through it, and the live feed reads Wanted and sets warm-up on it.
 	engine *streamservice.Engine

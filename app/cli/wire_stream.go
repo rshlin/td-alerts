@@ -18,12 +18,18 @@ type streamConfig struct {
 	service.Config
 }
 
-// wireStream builds the stream engine and restores it from the database, before the HTTP server or
-// any worker starts, then runs the flush of live ticks as a worker.
+// wireStream runs first: it builds the shared condition parser and the stream engine, restores the
+// engine from the database before the HTTP server or any worker starts, serves POST /eval/ticks
+// through the durable stream, and runs the flush of live ticks as a worker.
 func wireStream(w *wiring) error {
 	catalog, err := indicator.LoadCatalog()
 	if err != nil {
 		return err
+	}
+	w.parser = condition.NewParser(catalog)
+	logger := w.logger
+	if logger == nil {
+		logger = slog.Default()
 	}
 	cfg := w.cfg.Stream.Config
 	store := repository.NewStore(w.db.Write)
@@ -31,13 +37,13 @@ func wireStream(w *wiring) error {
 	if err != nil {
 		return err
 	}
-	w.engine = service.New(cfg, condition.NewParser(catalog), service.Deps{})
-	if err := w.engine.Restore(snap); err != nil {
-		return err
-	}
-	logger := w.logger
-	if logger == nil {
-		logger = slog.Default()
+	w.engine = service.New(cfg, w.parser, service.Deps{})
+	for _, sk := range w.engine.Restore(snap) {
+		// The rule stays stored and listed; it is not evaluated until it compiles again.
+		logger.Error("stored rule skipped: it no longer compiles", "rule_id", sk.RuleID, "user_id", sk.UserID, "err", sk.Err)
+		if w.metrics != nil {
+			w.metrics.RuleSkipped()
+		}
 	}
 	logger.Info("stream restored", "rules", len(snap.Rules), "rule_states", len(snap.States),
 		"symbols", len(snap.Symbols), "bars", len(snap.Bars))
@@ -47,6 +53,6 @@ func wireStream(w *wiring) error {
 		os.Exit(1)
 	})
 	w.workers = append(w.workers, worker{name: "stream flush", run: w.stream.Run})
-	w.controllers.StreamController = stream.New()
+	w.controllers.StreamController = stream.New(w.stream, nil)
 	return nil
 }

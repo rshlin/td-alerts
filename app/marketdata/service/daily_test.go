@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -477,5 +478,51 @@ func TestDailyConfigValidate(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Errorf("error %v does not name %s", err, name)
 		}
+	}
+}
+
+// firstKeyOf is the first key of the newest row of a recorded answer other than datetime, in document order.
+func firstKeyOf(t *testing.T, file string) string {
+	t.Helper()
+	raw, err := os.ReadFile(samplesDir(t) + "/daily/AAPL/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Values []json.RawMessage `json:"values"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(doc.Values[0]))
+	_, _ = dec.Token()
+	for dec.More() {
+		tok, _ := dec.Token()
+		if k := tok.(string); k != "datetime" {
+			return k
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("no output key")
+	return ""
+}
+
+// An API-computed multi-line indicator without output reads the first line of the answer.
+func TestDefaultLineOfAnAPIIndicator(t *testing.T) {
+	d := stubDaily(t)
+	const params = "(1day,fast_k_period=14,slow_d_period=3,slow_dma_type=SMA,slow_k_period=1,slow_kma_type=SMA)"
+	first := firstKeyOf(t, "stoch.json")
+	def := condition.OperandKey("stoch.*" + params)
+	explicit := condition.OperandKey("stoch." + first + params)
+	f := load(t, d, "AAPL", def, explicit)
+	if f[def].State != condition.Present || f[def] != f[explicit] {
+		t.Errorf("default line = %+v, %s = %+v", f[def], first, f[explicit])
+	}
+	want := recorded(t, "stoch.json")[first]["2026-12-11"]
+	if !within(f[def].Number, want, 1e-5) {
+		t.Errorf("default line = %v, recorded %s = %v", f[def].Number, first, want)
 	}
 }

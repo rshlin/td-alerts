@@ -22,6 +22,7 @@ type Metrics struct {
 	reconnects     prometheus.Counter
 	dataAge        prometheus.Gauge
 	pendingSymbols prometheus.Gauge
+	rulesSkipped   prometheus.Counter
 }
 
 // New returns metrics registered in a new registry, with the Go and process collectors.
@@ -54,11 +55,15 @@ func New() *Metrics {
 		pendingSymbols: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "tdalerts_feed_pending_symbols", Help: "Symbols needed but not subscribed.",
 		}),
+		rulesSkipped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tdalerts_rules_skipped_total", Help: "Stored rules skipped at start because they no longer compile.",
+		}),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.credits, m.creditsLeft, m.alertLatency, m.ticks, m.ticksDropped, m.reconnects, m.dataAge, m.pendingSymbols,
+		m.rulesSkipped,
 	)
 	return m
 }
@@ -91,3 +96,6 @@ func (m *Metrics) DataAge(d time.Duration) { m.dataAge.Set(d.Seconds()) }
 
 // PendingSymbols sets the number of symbols waiting for a subscription slot.
 func (m *Metrics) PendingSymbols(n int) { m.pendingSymbols.Set(float64(n)) }
+
+// RuleSkipped counts a stored rule that could not be restored.
+func (m *Metrics) RuleSkipped() { m.rulesSkipped.Inc() }

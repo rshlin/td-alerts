@@ -109,19 +109,28 @@ func (s *Service) List(ctx context.Context, userID string) ([]domain.Rule, error
 func (s *Service) Delete(ctx context.Context, userID, ruleID string) error {
 	rule, err := s.store.Get(ctx, userID, ruleID)
 	if err != nil {
-		return notFound(userID, ruleID, err)
+		return notFound("delete", userID, ruleID, err)
 	}
 	persist := func(ctx context.Context) error { return s.store.Delete(ctx, userID, ruleID) }
 	if err := s.engine.Change(ctx, domain.Change{Kind: domain.ChangeDelete, Rule: rule}, persist); err != nil {
-		return notFound(userID, ruleID, err)
+		return notFound("delete", userID, ruleID, err)
 	}
 	s.onChange()
 	return nil
 }
 
-func notFound(userID, ruleID string, err error) error {
+// Get returns the user's rule. A rule of another user is reported as not found.
+func (s *Service) Get(ctx context.Context, userID, ruleID string) (domain.Rule, error) {
+	rule, err := s.store.Get(ctx, userID, ruleID)
+	if err != nil {
+		return domain.Rule{}, notFound("get", userID, ruleID, err)
+	}
+	return rule, nil
+}
+
+func notFound(op, userID, ruleID string, err error) error {
 	if errors.Is(err, ErrNotFound) {
 		return apperr.Errorf(apperr.NotFound, "rule %q not found", ruleID)
 	}
-	return fmt.Errorf("delete rule %s of %s: %w", ruleID, userID, err)
+	return fmt.Errorf("%s rule %s of %s: %w", op, ruleID, userID, err)
 }

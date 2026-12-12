@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"td-alerts/app/indicator"
 )
 
 // operand is one parsed side of a comparison (or a news leaf).
@@ -142,9 +144,6 @@ var localVariants = map[string]map[string]string{
 	"bbands": {"ma_type": "SMA"},
 }
 
-// defaultOutputs names the output read when a multi-output indicator has none.
-var defaultOutputs = map[string]string{"macd": "macd", "bbands": "middle_band"}
-
 // indicatorKeys are the keys of an indicator operand that are not parameters.
 var indicatorKeys = []string{"name", "interval", "output"}
 
@@ -192,7 +191,7 @@ func (p *Parser) parseIndicator(path string, raw json.RawMessage) (operand, erro
 		}
 	}
 
-	output, err := resolveOutput(path+".output", name, spec.Outputs, obj["output"])
+	output, err := resolveOutput(path+".output", name, spec, obj["output"])
 	if err != nil {
 		return operand{}, err
 	}
@@ -235,17 +234,19 @@ func (p *Parser) parseIndicator(path string, raw json.RawMessage) (operand, erro
 	}, nil
 }
 
-func resolveOutput(path, name string, outputs []string, raw json.RawMessage) (string, error) {
+// resolveOutput returns the output an operand reads. Without one, a single-output indicator reads its
+// output, a local one its DefaultOutput, and any other multi-line indicator reads the first line of the
+// API answer, which only the loader knows: "" (a daily rule only; the caller rejects the stream).
+func resolveOutput(path, name string, spec indicator.Spec, raw json.RawMessage) (string, error) {
+	outputs := spec.Outputs
 	if raw == nil {
 		switch {
 		case len(outputs) == 1:
 			return outputs[0], nil
-		case defaultOutputs[name] != "":
-			return defaultOutputs[name], nil
-		case slices.Contains(outputs, name):
-			return name, nil
+		case spec.Local:
+			return indicator.DefaultOutput(name), nil
 		}
-		return "", errorf(path, "missing; %s has several outputs, use %s", name, oneOf(outputs))
+		return "", nil
 	}
 	out, err := str(path, raw)
 	if err != nil {
