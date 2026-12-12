@@ -47,7 +47,7 @@ func newServer(t *testing.T, handler http.HandlerFunc) (*client.Client, *seen) {
 
 func TestTimezoneUTCOnSeriesIndicatorAndNews(t *testing.T) {
 	c, s := newServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"ok"}`)) })
-	for _, endpoint := range []string{"time_series", "sma", "rsi", "macd", "bbands", "adx", "press_releases"} {
+	for _, endpoint := range []string{"time_series", "/time_series", "sma", "rsi", "macd", "bbands", "adx", "press_releases"} {
 		// The caller's own timezone is overridden.
 		req := domain.Request{Endpoint: endpoint, Params: map[string]string{"symbol": "AAPL", "timezone": "Exchange"}}
 		if _, err := c.Fetch(context.Background(), req); err != nil {
@@ -179,5 +179,19 @@ func TestFailuresMapToApperrKinds(t *testing.T) {
 		if !errors.Is(err, want) {
 			t.Errorf("status %d: %v is not %v", status, err, want)
 		}
+	}
+}
+
+func TestOversizedBodyIsAnError(t *testing.T) {
+	c, _ := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		chunk := make([]byte, 1<<20)
+		for range 33 {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	})
+	if _, err := c.Fetch(context.Background(), domain.Request{Endpoint: "price"}); !errors.Is(err, domain.ErrUnavailable) {
+		t.Fatalf("err %v", err)
 	}
 }

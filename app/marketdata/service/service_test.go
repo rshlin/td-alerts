@@ -11,6 +11,7 @@ import (
 
 	"td-alerts/app/marketdata/domain"
 	"td-alerts/app/marketdata/service"
+	"td-alerts/app/platform/apperr"
 )
 
 // fakeFetcher answers from a script and counts calls.
@@ -132,7 +133,7 @@ func TestLeaderCancelDoesNotFailFollowers(t *testing.T) {
 	eventually(t, "call", func() bool { return f.calls.Load() == 1 })
 	follow := make(chan error, 1)
 	go func() { _, err := s.Get(context.Background(), req("quote", "AAPL", domain.Daily)); follow <- err }()
-	time.Sleep(10 * time.Millisecond)
+	eventually(t, "follower joined", func() bool { return s.Waiters(req("quote", "AAPL", domain.Daily)) == 2 })
 	cancel()
 	if err := <-lead; !errors.Is(err, context.Canceled) {
 		t.Fatalf("leader: %v", err)
@@ -285,5 +286,72 @@ func TestJoiningWithHigherPriorityRaisesTheWaitingCall(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	if dailyDone.Load() {
 		t.Fatal("the daily call went first")
+	}
+}
+
+func TestCallerAfterTheLastWaiterLeftStartsAFreshCall(t *testing.T) {
+	f := &fakeFetcher{gate: make(chan struct{})}
+	s := newService(t, 5, f, newFakeClock())
+	r := req("quote", "AAPL", domain.Daily)
+	ctx, cancel := context.WithCancel(context.Background())
+	first := make(chan error, 1)
+	go func() { _, err := s.Get(ctx, r); first <- err }()
+	eventually(t, "first call", func() bool { return f.calls.Load() == 1 })
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatalf("first: %v", err)
+	}
+	// The first caller is gone and the flight is cancelled; the next caller must not join it.
+	second := make(chan error, 1)
+	go func() { _, err := s.Get(context.Background(), r); second <- err }()
+	eventually(t, "fresh call", func() bool { return f.calls.Load() == 2 })
+	close(f.gate)
+	if err := <-second; err != nil {
+		t.Fatalf("second: %v", err)
+	}
+}
+
+func TestRequestThatCanNeverFitFailsFast(t *testing.T) {
+	fc := newFakeClock()
+	cfg := service.DefaultConfig()
+	cfg.CreditsPerMinute = 10
+	cfg.BackgroundReserve = 0.3 // 3 credits stay with the foreground
+	cfg.Costs = map[string]int{"statistics": 8}
+	clock := fc.clock()
+	f := &fakeFetcher{}
+	s, err := service.New(cfg, f, service.Options{Clock: &clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Get(context.Background(), req("statistics", "A", domain.Daily))
+	if !errors.Is(err, domain.ErrInvalid) || !errors.Is(err, apperr.Invalid) || f.calls.Load() != 0 {
+		t.Fatalf("background: err %v, calls %d", err, f.calls.Load())
+	}
+	if _, err := s.Get(context.Background(), req("statistics", "A", domain.Warmup)); err != nil {
+		t.Fatalf("foreground may spend the reserve: %v", err)
+	}
+	cfg.Costs = map[string]int{"statistics": 10}
+	s, _ = service.New(cfg, f, service.Options{Clock: &clock})
+	if _, err := s.Get(context.Background(), req("statistics", "B", domain.Backtest)); err != nil {
+		t.Fatalf("a whole budget fits the foreground: %v", err)
+	}
+}
+
+func TestEndlessRateLimitingGivesUp(t *testing.T) {
+	fc := newFakeClock()
+	limited := &domain.Error{Reason: domain.ReasonRateLimited, Status: 429, Credits: domain.NoCredits}
+	f := &fakeFetcher{script: []error{limited, limited, limited, limited}}
+	s := newService(t, 5, f, fc)
+	done := make(chan error, 1)
+	go func() { _, err := s.Get(context.Background(), req("quote", "A", domain.Backtest)); done <- err }()
+	for range 2 {
+		eventually(t, "paused", func() bool { return s.Limiter().Waiting() == 1 })
+		fc.NextMinute()
+	}
+	if err := <-done; !errors.Is(err, domain.ErrRateLimited) {
+		t.Fatalf("err %v", err)
+	}
+	if f.calls.Load() != 3 {
+		t.Fatalf("%d calls, want 3", f.calls.Load())
 	}
 }

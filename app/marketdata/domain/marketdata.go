@@ -114,8 +114,9 @@ func (r Reason) AppKind() apperr.Kind {
 }
 
 // Error is a failure of a call. Test for a reason with errors.Is(err, domain.ErrNoData) and for a kind
-// with errors.Is(err, apperr.NotFound). A caller that returns it to the web layer wraps it with
-// apperr.Errorf(reason.AppKind(), ...) because apperr.KindOf reads only *apperr.Error.
+// with errors.Is(err, apperr.NotFound); apperr.KindOf finds the kind through Unwrap, so a controller
+// can return the error as it is. A rejected key (401) is deliberately Unavailable, not a client error:
+// the caller did nothing wrong, our configuration did.
 type Error struct {
 	Reason  Reason
 	Status  int // HTTP status or the code in an error body; 0 for a network error
@@ -155,8 +156,15 @@ func (e *Error) Error() string {
 	return s
 }
 
-// Unwrap exposes the cause of a network failure.
-func (e *Error) Unwrap() error { return e.Err }
+// Unwrap exposes the cause of a network failure and an apperr error of the reason's kind, so
+// apperr.KindOf and errors.As see the kind without the caller wrapping anything.
+func (e *Error) Unwrap() []error {
+	kind := apperr.New(e.Reason.AppKind(), e.Error())
+	if e.Err == nil {
+		return []error{kind}
+	}
+	return []error{e.Err, kind}
+}
 
 // Is matches the sentinels by reason and apperr kinds by AppKind.
 func (e *Error) Is(target error) bool {

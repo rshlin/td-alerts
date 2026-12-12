@@ -96,10 +96,11 @@ func (c *Client) Fetch(ctx context.Context, req domain.Request) (domain.Response
 	for k, v := range req.Params {
 		q.Set(k, v)
 	}
-	if c.utcOnly(req.Endpoint) {
+	endpoint := strings.Trim(req.Endpoint, "/")
+	if c.utcOnly(endpoint) {
 		q.Set("timezone", "UTC")
 	}
-	u := c.base + "/" + strings.Trim(req.Endpoint, "/") + "?" + q.Encode()
+	u := c.base + "/" + endpoint + "?" + q.Encode()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return domain.Response{}, &domain.Error{Reason: domain.ReasonInvalid, Credits: domain.NoCredits, Err: err}
@@ -113,11 +114,14 @@ func (c *Client) Fetch(ctx context.Context, req domain.Request) (domain.Response
 	}
 	defer func() { _ = resp.Body.Close() }()
 	credits := domain.Credits{Used: header(resp, "api-credits-used"), Left: header(resp, "api-credits-left")}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return domain.Response{}, &domain.Error{Reason: domain.ReasonUnavailable, Status: resp.StatusCode, Credits: credits, Err: stripURL(err)}
 	}
 
+	if len(body) > maxBody {
+		return domain.Response{}, &domain.Error{Reason: domain.ReasonUnavailable, Status: resp.StatusCode, Message: "response is larger than the limit", Credits: credits}
+	}
 	code, msg := resp.StatusCode, ""
 	if apiErr, ok := errorBody(body); ok {
 		// The API answers HTTP 200 with an error body; the code inside is the real status.

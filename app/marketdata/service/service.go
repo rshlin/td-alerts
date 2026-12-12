@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -86,6 +87,7 @@ type Options struct {
 	Clock   *Clock
 	Sleep   func(ctx context.Context, d time.Duration) error
 	Metrics Metrics
+	Logger  *slog.Logger
 }
 
 // Service is the entry to Twelve Data for the rest of the engine.
@@ -96,6 +98,7 @@ type Service struct {
 	now     func() time.Time
 	sleep   func(ctx context.Context, d time.Duration) error
 	metrics Metrics
+	log     *slog.Logger
 
 	mu      sync.Mutex
 	flights map[string]*flight
@@ -106,6 +109,9 @@ type noDataEntry struct {
 	until time.Time
 	err   *domain.Error
 }
+
+// maxRateLimited is how many 429 answers in a row a call survives before it gives up.
+const maxRateLimited = 3
 
 // maxNoData caps the "no data" memory, since symbols come from users.
 const maxNoData = 10000
@@ -123,6 +129,10 @@ func New(cfg Config, fetch Fetcher, opts Options) (*Service, error) {
 	if sleep == nil {
 		sleep = realSleep
 	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Service{
 		cfg:     cfg,
 		fetch:   fetch,
@@ -130,9 +140,20 @@ func New(cfg Config, fetch Fetcher, opts Options) (*Service, error) {
 		now:     clock.Now,
 		sleep:   sleep,
 		metrics: opts.Metrics,
+		log:     logger,
 		flights: map[string]*flight{},
 		noData:  map[string]noDataEntry{},
 	}, nil
+}
+
+// Waiters is the number of callers waiting on the in-flight call of the request, 0 if none.
+func (s *Service) Waiters(req domain.Request) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f, ok := s.flights[req.Key()]; ok {
+		return f.waiters
+	}
+	return 0
 }
 
 // Limiter exposes the credit limiter, for tests and metrics.
@@ -146,6 +167,9 @@ func (s *Service) Limiter() *Limiter { return s.limiter }
 // a call that has already been granted its credits and is on the wire cannot go faster.
 func (s *Service) Get(ctx context.Context, req domain.Request) (domain.Response, error) {
 	key := req.Key()
+	if err := s.fits(req); err != nil {
+		return domain.Response{}, err
+	}
 	s.mu.Lock()
 	if e, ok := s.noData[key]; ok {
 		if s.now().Before(e.until) {
@@ -176,6 +200,10 @@ func (s *Service) Get(ctx context.Context, req domain.Request) (domain.Response,
 		f.waiters--
 		if f.waiters == 0 {
 			f.cancel()
+			// Nobody listens: a new caller must start a fresh call, not join a cancelled one.
+			if s.flights[key] == f {
+				delete(s.flights, key)
+			}
 		}
 		s.mu.Unlock()
 		return domain.Response{}, ctx.Err()
@@ -191,10 +219,34 @@ type flight struct {
 	err     error
 }
 
+// cost is the price of the request in credits.
+func (s *Service) cost(req domain.Request) int {
+	if c, ok := s.cfg.Costs[req.Endpoint]; ok {
+		return c
+	}
+	return 1
+}
+
+// fits fails fast for a request that can never be served: a background priority may spend only what
+// the reserve leaves, so a dearer call would wait for ever.
+func (s *Service) fits(req domain.Request) error {
+	limit := s.cfg.CreditsPerMinute
+	if req.Priority.Background() {
+		limit -= s.cfg.Reserve()
+	}
+	if cost := s.cost(req); cost > limit {
+		return &domain.Error{Reason: domain.ReasonInvalid, Credits: domain.NoCredits,
+			Message: fmt.Sprintf("%s costs %d credits, %s requests can spend at most %d per minute", req.Endpoint, cost, req.Priority, limit)}
+	}
+	return nil
+}
+
 func (s *Service) run(ctx context.Context, key string, req domain.Request, f *flight) {
 	f.resp, f.err = s.attempt(ctx, key, f, req)
 	s.mu.Lock()
-	delete(s.flights, key)
+	if s.flights[key] == f {
+		delete(s.flights, key)
+	}
 	var de *domain.Error
 	if errors.As(f.err, &de) && de.Reason == domain.ReasonNoData {
 		if len(s.noData) >= maxNoData {
@@ -222,11 +274,9 @@ func (s *Service) pruneNoDataLocked() {
 // attempt makes the call until it succeeds or fails for good. Each try pays for its own credits.
 // A 429 does not count as a try: everyone waits for the next minute, and the call goes again.
 func (s *Service) attempt(ctx context.Context, key string, f *flight, req domain.Request) (domain.Response, error) {
-	cost := 1
-	if c, ok := s.cfg.Costs[req.Endpoint]; ok {
-		cost = c
-	}
+	cost := s.cost(req)
 	var last error
+	limited := 0
 	for try := 0; try < s.cfg.MaxAttempts; {
 		ticket, err := s.limiter.Acquire(ctx, key, s.priority(f), cost)
 		if err != nil {
@@ -248,8 +298,16 @@ func (s *Service) attempt(ctx context.Context, key string, f *flight, req domain
 			de = &domain.Error{Reason: domain.ReasonUnavailable, Credits: domain.NoCredits, Err: err}
 		}
 		s.limiter.Done(ticket, Feedback{Credits: de.Credits, RateLimited: de.Reason == domain.ReasonRateLimited})
+		if de.Reason != domain.ReasonRateLimited {
+			limited = 0
+		}
 		switch de.Reason {
 		case domain.ReasonRateLimited:
+			limited++
+			s.log.WarnContext(ctx, "twelvedata rate limited", "endpoint", req.Endpoint, "consecutive", limited)
+			if limited >= maxRateLimited {
+				return domain.Response{}, de
+			}
 			continue
 		case domain.ReasonUnavailable:
 			s.spent(cost)
