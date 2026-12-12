@@ -2,6 +2,10 @@
 # Network checks for a deployed release: one line per check (PASS, FAIL or SKIP), exit 1 on any FAIL.
 #   scripts/k8s-netcheck.sh --kubeconfig <path> --context <ctx> [--namespace td-alerts]
 #       [--release td-alerts] [--url https://public-url] [--expect-enforced] [--image curlimages/curl:8.11.1]
+#       [--edge-url https://host[:port] [--edge-http-url http://host[:port]] [--edge-resolve ADDR] [--insecure]]
+# --edge-url checks the HTTPS edge (edge.enabled): GET /healthz over https and over http (default: the
+# same host on port 80) -> 200. --insecure (curl -k) for edge.tls=internal; --edge-resolve pins the
+# host to ADDR (curl --resolve), e.g. 127.0.0.1 through a port-forward.
 # Two throwaway pods, deleted on exit even after a failure:
 #   client  no NetworkPolicy applies to it: an outside client of the engine; listens on 443 as an
 #           in-cluster (RFC1918) HTTPS target the engine must not reach.
@@ -13,6 +17,7 @@
 set -uo pipefail
 
 kubeconfig="" context="" namespace=td-alerts release=td-alerts url="" expect_enforced=0
+edge_url="" edge_http_url="" edge_resolve="" insecure=0
 image=curlimages/curl:8.11.1
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -23,7 +28,11 @@ while [ $# -gt 0 ]; do
 	--url) url=${2%/}; shift 2 ;;
 	--image) image=$2; shift 2 ;;
 	--expect-enforced) expect_enforced=1; shift ;;
-	-h | --help) sed -n '2,12p' "$0"; exit 0 ;;
+	--edge-url) edge_url=${2%/}; shift 2 ;;
+	--edge-http-url) edge_http_url=${2%/}; shift 2 ;;
+	--edge-resolve) edge_resolve=$2; shift 2 ;;
+	--insecure) insecure=1; shift ;;
+	-h | --help) sed -n '2,16p' "$0"; exit 0 ;;
 	*) echo "k8s-netcheck.sh: unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
@@ -191,6 +200,35 @@ if [ -n "$url" ]; then
 	"200 application/json"*) pass "f GET $url/users/netcheck/rules 200 JSON" ;;
 	*) fail "f GET $url/users/netcheck/rules 200 JSON (got '$status')" ;;
 	esac
+fi
+
+# g. the HTTPS edge, from here: https and plain http both reach the engine
+if [ -n "$edge_url" ]; then
+	case "$edge_url" in
+	https://*) ;;
+	*) echo "k8s-netcheck.sh: --edge-url must start with https://" >&2; exit 2 ;;
+	esac
+	edge_hostport=${edge_url#https://}
+	edge_host=${edge_hostport%%:*}
+	[ -n "$edge_http_url" ] || edge_http_url="http://$edge_host"
+	edge_get() { # url -> http status
+		local u=$1 hp port opts=(-s -o /dev/null -w '%{http_code}' --max-time 10)
+		[ "$insecure" = 1 ] && opts+=(-k)
+		if [ -n "$edge_resolve" ]; then
+			hp=${u#*://}
+			hp=${hp%%/*}
+			case "$hp" in
+			*:*) port=${hp##*:} ;;
+			*) case "$u" in https://*) port=443 ;; *) port=80 ;; esac ;;
+			esac
+			opts+=(--resolve "$edge_host:$port:$edge_resolve")
+		fi
+		curl "${opts[@]}" "$u"
+	}
+	for u in "$edge_url/healthz" "$edge_http_url/healthz"; do
+		code=$(edge_get "$u")
+		if [ "$code" = 200 ]; then pass "g edge GET $u 200"; else fail "g edge GET $u 200 (got '$code')"; fi
+	done
 fi
 
 if [ "$fails" -gt 0 ]; then

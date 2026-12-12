@@ -98,3 +98,35 @@ stub:
       memory: 64Mi
     limits:
       memory: 256Mi
+
+# Optional HTTPS edge (templates/edge.yaml): Caddy in front of the engine Service with its own
+# LoadBalancer, serving both http:// and https:// for edge.host (no redirect). Let's Encrypt issues
+# the certificate (edge.tls=acme); edge.tls=internal uses Caddy's own CA (local tests, curl -k).
+# Without a domain, use <lb-ip-dashed>.sslip.io: install with the edge enabled, read the edge
+# Service's EXTERNAL-IP, set edge.host, upgrade.
+edge:
+  enabled: false
+  # Required when enabled.
+  host: ""
+  # acme | internal
+  tls: acme
+  # Optional ACME account email.
+  email: ""
+  image:
+    repository: caddy
+    tag: "2"
+    pullPolicy: IfNotPresent
+  service:
+    type: LoadBalancer
+    annotations: {}
+  # The certificate and ACME account (Let's Encrypt rate limits: keep them across restarts).
+  persistence:
+    size: 1Gi
+    # Empty means the cluster's default StorageClass.
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
