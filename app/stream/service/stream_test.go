@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"td-alerts/app/platform/apperr"
+	rules "td-alerts/app/rules/domain"
 	"td-alerts/app/stream/domain"
 	"td-alerts/app/stream/service"
 )
@@ -177,14 +178,15 @@ func TestLiveTicksWaitForFlushTransitionsDoNot(t *testing.T) {
 	}
 }
 
-func TestLiveOrderErrorAndCancelledContext(t *testing.T) {
+func TestLiveOlderTickAndCancelledContext(t *testing.T) {
 	s, _, store, f := newStream(t)
 	ctx := context.Background()
 	if err := s.OnTick(ctx, tk(live, 10, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.OnTick(ctx, tk(live, 5, 1)); !errors.Is(err, domain.ErrOutOfOrder) {
-		t.Fatalf("err = %v, want ErrOutOfOrder", err)
+	// An older tick of the same minute is its newest price, at the last tick's time.
+	if err := s.OnTick(ctx, tk(live, 5, 2)); err != nil {
+		t.Fatalf("err = %v, want none for a live tick", err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
@@ -194,11 +196,12 @@ func TestLiveOrderErrorAndCancelledContext(t *testing.T) {
 	if err := s.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if steps := store.committed(); len(steps) != 1 || steps[0].Symbols[0].LastTick != t0.Add(10*time.Second) {
-		t.Fatalf("committed %+v, want only the tick at 10 s", steps)
+	if steps := store.committed(); len(steps) != 1 || steps[0].Symbols[0].LastTick != t0.Add(10*time.Second) ||
+		steps[0].Symbols[0].LastPrice != 2 {
+		t.Fatalf("committed %+v, want the last tick at 10 s with price 2", steps)
 	}
 	if f.count() != 0 {
-		t.Fatal("an order error was fatal")
+		t.Fatal("fatal was called")
 	}
 }
 
@@ -250,5 +253,18 @@ func TestRunFlushesPeriodicallyAndOnStop(t *testing.T) {
 	steps := store.committed()
 	if last := steps[len(steps)-1]; last.Symbols[0].LastPrice != 2 {
 		t.Fatalf("last commit %+v, want the tick at price 2", last)
+	}
+}
+
+func TestChangeIsNotCancelledByTheClient(t *testing.T) {
+	s, _, _, _ := newStream(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	err := s.Change(ctx, rules.Change{Kind: rules.ChangeCreate, Rule: streamRule("r1", cmp(price, "gt", val(1)), live)},
+		func(ctx context.Context) error {
+			cancel() // the client goes away while the row is written
+			return ctx.Err()
+		})
+	if err != nil {
+		t.Fatalf("Change = %v, want the write to finish without the client", err)
 	}
 }
