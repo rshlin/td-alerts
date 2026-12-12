@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"td-alerts/app/indicator"
 	"td-alerts/app/marketdata/domain"
 )
 
@@ -98,20 +99,21 @@ type tableEntry struct {
 }
 
 // maxOutputsize is the most rows the API returns in one call.
-const maxOutputsize = 5000
+const maxOutputsize = indicator.MaxBars
 
 // dailyTable returns the daily answer of endpoint for symbol with at least size rows (or every row the
-// API has), from the cache when it is still good. A symbol the API has no data for gives an empty table.
-func (d *Daily) dailyTable(ctx context.Context, prio domain.Priority, symbol, endpoint string, params map[string]string, size int) (table, error) {
+// API has), from the cache when it is still good. A cached answer whose newest date is before newest (a
+// later series has a candle it lacks) is not good. A symbol the API has no data for gives an empty table.
+func (d *Daily) dailyTable(ctx context.Context, prio domain.Priority, symbol, endpoint string, params map[string]string, size int, newest time.Time) (table, error) {
 	p := make(map[string]string, len(params)+3)
 	maps.Copy(p, params)
-	p["symbol"], p["interval"] = symbol, dailyInterval
+	p["symbol"], p["interval"] = symbol, DailyInterval
 	key := domain.Request{Endpoint: endpoint, Params: p}.Key()
 
 	d.mu.Lock()
 	prev, cached := d.tables[key]
 	d.mu.Unlock()
-	if cached && prev.size >= size && d.now().Before(prev.expires) {
+	if cached && prev.size >= size && d.now().Before(prev.expires) && !prev.t.olderThan(newest) {
 		return prev.t, nil
 	}
 
@@ -222,4 +224,10 @@ func firstOutput(body []byte) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// olderThan reports whether the table's newest date is before date. An empty table (the answer has no
+// rows; its expiry governs the refetch) is never older, nor is any table than the zero date.
+func (t table) olderThan(date time.Time) bool {
+	return len(t.dates) > 0 && t.dates[len(t.dates)-1].Before(date)
 }

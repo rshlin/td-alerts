@@ -6,6 +6,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"td-alerts/app/indicator"
@@ -212,6 +213,9 @@ func (p *Parser) parseIndicator(path string, raw json.RawMessage) (operand, erro
 		}
 		params[pn] = v
 	}
+	if err := checkLookback(path, name, iv.class, params); err != nil {
+		return operand{}, err
+	}
 
 	local := spec.Local
 	for pn, want := range localVariants[name] {
@@ -320,4 +324,29 @@ func quoteParam(v any) string {
 		return fmt.Sprintf("%q", s)
 	}
 	return formatParam(v)
+}
+
+// dailyMargin is the number of daily candles kept back from indicator.MaxBars: the
+// API serves at most MaxBars rows per call, and the daily loader asks for its window
+// of days (up to a year) on top of the indicator's look-back.
+const dailyMargin = 365
+
+// checkLookback rejects an indicator whose look-back exceeds the candles the engine
+// keeps (stream intervals) or the API serves (1day), whether it is computed locally
+// or by the API.
+func checkLookback(path, name string, class Class, params map[string]any) error {
+	most := indicator.MaxBars
+	if class == ClassDaily {
+		most -= dailyMargin
+	}
+	param, n := indicator.LookbackParam(name, params)
+	if n <= most {
+		return nil
+	}
+	need := strconv.Itoa(n)
+	if v, ok := params[param].(float64); ok && v > float64(n) {
+		need = strconv.FormatFloat(v, 'g', -1, 64) // clamped by LookbackParam
+	}
+	return errorf(path+"."+param, "%s needs %s closed candles; the engine keeps at most %d, use a smaller period",
+		name, need, most)
 }

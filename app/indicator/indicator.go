@@ -21,6 +21,4 @@ type Indicator interface {
 	// Value returns the named output (an API output name such as "macd_signal");
 	// false while the output has no value yet or the name is unknown.
 	Value(output string) (float64, bool)
-	// Ready reports whether every output has a value.
-	Ready() bool
 }

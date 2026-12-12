@@ -162,6 +162,11 @@ var contractTable = []struct {
 	{"stream with 1day", `{"all":[{"left":{"indicator":{"name":"rsi","interval":"5min"}},"op":"lt","right":{"value":30}},{"left":{"indicator":{"name":"sma","interval":"1day"}},"op":"lt","right":{"price":{}}}]}`, semantic},
 	{"stream with field", `{"all":[{"left":{"field":"statistics.valuations_metrics.trailing_pe"},"op":"lt","right":{"value":30}},{"left":{"indicator":{"name":"rsi","interval":"1min"}},"op":"lt","right":{"value":30}}]}`, semantic},
 	{"stream with news", `{"any":[{"news":{}},{"left":{"indicator":{"name":"ema","interval":"1h"}},"op":"lt","right":{"price":{}}}]}`, semantic},
+	{"period above the stream bound", `{"left":{"indicator":{"name":"sma","interval":"5min","time_period":99999}},"op":"gt","right":{"value":1}}`, semantic},
+	{"period above the daily bound", `{"left":{"indicator":{"name":"rsi","interval":"1day","time_period":1e300}},"op":"gt","right":{"value":1}}`, semantic},
+	{"api period above the daily bound", `{"left":{"indicator":{"name":"adx","interval":"1day","time_period":2e6}},"op":"gt","right":{"value":1}}`, semantic},
+	{"period at the stream bound", `{"left":{"indicator":{"name":"sma","interval":"5min","time_period":5000}},"op":"gt","right":{"value":1}}`, accept},
+	{"period at the daily bound", `{"left":{"indicator":{"name":"rsi","interval":"1day","time_period":4635}},"op":"gt","right":{"value":1}}`, accept},
 	{"field one segment", `{"left":{"field":"earnings"},"op":"gt","right":{"value":1}}`, semantic},
 	{"field empty segment", `{"left":{"field":"earnings..surprise_prc"},"op":"gt","right":{"value":1}}`, semantic},
 }
@@ -249,6 +254,33 @@ func TestRegistriesMatchSpecEnums(t *testing.T) {
 	for _, name := range p.local {
 		if !strings.Contains(ind.Description, "`"+name+"`") {
 			t.Errorf("spec Indicator description does not name %q", name)
+		}
+	}
+}
+
+func TestLookbackBoundMessages(t *testing.T) {
+	p := testParser(t)
+	cases := []struct{ ind, want string }{
+		{`{"name":"sma","interval":"5min","time_period":99999}`,
+			"condition.left.indicator.time_period: sma needs 99999 closed candles; the engine keeps at most 5000, use a smaller period"},
+		{`{"name":"rsi","interval":"1day","time_period":1e300}`,
+			"condition.left.indicator.time_period: rsi needs 1e+300 closed candles; the engine keeps at most 4635, use a smaller period"},
+		{`{"name":"adx","interval":"1day","time_period":2e6}`,
+			"condition.left.indicator.time_period: adx needs 2000000 closed candles; the engine keeps at most 4635, use a smaller period"},
+		{`{"name":"rsi","interval":"1day","time_period":4636}`,
+			"condition.left.indicator.time_period: rsi needs 4636 closed candles; the engine keeps at most 4635, use a smaller period"},
+		{`{"name":"macd","interval":"1min","slow_period":4992,"signal_period":9}`,
+			"condition.left.indicator.slow_period: macd needs 5001 closed candles; the engine keeps at most 5000, use a smaller period"},
+		{`{"name":"macd","interval":"1min","slow_period":4991,"signal_period":9}`, ""},
+	}
+	for _, c := range cases {
+		_, err := p.Parse(json.RawMessage(`{"left":{"indicator":` + c.ind + `},"op":"gt","right":{"value":1}}`))
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if got != c.want {
+			t.Errorf("%s:\n got %q\nwant %q", c.ind, got, c.want)
 		}
 	}
 }

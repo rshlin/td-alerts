@@ -44,10 +44,6 @@ type fakeSource struct {
 
 var day0 = time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
 
-func (f *fakeSource) Load(context.Context, string, []condition.OperandKey, time.Time) (condition.Frame, error) {
-	return nil, errors.New("not used by the backtest")
-}
-
 func (f *fakeSource) Frames(_ context.Context, symbol string, keys []condition.OperandKey, days int, prio mddomain.Priority) ([]marketdata.DailyFrame, error) {
 	f.calls = append(f.calls, call{symbol, keys, days, prio})
 	if err := f.fail[symbol]; err != nil {

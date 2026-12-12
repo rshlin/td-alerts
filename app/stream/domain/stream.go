@@ -46,9 +46,10 @@ type SeriesKey struct {
 // in this order: Evict, Rewrite, then Alerts, RuleStates, Symbols and Bars, then
 // Forget.
 type Step struct {
-	// Evict lists symbols dropped from memory (idle EVAL: symbols): their last
-	// tick and all their bars are deleted first, so a symbol evicted and
-	// recreated in the same step keeps only the new rows.
+	// Evict lists symbols dropped from memory (idle symbols: EVAL: ones, and
+	// live ones whose last rule was deleted): their last tick and all their
+	// bars are deleted first, so a symbol evicted and recreated in the same step
+	// keeps only the new rows.
 	Evict []string
 	// Rewrite lists series whose stored bars are all deleted before the Bars are
 	// written: the step carries their whole history (a warm-up merged the API's

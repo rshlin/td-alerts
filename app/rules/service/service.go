@@ -81,8 +81,8 @@ func checkSymbols(symbols []string, class condition.Class) ([]string, error) {
 	seen := make(map[string]bool, len(symbols))
 	out := make([]string, 0, len(symbols))
 	for i, sym := range symbols {
-		if sym == "" {
-			return nil, apperr.Errorf(apperr.Invalid, "symbols[%d]: must not be empty", i)
+		if strings.TrimSpace(sym) == "" {
+			return nil, apperr.Errorf(apperr.Invalid, "symbols[%d]: must not be empty or blank", i)
 		}
 		if class == condition.ClassDaily && strings.HasPrefix(sym, "EVAL:") {
 			return nil, apperr.Errorf(apperr.Invalid,

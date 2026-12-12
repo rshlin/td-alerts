@@ -68,6 +68,9 @@ at once. Every setting has a default that works locally; only the API key is req
 | `TWELVEDATA_WS_MAX_SYMBOLS` | `500` | most symbols subscribed at once |
 | `STREAM_MAX_IDLE_SYMBOLS` | `1000` | symbols without rules (in practice `EVAL:`) whose candles are kept; the least recently used goes first |
 | `STREAM_FLUSH_INTERVAL` | `1s` | how often last ticks and open candles with no transition are written |
+| `STREAM_WARMUP_CONCURRENCY` | `4` | warm-up requests in flight (counting those waiting for credits) |
+| `STREAM_WARMUP_RETRY` | `15s` | next warm-up request of a pair whose last bar may still change, or after a failed request |
+| `STREAM_WARMUP_SETTLE` | `60s` | an answer sent this long after a bar closed proves a bar missing from it is a real hole |
 | `DAILY_CONCURRENCY` | `4` | symbols the daily worker checks at once |
 | `DAILY_RETRY_AFTER` | `2m` | recheck after a failed daily check or an unknown expiry |
 | `NEWS_POLL_INTERVAL` | `5m` | how often each symbol's press releases are polled |
@@ -84,11 +87,16 @@ Levels 1 to 8. Level 9 (UI) is out of scope.
 | 1 Daily data | `app/daily`: `GET .../backtest?days=` evaluates a rule on every closed daily candle of its window; the live daily worker checks new closed candles. Data comes through `app/marketdata`. |
 | 2 Stream | `app/stream/worker`: one WebSocket client subscribes to the symbols that have stream rules and feeds the same durable engine as `POST /eval/ticks`. |
 | 3 Restart | State is committed to SQLite before anything is acknowledged and restored before the server starts (see duplicates, below). `scripts/kill9-check.py` proves it. |
-| 4 Indicators on the stream | The engine builds candles from ticks, updates `sma`, `ema`, `rsi`, `macd`, `bbands`, `roc` incrementally (`app/indicator`), and warms them up from `/time_series`. <!-- 6b --> A live (symbol, interval) pair warms up when a rule first needs it, after a restart and after any gap that crosses an interval boundary, with one `/time_series` call per pair; until it is done its indicators are unknown and rules on them neither fire nor re-arm. Other indicators are not computed on the stream: such a rule gets a 400. |
-| 5 Stream at scale | A tick reads only the rules of its symbol; candle retention, idle symbols and subscriptions are bounded (see settings). <!-- numbers from 7a --> |
+| 4 Indicators on the stream | The engine builds candles from ticks, updates `sma`, `ema`, `rsi`, `macd`, `bbands`, `roc` incrementally (`app/indicator`), and warms them up from `/time_series`. A live (symbol, interval) pair warms up when a rule first needs it, after a restart, and when the feed confirms a subscription again (reconnect, regained slot) with a gap that crossed the pair's interval boundary. It takes one `/time_series` call per pair, asked again after 15 s while the bar before the first local candle may still change; until it is done its indicators are unknown and rules on them neither fire nor re-arm. Nothing about warm-up is stored. Other indicators are not computed on the stream: such a rule gets a 400. |
+| 5 Stream at scale | A tick reads only the rules of its symbol; candle retention, idle symbols and subscriptions are bounded (see settings). Measured on the stub with 500 live symbols and 10 000 rules (run A, 10 min, before warm-up): about 320 live ticks/s plus 500 `EVAL:` ticks/s, live alert latency from price rules (arrival to `detected_at`; run A, 10 min, before warm-up) p99 2.5 ms, `POST /eval/ticks` of 100 ticks p99 45 ms ([docs/load.md](docs/load.md)). |
 | 6 Fundamentals | `field` operands in daily rules: endpoint plus path, array indexes allowed; a missing path (or an ETF's `earnings`) is absent, so every comparison with it is false. |
-| 7 Load | Credit limiter with priorities, request coalescing, caches (see credits). `429` makes everyone wait for the next minute. <!-- numbers from 7a --> |
+| 7 Load | Credit limiter with priorities, request coalescing, caches (see credits). `429` makes everyone wait for the next minute. Load test: 5000 daily symbols kept 544–547 calls a minute under the 610 budget, with no 429 (10-minute run before warm-up); with warm-up of 500 live symbols added, run B (stopped at 16 of a planned 20 min) had no 429 either. RSS grew to 470–570 MB and had not levelled off when the runs ended ([docs/load.md](docs/load.md)). |
 | 8 News and earnings | Earnings go through `field`. News is an operand, `{"news": {"max_age_hours": N}}`; one alert per fresh press release. |
+
+On the real API (12 Dec 2026, 16:57 Dubai time), 18 always-true rules on BTC/USD and EUR/USD (sma, ema, rsi,
+macd, bbands, roc on 1min, 5min and 1h) warmed up from /time_series and fired within 30 s of creation; all
+36 values matched the API's own /sma, /ema, /rsi, /macd, /bbands, /roc on the same closed candle, worst
+relative difference 4.6e-7.
 
 ## How rules are found for a tick
 
@@ -127,6 +135,8 @@ Levels 1 to 8. Level 9 (UI) is out of scope.
   candles; indicators are replayed from the stored bars) before the HTTP server and the feed start.
 - **Held across warm-up.** While a pair warms up, a rule keeps its last complete step (`held`, stored with
   the state) and compares against it, so a crossing is not invented or repeated across the gap.
+- **Across a restart.** An indicator crossing that happens exactly across a restart may be missed; it is
+  never duplicated.
 - **Daily and news.** The cursor (last candle date checked) and the set of decided news ids are stored with
   the alert, so a restart or a repeated poll cannot fire the same candle or press release twice. The
   press releases already listed when a rule is first checked are a baseline: they fire only if they are
@@ -151,7 +161,7 @@ All Twelve Data REST calls go through one service (`app/marketdata/service`); th
   for 24 hours. Press releases are polled per symbol, not per rule.
 - **Fewer calls per rule.** `sma`, `ema`, `rsi`, `macd`, `bbands` and `roc` on daily candles are computed
   locally from one `/time_series` answer; other indicators are fetched from their endpoint. On the stream
-  every indicator is local, and warm-up needs one `/time_series` call per live pair, at the second priority. <!-- 6b -->
+  every indicator is local, and warm-up needs one `/time_series` call per live pair (a retry only while its last bar may still change), at the second priority.
 - **429.** The limiter stops serving everyone until the next minute, then the call goes again. After three
   429s in a row the call fails; the workers retry it later.
 - A failed daily load is an error, never a false value, so a rule neither fires nor re-arms on it.
@@ -170,19 +180,35 @@ Each decision is an ADR in `docs/adr`:
 - [0008](docs/adr/0008-organisers-answer-mixed-rules.md) their answer: a mixed stream and daily rule is ours to decide; we return 400.
 - [0009](docs/adr/0009-organisers-answers-stream-semantics.md) their answers on empty intervals, warm-up, crossing length and latency.
 
+### Running several instances (a path, not built)
+
+- Today one process owns one SQLite file.
+- All durable state goes through ports (the stream's `Store.Commit`, the repositories), so a Postgres
+  adapter replaces SQLite without touching the services.
+- Symbols would be sharded between instances with a lease per symbol; the daily and news workers would
+  claim their work with `SELECT … FOR UPDATE SKIP LOCKED`.
+- Warm-up keeps no persisted state, so a symbol moving to another instance behaves like a restart: the
+  previous step comes only from the stored `held`, and an indicator crossing exactly across the move may
+  be missed, never duplicated.
+- `EVAL:` bars must stay persisted (no API can rebuild them); live bars could be dropped from storage.
+
 Things a reviewer should know:
 
 - `user_id` in the path only separates users' data; it is not authentication. The endpoints are public
   by the task's contract.
 - News: only English press releases count (a language tag starting with `en`); a symbol without English
   releases never fires. `max_age_hours` is at most 720 (400 above). The alert carries `news_id`, `title`
-  and `url`.
+  and `url`. Each poll re-reads a symbol's releases since the oldest of its rules started, capped at
+  `NEWS_MAX_PAGES` × `NEWS_PAGE_SIZE` items (1000); a busy symbol may reach the cap after weeks, and then
+  its news step fails (a documented limit).
 - A backtest of a rule with `field` uses today's fundamentals for the whole window, as the task says.
   News operands are false in a backtest. Intraday indicators cannot be backtested (400).
 - Live `triggered_at` is the arrival time of the tick; the feed's minute is in `values.feed_time`.
   `EVAL:` ticks use the tick timestamp.
 - An unknown `output` of a multi-line indicator is a 400; without it the first line is used.
 - Stream rules accept `1min`, `5min`, `1h`; daily rules `1day`. Other intervals are a 400 with a reason.
+- Indicator periods are bounded so a rule can always fill: a lookback above 5000 candles on a stream
+  interval or 4635 on `1day` is a 400.
 
 ## Architecture
 

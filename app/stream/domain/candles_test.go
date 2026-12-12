@@ -25,10 +25,8 @@ func (f *fakeSMA) Update(b indicator.Bar) {
 	}
 }
 
-func (f *fakeSMA) Ready() bool { return f.count >= f.n }
-
 func (f *fakeSMA) Value(output string) (float64, bool) {
-	if output != "sma" || !f.Ready() {
+	if output != "sma" || f.count < f.n {
 		return 0, false
 	}
 	sum := 0.0
