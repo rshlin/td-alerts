@@ -41,9 +41,6 @@ type RuleState struct {
 	// Held is the last complete step the rule keeps as its previous step while
 	// the current one is incomplete (warm-up); nil when nothing is held.
 	Held condition.Frame
-	// LastStep marks the last step the rule has passed on this symbol, in the
-	// format of the engine that owns it; empty before the first.
-	LastStep string
 }
 
 // ChangeKind says what a Change does.

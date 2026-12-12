@@ -98,8 +98,8 @@ func TestTablesRoundTrip(t *testing.T) {
 	}{
 		{"rules", `INSERT INTO rules VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			[]any{"r1", "u1", "EUR/USD up", `["EUR/USD"]`, `{"left":{"price":{}},"op":"gt","right":{"value":1}}`, "stream", int64(1797087600000000000)}},
-		{"rule_state", `INSERT INTO rule_state VALUES (?, ?, ?, ?, ?)`,
-			[]any{"r1", "EUR/USD", int64(1), `{"price":{"state":"present","number":1.5}}`, "1797087600000000000"}},
+		{"rule_state", `INSERT INTO rule_state VALUES (?, ?, ?, ?)`,
+			[]any{"r1", "EUR/USD", int64(1), `{"price":{"state":"present","number":1.5}}`}},
 		{"alerts", `INSERT INTO alerts VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			[]any{"a1", "u1", "r1", "EUR/USD", int64(1797087600480000000), int64(1797087850012345000), `{"price":1.0852}`}},
 		{"symbol_state", `INSERT INTO symbol_state VALUES (?, ?, ?)`,
@@ -138,7 +138,7 @@ func TestDeletingRuleDeletesItsState(t *testing.T) {
 	db, _ := openTemp(t)
 	for _, q := range []string{
 		`INSERT INTO rules VALUES ('r1', 'u1', 'n', '[]', '{}', 'daily', 0)`,
-		`INSERT INTO rule_state VALUES ('r1', 'AAPL', 0, NULL, '')`,
+		`INSERT INTO rule_state VALUES ('r1', 'AAPL', 0, NULL)`,
 		`INSERT INTO daily_cursors VALUES ('r1', 'AAPL', '2026-12-11')`,
 		`INSERT INTO news VALUES ('r1', 'AAPL', '', 1)`,
 		`INSERT INTO alerts VALUES ('a1', 'u1', 'r1', 'AAPL', 0, 0, '{}')`,
@@ -157,8 +157,21 @@ func TestDeletingRuleDeletesItsState(t *testing.T) {
 			t.Errorf("%s has %d rows, want %d", table, n, want)
 		}
 	}
-	if _, err := db.Write.Exec(`INSERT INTO rule_state VALUES ('gone', 'AAPL', 0, NULL, '')`); err == nil {
+	if _, err := db.Write.Exec(`INSERT INTO rule_state VALUES ('gone', 'AAPL', 0, NULL)`); err == nil {
 		t.Error("state of a missing rule was accepted")
+	}
+}
+
+func TestNewsEmptyIdOnlyAsBaselineMarker(t *testing.T) {
+	db, _ := openTemp(t)
+	if _, err := db.Write.Exec(`INSERT INTO rules VALUES ('r1', 'u1', 'n', '[]', '{}', 'daily', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Write.Exec(`INSERT INTO news VALUES ('r1', 'AAPL', '', 1)`); err != nil {
+		t.Errorf("baseline marker rejected: %v", err)
+	}
+	if _, err := db.Write.Exec(`INSERT INTO news VALUES ('r1', 'MSFT', '', 0)`); err == nil {
+		t.Error("empty id without baseline accepted")
 	}
 }
 

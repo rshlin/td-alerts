@@ -65,6 +65,14 @@ linters:
               desc: "services reach storage through their ports"
             - pkg: td-alerts/app/marketdata/client
               desc: "an adapter: declare a port in the service"
+            - pkg: github.com/coder/websocket
+              desc: "the feed is a worker; declare a port in the service"
+            - pkg: td-alerts/app/server
+              desc: "services do not know the web server"
+            - pkg: td-alerts/app/cli
+              desc: "app/cli assembles services, not the other way round"
+            - pkg: td-alerts/app/platform/metrics
+              desc: "declare a small metrics interface; app/platform/metrics implements it"
             # modules
             - pkg: td-alerts/app/alerts/controller
               desc: "an adapter: declare a port in the service"

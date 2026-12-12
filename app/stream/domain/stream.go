@@ -40,4 +40,8 @@ type Step struct {
 	RuleStates []rules.RuleState
 	Symbols    []SymbolState
 	Bars       []Candle
+	// Forget lists symbols whose last tick is erased, for example a live symbol on
+	// unsubscribe, so that no crossing is computed across the gap. It is applied
+	// after Symbols.
+	Forget []string
 }

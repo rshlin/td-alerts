@@ -35,7 +35,9 @@ func TestInsertRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Insert(ctx, tx, want, orphan); err != nil {
+	in := want
+	in.DetectedAt = want.DetectedAt.Add(678) // nanoseconds are cut to microseconds
+	if err := Insert(ctx, tx, in, orphan); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

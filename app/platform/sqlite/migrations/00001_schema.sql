@@ -1,4 +1,6 @@
 -- Times are INTEGER unix nanoseconds in UTC; JSON columns are TEXT.
+-- Each previous step has one source: the stream's in symbol_state or rule_state.held,
+-- daily's in daily_cursors, news' in news.
 
 -- +goose Up
 CREATE TABLE rules (
@@ -18,7 +20,6 @@ CREATE TABLE rule_state (
 	symbol    TEXT    NOT NULL,
 	active    INTEGER NOT NULL CHECK (active IN (0, 1)),
 	held      TEXT,
-	last_step TEXT    NOT NULL DEFAULT '',
 	PRIMARY KEY (rule_id, symbol)
 ) STRICT;
 
@@ -29,10 +30,11 @@ CREATE TABLE alerts (
 	rule_id      TEXT    NOT NULL,
 	symbol       TEXT    NOT NULL,
 	triggered_at INTEGER NOT NULL,
-	detected_at  INTEGER NOT NULL,
+	detected_at  INTEGER NOT NULL, -- truncated to microseconds, as the API prints it
 	"values"     TEXT    NOT NULL -- JSON object operand key -> number
 ) STRICT;
-CREATE INDEX alerts_by_user ON alerts (user_id, detected_at);
+-- Listing orders by (detected_at, alert_id): the id breaks ties.
+CREATE INDEX alerts_by_user ON alerts (user_id, detected_at, alert_id);
 
 -- Last tick of a symbol: the previous step of its stream rules.
 CREATE TABLE symbol_state (
@@ -69,6 +71,7 @@ CREATE TABLE news (
 	symbol   TEXT    NOT NULL,
 	id       TEXT    NOT NULL,
 	baseline INTEGER NOT NULL CHECK (baseline IN (0, 1)),
+	CHECK (id <> '' OR baseline = 1),
 	PRIMARY KEY (rule_id, symbol, id)
 ) STRICT;
 
