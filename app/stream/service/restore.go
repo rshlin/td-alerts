@@ -24,7 +24,9 @@ type Snapshot struct {
 // Restore loads a snapshot into a new engine, before the first Apply. Indicators
 // are rebuilt by replaying the closed bars, and the open candle continues. Each
 // symbol's previous step is its stored last tick with the indicator values after
-// the last closed bar. Live pairs start warming, as after any gap.
+// the last closed bar, also for the live pairs, which start warming as after any
+// gap: the first tick then holds that complete step for the rules (Held), so a
+// crossing during the downtime and warm-up gives one alert.
 //
 // A stored rule that no longer compiles (the catalog or parser changed) is
 // skipped and returned, so the service still starts: the rule stays stored and
@@ -58,7 +60,7 @@ func (e *Engine) Restore(snap Snapshot) (skipped []SkippedRule) {
 	}
 	for _, s := range e.syms {
 		if s.hasLast {
-			s.prev = e.frame(s)
+			s.prev = e.storedFrame(s)
 		}
 	}
 	return skipped

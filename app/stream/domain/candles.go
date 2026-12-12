@@ -122,7 +122,12 @@ func (s *Series) Bars() []indicator.Bar { return slices.Clone(s.bars) }
 // Open returns the candle being built, if any.
 func (s *Series) Open() (indicator.Bar, bool) { return s.open, s.hasOpen }
 
-func (s *Series) retention() int {
+// Interval returns the interval of the series, with its grid offset.
+func (s *Series) Interval() Interval { return s.iv }
+
+// Retention is the number of closed bars the series keeps: max(500, 10 x the
+// largest period of the attached indicators), at most 5000.
+func (s *Series) Retention() int {
 	p := 0
 	for _, a := range s.inds {
 		p = max(p, a.period)
@@ -130,12 +135,60 @@ func (s *Series) retention() int {
 	return Retention(p)
 }
 
+// Merge folds bars from the API into the series after a gap (warm-up); api is
+// oldest first. iv is the series' interval with the grid offset of the API bars;
+// a changed offset drops the local closed bars off the new grid and moves the
+// open candle to cut.
+//
+// cut is the start of the interval of the last tick received since the gap: an
+// API bar that starts before it is closed, the others are still open and are not
+// added. The API bar with the open candle's start only lends it its open and
+// widens its high and low; the close stays the last tick.
+//
+// fresh is the start of the first candle built from ticks since the gap. A closed
+// API bar from fresh on meets a local candle built from ticks: it keeps the local
+// close (the last tick of its interval) and takes the API's open, high and low
+// where they reach further. An older API bar replaces the local one, which may be
+// cut by the gap. Local closed bars the API does not have stay. The attached
+// indicators are not updated: the caller re-attaches them, then calls Trim.
+func (s *Series) Merge(iv Interval, api []indicator.Bar, cut, fresh time.Time) {
+	if iv.Offset != s.iv.Offset && s.hasOpen {
+		s.open.Start = cut
+	}
+	s.iv = iv
+	byStart := make(map[int64]indicator.Bar, len(s.bars)+len(api))
+	for _, b := range s.bars {
+		if b.Start.Before(cut) && b.Start.Equal(iv.Start(b.Start)) {
+			byStart[b.Start.UnixNano()] = b
+		}
+	}
+	for _, a := range api {
+		if !a.Start.Before(cut) {
+			if s.hasOpen && a.Start.Equal(s.open.Start) {
+				s.open.Open = a.Open
+				s.open.High, s.open.Low = max(s.open.High, a.High), min(s.open.Low, a.Low)
+			}
+			continue
+		}
+		k := a.Start.UnixNano()
+		if l, ok := byStart[k]; ok && !a.Start.Before(fresh) {
+			a.High, a.Low, a.Close = max(a.High, l.High), min(a.Low, l.Low), l.Close
+		}
+		byStart[k] = a
+	}
+	s.bars = s.bars[:0]
+	for _, b := range byStart {
+		s.bars = append(s.bars, b)
+	}
+	slices.SortFunc(s.bars, func(a, b indicator.Bar) int { return a.Start.Compare(b.Start) })
+}
+
 // Trim drops the oldest closed bars beyond the retention of the attached
 // indicators. A close trims on its own; Restore leaves it to the caller, which
 // calls it after Attach so the indicators replay every stored bar while memory
 // keeps what a series that never stopped keeps.
 func (s *Series) Trim() {
-	if extra := len(s.bars) - s.retention(); extra > 0 {
+	if extra := len(s.bars) - s.Retention(); extra > 0 {
 		s.bars = slices.Delete(s.bars, 0, extra)
 	}
 }

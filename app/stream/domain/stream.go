@@ -36,13 +36,24 @@ type Candle struct {
 	Bar      indicator.Bar
 }
 
+// SeriesKey names the candles of one symbol and interval.
+type SeriesKey struct {
+	Symbol   string
+	Interval string
+}
+
 // Step is everything one batch of ticks changed. It is written in one transaction,
-// in this order: Evict, then Alerts, RuleStates, Symbols and Bars, then Forget.
+// in this order: Evict, Rewrite, then Alerts, RuleStates, Symbols and Bars, then
+// Forget.
 type Step struct {
 	// Evict lists symbols dropped from memory (idle EVAL: symbols): their last
 	// tick and all their bars are deleted first, so a symbol evicted and
 	// recreated in the same step keeps only the new rows.
-	Evict      []string
+	Evict []string
+	// Rewrite lists series whose stored bars are all deleted before the Bars are
+	// written: the step carries their whole history (a warm-up merged the API's
+	// bars, possibly on another grid).
+	Rewrite    []SeriesKey
 	Alerts     []alerts.Alert
 	RuleStates []rules.RuleState
 	Symbols    []SymbolState

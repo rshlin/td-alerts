@@ -72,7 +72,12 @@ type Engine struct {
 	book    *domain.Book
 	syms    map[string]*symState
 	rules   map[string]*rule
-	warming map[pairKey]bool
+	// warming holds the live pairs whose indicators are unknown until warm-up
+	// merges the API's bars (warm.go).
+	warming map[pairKey]*warmState
+	warmGen uint64
+	warmCh  chan struct{}
+	settle  time.Duration
 	// evict holds symbols evicted since the last Step; the next Step carries them.
 	evict []string
 }
@@ -121,6 +126,9 @@ type symState struct {
 	rules []*rule
 	keys  map[condition.OperandKey]*keyUse
 	ivs   map[string]int
+	// resumed is set when the feed subscribed the symbol again (Resume); its
+	// next tick checks which pairs the gap crossed an interval boundary of.
+	resumed bool
 }
 
 // New returns an empty engine. parser must use the same catalog the rules were
@@ -135,6 +143,9 @@ func New(cfg Config, parser *condition.Parser, deps Deps) *Engine {
 	if deps.CorrectionIgnored == nil {
 		deps.CorrectionIgnored = func() {}
 	}
+	if cfg.WarmupSettle <= 0 {
+		cfg.WarmupSettle = DefaultConfig().WarmupSettle
+	}
 	return &Engine{
 		parser:  parser,
 		now:     deps.Now,
@@ -143,7 +154,9 @@ func New(cfg Config, parser *condition.Parser, deps Deps) *Engine {
 		book:    domain.NewBook(cfg.MaxIdleSymbols),
 		syms:    map[string]*symState{},
 		rules:   map[string]*rule{},
-		warming: map[pairKey]bool{},
+		warming: map[pairKey]*warmState{},
+		warmCh:  make(chan struct{}, 1),
+		settle:  cfg.WarmupSettle,
 	}
 }
 
@@ -223,10 +236,12 @@ func (e *Engine) apply(t domain.Tick, b *stepBuilder) error {
 		// newest price of the minute, kept at the last tick's time.
 		at.TS = s.last
 	}
+	e.gapCrossed(s, at.TS)
 	closed, err := s.sym.Apply(at)
 	if err != nil {
 		return fmt.Errorf("apply tick of %s at %s: %w", t.Symbol, timefmt.Milli(t.TS), err)
 	}
+	e.firstTick(s, at.TS)
 	for _, c := range closed {
 		b.bars = append(b.bars, pendingBar{owner: s, candle: c})
 	}
@@ -275,7 +290,7 @@ func (e *Engine) correct(s *symState, t domain.Tick, b *stepBuilder) {
 			}
 			e.attach(ser, u.op)
 			if v, ok := s.prev[u.op.key]; ok && v.State != condition.Unknown {
-				s.prev[u.op.key] = e.value(s, u.op)
+				s.prev[u.op.key] = e.computed(s, u.op)
 			}
 		}
 	}
@@ -294,11 +309,16 @@ func (e *Engine) frame(s *symState) condition.Frame {
 // value is the operand on the symbol now: unknown while its pair warms up,
 // absent while the indicator has no value.
 func (e *Engine) value(s *symState, op operand) condition.Value {
+	if _, warming := e.warming[pairKey{s.name, op.iv.Name}]; warming && !op.price {
+		return condition.Value{}
+	}
+	return e.computed(s, op)
+}
+
+// computed is the operand from the kept bars, whether or not its pair warms up.
+func (e *Engine) computed(s *symState, op operand) condition.Value {
 	if op.price {
 		return condition.Of(s.price)
-	}
-	if e.warming[pairKey{s.name, op.iv.Name}] {
-		return condition.Value{}
 	}
 	ser, ok := s.sym.Series(op.iv)
 	if !ok {
@@ -525,8 +545,8 @@ func (e *Engine) use(s *symState, op operand) {
 	s.keys[op.key] = &keyUse{op: op, n: 1}
 	if s.ivs[op.iv.Name]++; s.ivs[op.iv.Name] == 1 && !s.eval {
 		// A live pair has no history yet (new rule) or a gap since the stored
-		// bars (restart): it is unknown until warm-up (6b) clears the flag.
-		e.warming[pairKey{s.name, op.iv.Name}] = true
+		// bars (restart): it is unknown until warm-up merges the API's bars.
+		e.startWarming(pairKey{s.name, op.iv.Name})
 	}
 	e.attach(s.sym.Track(op.iv), op)
 }
@@ -556,7 +576,7 @@ func (e *Engine) unuse(s *symState, op operand) {
 		delete(s.ivs, op.iv.Name)
 		if !s.eval {
 			s.sym.Untrack(op.iv)
-			delete(e.warming, pairKey{s.name, op.iv.Name})
+			e.stopWarming(pairKey{s.name, op.iv.Name})
 		}
 	}
 }
@@ -631,16 +651,17 @@ func unique(names []string) []string {
 // SetWarming marks a (symbol, interval) pair as warming up, or as warm again.
 // While a pair warms up its indicators are unknown: rules on them neither fire
 // nor rearm and hold their last complete step. A live pair starts warming when a
-// rule first needs it (Change or Restore), so warm-up (6b) only clears the flag;
-// EVAL: symbols never warm up.
+// rule first needs it (Change or Restore) and after a gap (see Resume); Merge
+// ends it. EVAL: symbols never warm up. Marking a pair that already warms up
+// keeps its warm-up.
 func (e *Engine) SetWarming(symbol, interval string, warming bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	k := pairKey{symbol, interval}
 	if warming {
-		e.warming[k] = true
+		e.startWarming(k)
 	} else {
-		delete(e.warming, k)
+		e.stopWarming(k)
 	}
 }
 

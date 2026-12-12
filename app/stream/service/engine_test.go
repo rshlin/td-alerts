@@ -357,8 +357,11 @@ func TestLivePairsWarmUntilCleared(t *testing.T) {
 	if len(skipped) != 0 {
 		t.Fatal(skipped)
 	}
+	// The first tick neither fires nor rearms; it holds the stored step (the
+	// last tick with the sma of the stored bars) for the end of the warm-up.
 	step := apply(t, e, tk(live, 600, 50))
-	if len(step.Alerts) != 0 || len(step.RuleStates) != 0 {
+	if len(step.Alerts) != 0 || len(step.RuleStates) != 1 || !step.RuleStates[0].Active ||
+		step.RuleStates[0].Held["sma(1min,series_type=close,time_period=2)"] != condition.Of(50) {
 		t.Fatalf("stale tick changed the rule: %+v", step)
 	}
 	e.SetWarming(live, "1min", false)

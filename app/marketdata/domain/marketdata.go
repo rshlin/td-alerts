@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"td-alerts/app/platform/apperr"
 )
@@ -80,6 +81,9 @@ var NoCredits = Credits{Used: -1, Left: -1}
 type Response struct {
 	Body    []byte
 	Credits Credits
+	// Sent is when the request that got this answer went out, after any wait for credits; callers
+	// that joined an identical call in flight get the time of that call.
+	Sent time.Time
 }
 
 // Reason says why a call failed, finer than an apperr kind: callers branch on it (cache, retry, pause).
