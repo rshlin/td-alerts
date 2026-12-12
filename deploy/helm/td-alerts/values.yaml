@@ -56,6 +56,17 @@ service:
   # Optional second port (e.g. 443) to the same backend, for a load balancer that terminates TLS.
   tlsPort: ""
   annotations: {}
+  # LoadBalancer and NodePort only. Cluster spreads traffic over all nodes; Local keeps the client
+  # address but needs the load balancer's health check to find the pod's node.
+  externalTrafficPolicy: Cluster
+
+# A NetworkPolicy for the engine pod (templates/networkpolicy.yaml): ingress only on port 10000, egress
+# only DNS, TCP 443 to public addresses, and the stub when stub.enabled. Check it after a deploy with
+# scripts/k8s-netcheck.sh.
+networkPolicy:
+  enabled: true
+  # More egress rules (NetworkPolicyEgressRule objects), e.g. for a twelvedata.restURL on another port.
+  extraEgress: []
 
 ingress:
   enabled: false

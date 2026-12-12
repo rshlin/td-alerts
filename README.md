@@ -207,6 +207,18 @@ through a port-forward, force-deletes the pod (the `kill -9` analogue), and runs
 (`docker build --target tdstub --build-context samples=...`) contains the git-ignored samples, so it is
 for local testing only and is never pushed.
 
+Network: the chart adds a NetworkPolicy for the engine pod (`networkPolicy.enabled`, on by default):
+ingress only on port 10000, egress only DNS (port 53), TCP 443 to public addresses (the Twelve Data REST
+API and WebSocket; RFC1918 and link-local ranges excluded) and, with `stub.enabled`, the stub; more egress
+rules go in `networkPolicy.extraEgress`. The pod runs under its own ServiceAccount with no token mounted.
+After a deploy, `scripts/k8s-netcheck.sh --kubeconfig <file> --context <ctx> [--url https://<public-url>]
+--expect-enforced` checks in about 15 seconds that the pod is Ready with its volume bound, the Service
+points at it, an outside client gets `/healthz` and `/readyz`, the pod resolves and reaches the Twelve Data
+hosts on 443 (a TLS handshake, no key), and that the policy blocks an in-cluster address on 443, other
+cluster ports and ingress on other ports; each check prints one PASS/FAIL line. Without
+`--expect-enforced` a CNI that ignores NetworkPolicy gives SKIP instead of FAIL (kind's current kindnet
+enforces it; DOKS's Cilium does). `scripts/k8s-local.sh --install` installs on kind without the evals.
+
 ## Decisions and open questions
 
 Each decision is an ADR in `docs/adr`:

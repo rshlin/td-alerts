@@ -3,6 +3,7 @@
 # organisers' evals through a port-forward, force-delete the pod (the kill -9 analogue), wait for it to
 # come back and run the restart check.
 #   scripts/k8s-local.sh          build, install, evals, forced restart, restart check
+#   scripts/k8s-local.sh --install  build and install only (a short cycle for scripts/k8s-netcheck.sh)
 #   scripts/k8s-local.sh --down   uninstall the release and delete its PVC (the cluster stays)
 # Every kubectl/helm call names the kind kubeconfig and context explicitly; ~/.kube/config is never used.
 # Env: KIND_SUBNET (default 172.30.77.0/24, the Docker network td-alerts-kind), KIND_KUBECONFIG (default <main repo>/var/kind/kubeconfig), TASK_REPO (default <main repo>/task-repo).
@@ -23,15 +24,17 @@ stub_image=td-alerts-stub:dev
 k() { kubectl --kubeconfig "$kubeconfig" --context "$context" -n "$namespace" "$@"; }
 h() { helm --kubeconfig "$kubeconfig" --kube-context "$context" -n "$namespace" "$@"; }
 
+install_only=0
 case "${1:-}" in
 "") ;;
+--install) install_only=1 ;;
 --down)
 	h uninstall "$release" --wait || true
 	k delete pvc -l "app.kubernetes.io/instance=$release" --ignore-not-found
 	exit 0
 	;;
 -h | --help)
-	sed -n '2,9p' "$0"
+	sed -n '2,10p' "$0"
 	exit 0
 	;;
 *)
@@ -71,6 +74,11 @@ h upgrade --install "$release" deploy/helm/td-alerts --create-namespace --set st
 k rollout restart deployment "$release-stub"
 k rollout status deployment "$release-stub" --timeout 2m
 k rollout status statefulset "$release" --timeout 5m
+if [ "$install_only" = 1 ]; then
+	echo "== installed; check the network with:"
+	echo "scripts/k8s-netcheck.sh --kubeconfig $kubeconfig --context $context --namespace $namespace --release $release"
+	exit 0
+fi
 
 pf_pid=""
 port=""

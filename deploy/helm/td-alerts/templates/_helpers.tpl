@@ -38,3 +38,13 @@ runAsNonRoot: true
 capabilities:
   drop: [ALL]
 {{- end -}}
+
+{{/*
+The labels the NetworkPolicy selects. The engine pod carries them; scripts/k8s-netcheck.sh starts its
+probe pod with them (and without the Service's component label), so the probe gets the same policy
+without becoming a Service endpoint.
+*/}}
+{{- define "td-alerts.policySelectorLabels" -}}
+app.kubernetes.io/instance: {{ .Release.Name }}
+td-alerts/netpol: engine
+{{- end -}}
