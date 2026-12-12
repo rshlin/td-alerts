@@ -435,6 +435,8 @@ func newShard(id int, s Settings, renderer domain.Renderer, firings chan<- *doma
 	}
 	sh.core = domain.NewShard(domain.ShardConfig{
 		ID: id, Shards: s.Shards, MaxSymbols: s.MaxSymbols, FiringCap: s.FiringCap, Renderer: renderer,
+		HistoryTicks: s.HistoryTicks, HistoryBudget: max(1, s.HistoryBudget/s.Shards), // 0 is no limit
+		DropStale: s.DropStale, DropDuplicates: s.DropDuplicates,
 	}, sh, <-sh.free)
 	return sh
 }

@@ -10,12 +10,13 @@ const (
 	prefixChunk = 16 << 10 // bytes
 )
 
-// symbol is kept for every name that ever ticked, rules or not, because a later
-// rule takes its baseline from the latest tick.
+// symbol is kept for every name that ever ticked, rules or not, because a series
+// created later starts from its latest ticks.
 type symbol struct {
 	name     string
 	last     Tick  // as received
 	clock    int64 // max TS so far
+	past     history
 	series   []*series
 	next     *symbol // same hash, other name
 	seen     bool    // has ticked
@@ -88,11 +89,22 @@ func (s *Shard) seriesOf(sym *symbol, spec SeriesSpec) *series {
 
 // replay feeds a new series the retained ticks of its symbol.
 func (ser *series) replay() {
-	t := ser.sym.last
-	t.TS = ser.sym.clock
-	if v, ok := ser.values.Update(&t); ok {
-		ser.index.Move(v)
+	var t Tick
+	update := func() {
+		if v, ok := ser.values.Update(&t); ok {
+			ser.index.Move(v)
+		}
 	}
+	if ser.spec.Kind != KindLast {
+		past := &ser.sym.past
+		for pos := past.head; pos != past.tail; pos++ {
+			t = past.tick(pos)
+			update()
+		}
+	}
+	t = ser.sym.last
+	t.TS = ser.sym.clock
+	update()
 }
 
 // release ends series that no live rule uses any more.

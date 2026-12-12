@@ -153,6 +153,10 @@ func (s *ema) Update(t *Tick) (float64, bool) {
 	return finite(s.value)
 }
 
+// lateVolume reports whether the day volume v is from a late tick: below the
+// reference, but not so far that it starts a new day.
+func lateVolume(v, reference float64) bool { return v < reference && v >= reference/2 }
+
 // volumeSum keeps one bucket per timestamp at which volume was traded.
 type volumeSum struct {
 	window
@@ -183,9 +187,10 @@ func (s *volumeSum) Update(t *Tick) (float64, bool) {
 	switch {
 	case !s.hasPrev:
 		s.prev, s.hasPrev = t.DayVolume, true
-	case t.DayVolume < s.prev/2: // a new day
+	case lateVolume(t.DayVolume, s.prev):
+	case t.DayVolume < s.prev: // a new day
 		delta, s.prev = t.DayVolume, t.DayVolume
-	case t.DayVolume > s.prev: // a smaller value is from a late tick
+	default:
 		delta, s.prev = t.DayVolume-s.prev, t.DayVolume
 	}
 

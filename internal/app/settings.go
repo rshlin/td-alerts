@@ -30,6 +30,15 @@ type Settings struct {
 
 	AckTimeout time.Duration // ACK_TIMEOUT=5s: how long HTTP waits for a rule change to take effect
 	MaxPending int           // MAX_PENDING=1024: rule changes that have not taken effect yet
+
+	HistoryTicks int // HISTORY_TICKS=4096: latest ticks retained per symbol for new rules
+	// HISTORY_BUDGET=64000000: ticks of history memory in total, 24 bytes each, split
+	// evenly between the shards.
+	HistoryBudget int
+
+	// The policies of rule 2 in docs/semantics.md. /stats counts such ticks either way.
+	DropStale      bool // DROP_STALE=false: skip ticks older than the symbol's latest time
+	DropDuplicates bool // DROP_DUPLICATES=false: skip ticks that repeat the symbol's previous one
 }
 
 // LoadSettings treats an empty variable as unset. The error names every invalid one.
@@ -52,6 +61,12 @@ func LoadSettings() (Settings, error) {
 
 		AckTimeout: env.duration("ACK_TIMEOUT", 5*time.Second),
 		MaxPending: env.positive("MAX_PENDING", 1024),
+
+		HistoryTicks:  env.positive("HISTORY_TICKS", 4096),
+		HistoryBudget: env.positive("HISTORY_BUDGET", 64_000_000),
+
+		DropStale:      env.boolean("DROP_STALE"),
+		DropDuplicates: env.boolean("DROP_DUPLICATES"),
 	}
 	if err := s.LogLevel.UnmarshalText([]byte(env.text("LOG_LEVEL", "info"))); err != nil {
 		env.fail("LOG_LEVEL", "must be debug, info, warn or error")
@@ -81,6 +96,15 @@ func (e *environment) positive(name string, fallback int) int {
 		e.fail(name, "must be a positive integer")
 	}
 	return n
+}
+
+// boolean has the default false.
+func (e *environment) boolean(name string) bool {
+	b, err := strconv.ParseBool(e.text(name, "false"))
+	if err != nil {
+		e.fail(name, "must be true or false")
+	}
+	return b
 }
 
 func (e *environment) duration(name string, fallback time.Duration) time.Duration {

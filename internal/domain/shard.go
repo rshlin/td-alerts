@@ -7,16 +7,29 @@ type ShardConfig struct {
 	Shards     int // a wildcard command goes to all of them; a shard does not check routing
 	MaxSymbols int // number of symbols for which wildcard rules get slots
 	FiringCap  int // firings per emitted batch
-	Renderer   Renderer
+	// HistoryTicks is the number of latest ticks retained per symbol for the series
+	// of later rules. The latest one always is.
+	HistoryTicks int
+	// HistoryBudget is the number of ticks for which all symbols together get memory
+	// besides their latest one, 0 = no limit. Once it is used up, a symbol retains no
+	// more ticks than it already has room for.
+	HistoryBudget int
+	// DropStale and DropDuplicates skip the ticks that ShardStats counts as Stale and
+	// as Duplicates: rule 2 in docs/semantics.md.
+	DropStale, DropDuplicates bool
+	Renderer                  Renderer
 }
 
 type ShardStats struct {
-	Ticks            uint64 // without foreign ones
+	Ticks            uint64 // without foreign ones, with those that a policy dropped
 	Foreign          uint64 // ticks with FlagForeign: skipped
+	Stale            uint64 // ticks with a TS below the symbol clock
+	Duplicates       uint64 // ticks with the content of the symbol's previous one
 	Firings          uint64
 	WildcardOverflow uint64 // ticks that live wildcard rules skipped because of MaxSymbols
 	Symbols          int    // seen so far
 	Slots            int    // of live rules
+	HistoryCapped    int    // symbols that retain fewer ticks because of HistoryBudget
 }
 
 // Shard evaluates the rules of its symbols. It belongs to one goroutine, so it
@@ -30,7 +43,8 @@ type Shard struct {
 	symbols map[uint64]*symbol // by SymHash; collisions are chained
 	slab    []symbol           // the unused capacity holds the next symbols
 	// ranked holds the symbols wildcard rules see, the first MaxSymbols that ticked.
-	ranked []*symbol
+	ranked        []*symbol
+	historyBudget historyBudget
 
 	rules     map[string]*liveRule
 	wildcards []*liveRule
@@ -51,19 +65,24 @@ type Shard struct {
 // NewShard returns a shard that fills first and hands full batches to sink.
 func NewShard(cfg ShardConfig, sink FiringSink, first *FiringBatch) *Shard {
 	first.Shard = cfg.ID
+	budget := cfg.HistoryBudget
+	if budget == 0 {
+		budget = math.MaxInt
+	}
 	return &Shard{
-		cfg:     cfg,
-		sink:    sink,
-		out:     first,
-		symbols: map[uint64]*symbol{},
-		rules:   map[string]*liveRule{},
+		cfg:           cfg,
+		sink:          sink,
+		out:           first,
+		symbols:       map[uint64]*symbol{},
+		historyBudget: historyBudget{left: budget},
+		rules:         map[string]*liveRule{},
 	}
 }
 
 // slot is the state of one (rule, symbol) pair. It fills one cache line, with what
 // a firing needs copied from the rule.
 type slot struct {
-	rule   *Rule   // nil once the rule is deleted
+	rule   *Rule
 	series *series // where the slot is indexed
 	fireNo uint64  // of the latest firing; survives updates
 	until  int64   // silent while the symbol clock is below it
@@ -77,9 +96,11 @@ const slotChunk = 4096
 
 // slotTable is an array of slots that grows without moving them: doubling a flat
 // one would stall the shard while a flood of new symbols meets wildcard rules.
+// Slots are not reused, but a chunk goes when all slotChunk of them are removed.
 type slotTable struct {
-	chunks []*[slotChunk]slot
-	n      uint32
+	chunks  []*[slotChunk]slot
+	removed []uint32 // per chunk
+	n       uint32
 }
 
 func (t *slotTable) at(id uint32) *slot { return &t.chunks[id/slotChunk][id%slotChunk] }
@@ -87,9 +108,20 @@ func (t *slotTable) at(id uint32) *slot { return &t.chunks[id/slotChunk][id%slot
 func (t *slotTable) add() (id uint32) {
 	if t.n%slotChunk == 0 {
 		t.chunks = append(t.chunks, new([slotChunk]slot))
+		t.removed = append(t.removed, 0)
 	}
 	t.n++
 	return t.n - 1
+}
+
+// remove must be called once per slot; at(id) is invalid afterwards.
+func (t *slotTable) remove(id uint32) {
+	*t.at(id) = slot{}
+	chunk := id / slotChunk
+	t.removed[chunk]++
+	if t.removed[chunk] == slotChunk {
+		t.chunks[chunk] = nil
+	}
 }
 
 // event is the value change a firing comes from.
@@ -136,6 +168,13 @@ func (s *Shard) Apply(b *Batch) {
 		}
 		if !sym.seen {
 			s.see(sym, t.TS)
+		} else {
+			if t.TS <= sym.clock && s.drops(sym, t) {
+				continue
+			}
+			if s.cfg.HistoryTicks > 1 {
+				sym.past.record(&sym.last, sym.clock, uint64(s.cfg.HistoryTicks-1), &s.historyBudget)
+			}
 		}
 		sym.last = *t
 		sym.clock = max(sym.clock, t.TS)
@@ -146,6 +185,22 @@ func (s *Shard) Apply(b *Batch) {
 			s.evaluate(sym)
 		}
 	}
+}
+
+// drops counts t if it is stale or a duplicate and says whether a policy drops it. A
+// tick above the symbol clock is neither.
+func (s *Shard) drops(sym *symbol, t *Tick) bool {
+	last := &sym.last
+	stale := t.TS < sym.clock
+	duplicate := t.TS == last.TS && t.Price == last.Price && t.Bid == last.Bid && t.Ask == last.Ask &&
+		t.DayVolume == last.DayVolume && t.Flags == last.Flags
+	if stale {
+		s.stats.Stale++
+	}
+	if duplicate {
+		s.stats.Duplicates++
+	}
+	return stale && s.cfg.DropStale || duplicate && s.cfg.DropDuplicates
 }
 
 // evaluate runs the latest tick of sym through its series.
@@ -162,32 +217,33 @@ func (s *Shard) evaluate(sym *symbol) {
 		if !ok {
 			continue
 		}
-		ev := event{
-			tick: &sym.last, now: sym.clock, recv: sym.last.Recv,
-			value: v, hasValue: ser.spec.Kind != KindLast,
-		}
-		if !ser.index.Ready() {
+		baseline := !ser.index.Ready()
+		if baseline {
 			// Moving to v from below and then from above yields every slot once,
 			// on the side of v it starts on.
-			ev.baseline = true
 			ser.index.Move(math.Inf(-1))
-			s.move(ser, &ev)
+			s.move(ser, v, baseline)
 			ser.index.Move(math.Inf(1))
 		}
-		s.move(ser, &ev)
+		s.move(ser, v, baseline)
 	}
 }
 
-// move sets the value of ser to ev.value and fires the slots that changed side.
-func (s *Shard) move(ser *series, ev *event) {
-	crossed, up := ser.index.Move(ev.value)
+// move sets the value of ser to v, which comes from the latest tick, and fires the
+// slots that changed side.
+func (s *Shard) move(ser *series, v float64, baseline bool) {
+	crossed, up := ser.index.Move(v)
 	if len(crossed) == 0 {
 		return
 	}
-	ev.up = up
+	sym := ser.sym
+	ev := event{
+		tick: &sym.last, now: sym.clock, recv: sym.last.Recv,
+		value: v, hasValue: ser.spec.Kind != KindLast, up: up, baseline: baseline,
+	}
 	for _, id := range crossed {
 		if id != tombstone {
-			s.offer(id, ev)
+			s.offer(id, &ev)
 		}
 	}
 	s.dropFinished(ser)
@@ -255,4 +311,8 @@ func (s *Shard) Flush() {
 }
 
 // Stats must be called by the goroutine that owns the shard.
-func (s *Shard) Stats() ShardStats { return s.stats }
+func (s *Shard) Stats() ShardStats {
+	stats := s.stats
+	stats.HistoryCapped = s.historyBudget.capped
+	return stats
+}

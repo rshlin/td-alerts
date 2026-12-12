@@ -322,6 +322,7 @@ func TestFloodMatchesOracle(t *testing.T) {
 	const ticks = 250_000
 	g := flood.New(flood.Config{
 		Seed: 1, Symbols: 20, Ticks: ticks, Skew: 0.2, GapProb: 0.1, TSStep: 20 * time.Millisecond,
+		Late: 0.05, Duplicate: 0.05,
 	})
 	rng := rand.New(rand.NewPCG(2, 0))
 	rules := make([]*domain.Rule, 1000)
@@ -345,6 +346,7 @@ func TestFloodMatchesOracle(t *testing.T) {
 
 	settings := testSettings()
 	settings.BatchTicks, settings.FiringCap = 8, 4 // small enough for full queues
+	settings.DropStale, settings.DropDuplicates = true, true
 	log := firelog.New(firelog.Config{})
 	e, shutdown := start(t, settings, log, rules[:760]...)
 	lives := map[string]*oracle.Rule{}
@@ -416,7 +418,8 @@ func TestFloodMatchesOracle(t *testing.T) {
 	for _, l := range lives {
 		versions = append(versions, *l)
 	}
-	report, err := oracle.Check(versions, g.Replay(), fires(t, log))
+	policies := oracle.Policies{DropStale: true, DropDuplicates: true}
+	report, err := oracle.Check(versions, policies.Kept(g.Replay()), fires(t, log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +427,7 @@ func TestFloodMatchesOracle(t *testing.T) {
 		t.Errorf("%+v", report)
 	}
 	stats := e.Stats()
-	if stats.Ticks != ticks || stats.Malformed != 0 || log.Violations() != 0 || stats.WildcardOverflow != 0 {
+	if stats.Ticks != ticks || stats.Stale == 0 || stats.Duplicates == 0 || stats.Malformed != 0 || log.Violations() != 0 || stats.WildcardOverflow != 0 {
 		t.Errorf("%+v", stats)
 	}
 	t.Logf("%d firings, stats %+v", report.Got, stats)
@@ -455,9 +458,7 @@ func TestTickPathDoesNotAllocate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for range 200 { // until every pooled batch has grown to its final size
-		once()
-	}
+	once() // creates the symbols and the prefixes; batches must not need a warm-up
 	if n := testing.AllocsPerRun(200, once); n != 0 {
 		t.Errorf("%v allocations per read, want 0", n)
 	}

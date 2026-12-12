@@ -12,10 +12,25 @@ independently. In the examples `L` is the rule's level, and the mode is
    Symbols are compared in ASCII upper case.
    *Example: one tick of AAPL never changes what rule `*` does on MSFT.*
 2. **Ticks are evaluated in arrival order**, one at a time per symbol, whatever
-   their timestamps. A late or repeated tick is an ordinary tick. (Optional
-   policies that drop such ticks are off by default; a dropped tick counts as
-   never having arrived.)
-   *Example: prices 99, 101 with timestamps 10 s, 8 s: the second tick fires up.*
+   their timestamps. A late or repeated tick is an ordinary tick, unless one of two
+   policies drops it. Both are off by default:
+   - `DROP_STALE` drops a tick whose `TS` is below the symbol clock (rule 3);
+   - `DROP_DUPLICATES` drops a tick that equals the symbol's previous tick in `TS`,
+     price, bid, ask, `day_volume` and the flags that say which of bid, ask and
+     `day_volume` the feed sent. `n` and the receive time are not compared.
+
+   A dropped tick counts as never having arrived: it has no effect on the clock, the
+   series and the history, and the next tick is compared with the latest one that was
+   kept. So the first tick of a symbol is never dropped. The numbers `n` come from
+   the feed and stay as they are: that of a dropped tick is missing, no firing and no
+   ack carries it, and below "tick `n+1`" means the next tick that was kept.
+
+   The counters `stale` and `duplicates` count these ticks whether they are dropped or
+   not. Without `DROP_STALE` a tick can be in both.
+   *Example: prices 99, 101 with timestamps 10 s, 8 s: the second tick fires up; with
+   `DROP_STALE` nothing fires. Example: `sma(3)` at L=100 on 0, 111, 90, 102, 102, the
+   last two with the same timestamp: up fires at n=4 and down at n=5; with
+   `DROP_DUPLICATES` only up fires.*
 3. **Symbol clock.** `now = max(previous now, tick.TS)`, over all ticks of the
    symbol, including those that arrived before the rule was added. Windows and
    cooldowns use `now`, never the raw timestamp or the wall clock: a series is
@@ -80,9 +95,21 @@ independently. In the examples `L` is the rule's level, and the mode is
     parameters share one series per symbol. It lives as long as some live rule uses
     it (a rule with a spent `once` is live until deleted; an update that keeps the
     series keeps it running). After the last one is gone, it is created anew. A new
-    series first replays the ticks the engine has retained for the symbol; it has
-    produced only the values of that replay. At least the latest
-    tick is retained, so `last` always has a baseline on a symbol that was seen.
+    series first replays the ticks the engine has retained for the symbol, the latest
+    ones up to a configured number; it has produced only the values of that replay.
+    At least the latest tick is retained, so `last` always has a baseline on a symbol
+    that was seen.
+    From then on it equals a series that has run since the symbol's first tick if
+    all ticks were retained, or if the retained ones cover its latest value: the `n`
+    ticks of `sma(n)`, or the window and a tick before it (for `volume_sum` one with a
+    volume). Otherwise it may differ while its window still reaches back before the
+    retained ticks; `ema` never forgets its first price, so it keeps a difference that
+    fades with every tick. A `volume_sum` for which no volume from before its window is
+    retained has no reference: the first volume tick it sees counts as nothing, and its
+    values may differ until that tick has left the window, or longer if it was a late
+    tick. A symbol retains fewer ticks than configured if the memory for the ticks of
+    all symbols was used up while it was filling its own; `history_capped` counts these
+    symbols.
     An observer that does not know what was retained can predict only `last` and
     series that have run since the symbol's first tick.
     *Example: `sma(3)` added after three ticks of which only one was retained has
@@ -97,8 +124,8 @@ independently. In the examples `L` is the rule's level, and the mode is
     insertion under rules 9 and 10. A symbol seen later starts with its first
     value as the baseline. Each shard creates wildcard slots only for the first
     symbols it sees, up to a configured number. Later symbols are not evaluated by
-    wildcard rules and are counted in `wildcard_overflow`; rules that name a symbol
-    are not affected by the limit.
+    wildcard rules: each of their ticks is counted in `wildcard_overflow` while a
+    wildcard rule is live. Rules that name a symbol are not affected by the limit.
     *Example: `is_above *` at L=100, added when AAPL is 150 and MSFT 50, fires for
     AAPL at once; TSLA appears later at 200 and fires on its first tick.*
 
